@@ -24,29 +24,58 @@ public final class SteamPeerStreamProbe {
     private static long lastArm;
     private static long clientUntil;
     private static boolean clientControlFailed;
+    private static boolean serverIdReported;
+    private static final ThreadLocal<String> consoleResult = new ThreadLocal<>();
+
+    public static String dispatchConsole(Runnable dispatch) {
+        consoleResult.set("Steam stream request did not reach the server hook. Check that the peer mod and current agent are both loaded on the server.");
+        try {
+            dispatch.run();
+            return consoleResult.get();
+        } finally {
+            consoleResult.remove();
+        }
+    }
 
     public static void start(Object username) {
-        if (!GameServer.server || !(username instanceof String name) || name.isBlank()) return;
-        if (!SteamUtils.isSteamModeEnabled() || !SteamPeerTransport.supportsNativeLayout()
-                || SteamGameServer.GetSteamID() == 0) {
-            log("Steam stream requires a signed-in Steam dedicated server");
+        if (!GameServer.server) return;
+        if (!(username instanceof String name) || name.isBlank()) {
+            respond("Usage: servercommand steampeerstream <online username>");
             return;
         }
-        for (IsoPlayer player : GameServer.getPlayers()) {
-            if (!name.equalsIgnoreCase(player.getUsername()) || player.getSteamID() == 0) continue;
-            stopServer();
-            try {
-                server = new ServerRun(player);
-                log("Steam stream armed for " + player.getUsername() + " (server Steam ID "
-                        + Long.toUnsignedString(SteamGameServer.GetSteamID()) + ")");
-            } catch (VirtualMachineError fatal) {
-                throw fatal;
-            } catch (Throwable failure) {
-                log("Steam stream could not start: " + failure);
+        if (!SteamUtils.isSteamModeEnabled() || !SteamPeerTransport.supportsNativeLayout()) {
+            respond("Steam stream requires a Steam-enabled x64 dedicated server.");
+            return;
+        }
+        try {
+            long localId = SteamGameServer.GetSteamID();
+            if (localId == 0) {
+                respond("The dedicated server does not have a Steam identity yet.");
+                return;
             }
-            return;
+            for (IsoPlayer player : GameServer.getPlayers()) {
+                if (!name.equalsIgnoreCase(player.getUsername())) continue;
+                if (player.getSteamID() == 0) {
+                    respond("The player is online but does not have an authenticated Steam ID: " + name);
+                    return;
+                }
+                stopServer();
+                server = new ServerRun(player);
+                respond("Steam stream armed for " + player.getUsername() + " (server Steam ID "
+                        + Long.toUnsignedString(localId) + ")");
+                return;
+            }
+            respond("No online player matches username " + name);
+        } catch (VirtualMachineError fatal) {
+            throw fatal;
+        } catch (Throwable failure) {
+            respond("Steam stream could not start: " + failure);
         }
-        log("No online Steam player matches " + name);
+    }
+
+    private static void respond(String message) {
+        if (consoleResult.get() != null) consoleResult.set(message);
+        log(message);
     }
 
     public static void serverTick() {
@@ -99,10 +128,15 @@ public final class SteamPeerStreamProbe {
             if (clientControl == null) {
                 serverId = resolveServer(connection);
                 if (serverId == 0 || serverId == GameClient.steamID) {
+                    if (!serverIdReported && connection.isFullyConnected()) {
+                        serverIdReported = true;
+                        log("Steam stream could not resolve the dedicated server Steam ID. Set -Dapocbr.steamPeer.streamServerId to the ID printed by the server.");
+                    }
                     nextPoll = now + SECOND * 5;
                     return;
                 }
                 clientControl = new SteamPeerTransport(false, CONTROL_CHANNEL);
+                log("Steam stream control listening for server " + Long.toUnsignedString(serverId));
             }
             clientControl.accept(serverId);
             for (int i = 0; i < 8; i++) {
@@ -150,6 +184,7 @@ public final class SteamPeerStreamProbe {
         gameConnection = null;
         serverId = nextPoll = lastArm = 0;
         clientControlFailed = false;
+        serverIdReported = false;
     }
 
     public static void stopServer() {
