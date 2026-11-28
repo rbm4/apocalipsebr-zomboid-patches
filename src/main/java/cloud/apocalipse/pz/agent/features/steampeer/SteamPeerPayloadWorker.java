@@ -25,6 +25,7 @@ final class SteamPeerPayloadWorker {
     private final ArrayBlockingQueue<Delivery> inbox = new ArrayBlockingQueue<>(64);
     private final Map<String, Long> received = new HashMap<>();
     private final ScheduledExecutorService executor;
+    private final boolean server;
     private volatile Route route;
     private volatile long leaseUntil;
     private volatile boolean stopped;
@@ -34,7 +35,10 @@ final class SteamPeerPayloadWorker {
     private long nextSend;
     private long nextErrorLog;
 
-    SteamPeerPayloadWorker() {
+    SteamPeerPayloadWorker() { this(false); }
+
+    SteamPeerPayloadWorker(boolean server) {
+        this.server = server;
         executor = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "ApocBR-SteamPeerPayload");
             thread.setDaemon(true);
@@ -93,7 +97,7 @@ final class SteamPeerPayloadWorker {
                 if (opened != authorized) {
                     closeOpened();
                     if (authorized != null) {
-                        if (transport == null) transport = new SteamPeerTransport(false, CHANNEL);
+                        if (transport == null) transport = new SteamPeerTransport(server, CHANNEL);
                         opened = authorized;
                     }
                 }

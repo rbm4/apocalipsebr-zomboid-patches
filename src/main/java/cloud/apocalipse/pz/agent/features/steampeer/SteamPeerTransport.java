@@ -24,7 +24,7 @@ final class SteamPeerTransport {
 
     private final int channel;
     private final MemorySegment api;
-    private final MethodHandle setId, getId, send, receive, release, closeChannel;
+    private final MethodHandle setId, getId, send, receive, release, closeChannel, accept;
 
     SteamPeerTransport() throws Throwable {
         this(false, PLAYER_CHANNEL);
@@ -52,6 +52,8 @@ final class SteamPeerTransport {
         receive = bind(symbols, "SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel",
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
         release = bind(symbols, "SteamAPI_SteamNetworkingMessage_t_Release", FunctionDescriptor.ofVoid(ADDRESS));
+        accept = bind(symbols, "SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser",
+                FunctionDescriptor.of(JAVA_BOOLEAN, ADDRESS, ADDRESS));
         closeChannel = bind(symbols, "SteamAPI_ISteamNetworkingMessages_CloseChannelWithUser",
                 FunctionDescriptor.of(JAVA_BOOLEAN, ADDRESS, ADDRESS, JAVA_INT));
     }
@@ -102,6 +104,12 @@ final class SteamPeerTransport {
             } finally {
                 release.invokeExact(message);
             }
+        }
+    }
+
+    void accept(long peer) throws Throwable {
+        try (Arena arena = Arena.ofConfined()) {
+            boolean accepted = (boolean) accept.invokeExact(api, identity(arena, peer));
         }
     }
 
