@@ -6,6 +6,7 @@ import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import java.util.List;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
+import se.krka.kahlua.vm.KahluaTable;
 
 import static net.bytebuddy.matcher.ElementMatchers.*;
 
@@ -28,6 +29,8 @@ public final class SteamPeerModule implements AgentModule {
                 new HookCheck("steam-peer-tick", CLIENT, "update", SteamPeerProbe.class.getName(), "tick", false),
                 new HookCheck("steam-peer-disconnect", CLIENT, "disconnect", SteamPeerProbe.class.getName(), "reset", false),
                 new HookCheck("steam-peer-lua-event", EVENTS, "register", SteamPeerProbe.class.getName(), "registerLuaEvent", false),
+                new HookCheck("steam-peer-report", EVENTS, "triggerEvent", SteamPeerProbe.class.getName(), "report", false),
+                new HookCheck("steam-peer-match", EVENTS, "triggerEvent", SteamPeerRendezvous.class.getName(), "match", false),
                 new HookCheck("steam-peer-hello", EVENTS, "triggerEvent", SteamPeerRendezvous.class.getName(), "onHello", false),
                 new HookCheck("steam-peer-grant", EVENTS, "triggerEvent", SteamPeerProbe.class.getName(), "grant", false));
     }
@@ -43,6 +46,7 @@ public final class SteamPeerModule implements AgentModule {
                 .type(named(EVENTS)).transform((dynamic, type, loader, module, domain) -> dynamic
                 .visit(Advice.to(LuaEventsRegistered.class).on(named("register").and(isStatic()).and(takesArguments(2))))
                 .visit(Advice.to(ServerRequest.class).on(named("triggerEvent").and(takesArguments(2))))
+                .visit(Advice.to(Match.class).on(named("triggerEvent").and(takesArguments(3))))
                 .visit(Advice.to(Hello.class).on(named("triggerEvent").and(takesArguments(5))))
                 .visit(Advice.to(Grant.class).on(named("triggerEvent").and(takesArguments(4)))));
     }
@@ -59,7 +63,7 @@ public final class SteamPeerModule implements AgentModule {
 
     public static class LuaEventsRegistered {
         @Advice.OnMethodExit
-        public static void exit() { SteamPeerProbe.registerLuaEvent(); }
+        public static void exit(@Advice.Argument(1) KahluaTable environment) { SteamPeerProbe.registerLuaEvent(environment); }
     }
 
     public static class ServerTick {
@@ -70,6 +74,7 @@ public final class SteamPeerModule implements AgentModule {
     public static class SteamShutdown {
         @Advice.OnMethodEnter(suppress = Exception.class)
         public static void enter() {
+            SteamPeerProbe.shutdownPayloadWorker();
             SteamServerPeerProbe.stopServer();
             SteamServerPeerProbe.stopClient();
         }
@@ -79,6 +84,15 @@ public final class SteamPeerModule implements AgentModule {
         @Advice.OnMethodExit(suppress = Exception.class)
         public static void exit(@Advice.Argument(0) String event, @Advice.Argument(1) Object username) {
             if (SteamServerPeerProbe.REQUEST_EVENT.equals(event)) SteamServerPeerProbe.start(username);
+            else if (SteamPeerRendezvous.REPORT_EVENT.equals(event)) SteamPeerProbe.report(username);
+        }
+    }
+
+    public static class Match {
+        @Advice.OnMethodExit(suppress = Exception.class)
+        public static void exit(@Advice.Argument(0) String event, @Advice.Argument(1) Object recipient,
+                @Advice.Argument(2) Object peer) {
+            if (SteamPeerRendezvous.MATCH_EVENT.equals(event)) SteamPeerRendezvous.match(recipient, peer);
         }
     }
 
@@ -96,7 +110,7 @@ public final class SteamPeerModule implements AgentModule {
         public static void exit(@Advice.Argument(0) String event, @Advice.Argument(1) Object module,
                 @Advice.Argument(2) Object command, @Advice.Argument(3) Object args) {
             if (!"OnServerCommand".equals(event) || !"ApocBRSteamPeer".equals(module)) return;
-            if ("peerV1".equals(command)) SteamPeerProbe.grant(args);
+            if (SteamPeerRendezvous.MATCH.equals(command)) SteamPeerProbe.grant(args);
             else if (SteamServerPeerProbe.INVITE.equals(command)) SteamServerPeerProbe.invite(args);
         }
     }

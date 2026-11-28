@@ -6,10 +6,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SteamPeerExchangeTest {
     @Test
-    void measuresNearbyPlayersOnTheSameFloor() {
-        assertEquals(900, SteamPeerRendezvous.distanceSquared(0, 0, 1, 18, 24, 1));
-        assertTrue(SteamPeerRendezvous.distanceSquared(0, 0, 1, 31, 0, 1) > 900);
-        assertEquals(Double.POSITIVE_INFINITY, SteamPeerRendezvous.distanceSquared(0, 0, 1, 0, 0, 2));
+    void aReplyFromThePreviousProbeDoesNotConfirmTheNewHeartbeat() {
+        var responder = new SteamPeerExchange(10, 456);
+        var oldProbe = new SteamPeerExchange(20, 123);
+        var newProbe = new SteamPeerExchange(20, 124);
+        newProbe.receive(20, responder.receive(10, oldProbe.ping()));
+        assertFalse(newProbe.confirmed());
+        newProbe.receive(20, responder.receive(10, newProbe.ping()));
+        assertTrue(newProbe.confirmed());
     }
 
     @Test

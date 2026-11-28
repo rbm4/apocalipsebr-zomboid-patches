@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.steampeer;
 
 import java.util.concurrent.ThreadLocalRandom;
+import se.krka.kahlua.vm.JavaFunction;
 import se.krka.kahlua.vm.KahluaTable;
 import zombie.Lua.LuaEventManager;
 import zombie.characters.IsoPlayer;
@@ -10,19 +11,40 @@ import zombie.network.GameClient;
 
 public final class SteamPeerProbe {
     private static final String LUA_EVENT = "OnApocBRSteamPeerCommand";
+    private static final String MESSAGE_EVENT = "OnApocBRSteamPeerMessage";
+    private static final int MAX_PAYLOAD_DISPATCH = 8;
     private static final long RETRY_NS = 5_000_000_000L;
     private static UdpConnection connection;
-    private static long lastHello;
+    private static long lastReport;
+    private static long lastAck;
+    private static long pairingAt;
+    private static boolean ready;
+    private static boolean timedOut;
     private static long lastPing;
     private static long grantedPeer;
     private static long grantedAt;
+    private static short grantedOnlineId = -1;
+    private static SteamPeerPayloadWorker payloadWorker;
     private static long activePeer;
     private static SteamPeerTransport transport;
     private static SteamPeerExchange exchange;
     private static boolean nativeUnavailable;
 
-    public static void registerLuaEvent() {
+    public static void registerLuaEvent(KahluaTable environment) {
         LuaEventManager.AddEvent(LUA_EVENT);
+        LuaEventManager.AddEvent(MESSAGE_EVENT);
+        KahluaTable api = zombie.Lua.LuaManager.platform.newTable();
+        api.rawset("sendLatest", (JavaFunction) (frame, count) -> {
+            String result = "invalid_payload";
+            if (count == 2 && frame.get(0) instanceof String command && frame.get(1) instanceof String body) {
+                result = payloadWorker == null ? "no_ready_peer" : payloadWorker.offer(command, body);
+            }
+            frame.push(result);
+            return 1;
+        });
+        environment.rawset("ApocBRSteamPeerNative", api);
+        LuaEventManager.AddEvent(SteamPeerRendezvous.REPORT_EVENT);
+        LuaEventManager.AddEvent(SteamPeerRendezvous.MATCH_EVENT);
         LuaEventManager.AddEvent(SteamServerPeerProbe.REQUEST_EVENT);
     }
 
@@ -45,43 +67,60 @@ public final class SteamPeerProbe {
         }
         long now = System.nanoTime();
         try {
-            if (nativeUnavailable) return;
-            if (lastHello == 0 || now - lastHello >= SteamPeerRendezvous.POLL_NS) {
-                // Resolve the live Steam interface before advertising capability.
-                if (transport == null) {
-                    try { transport = new SteamPeerTransport(); }
-                    catch (VirtualMachineError fatal) { throw fatal; }
-                    catch (Throwable failure) {
-                        nativeUnavailable = true;
-                        log("Steam interface unavailable: " + failure);
-                        return;
-                    }
-                }
-                lastHello = now;
-                GameClient.instance.sendClientCommand(player, SteamPeerRendezvous.MODULE, SteamPeerRendezvous.HELLO, null);
-            }
+            if (nativeUnavailable || transport == null) return;
             long eligible = now - grantedAt < SteamPeerRendezvous.LEASE_NS ? grantedPeer : 0;
             if (eligible != activePeer) {
                 closePeer();
                 activePeer = eligible;
-                if (eligible != 0) exchange = new SteamPeerExchange(eligible, ThreadLocalRandom.current().nextLong());
+                if (eligible != 0) {
+                    pairingAt = now;
+                    exchange = new SteamPeerExchange(eligible, ThreadLocalRandom.current().nextLong());
+                    emitLua("routeConnecting", eligible);
+                }
             }
             if (exchange == null) return;
-            if (!exchange.confirmed() && (lastPing == 0 || now - lastPing >= RETRY_NS)) {
+            if ((ready && now - lastAck >= SteamPeerRendezvous.LEASE_NS)
+                    || (!ready && !timedOut && now - pairingAt >= SteamPeerRendezvous.LEASE_NS)) {
+                ready = false;
+                revokePayload();
+                timedOut = true;
+                emitLua("routeUnavailable", activePeer);
+            }
+            if (lastPing == 0 || now - lastPing >= RETRY_NS) {
                 lastPing = now;
-                transport.send(activePeer, exchange.ping());
+                if (exchange.confirmed()) {
+                    exchange = new SteamPeerExchange(activePeer, ThreadLocalRandom.current().nextLong());
+                }
+                try { transport.send(activePeer, exchange.ping()); }
+                catch (IllegalStateException failure) {
+                    if (!timedOut) emitLua("routeUnavailable", activePeer);
+                    ready = false;
+                    revokePayload();
+                    timedOut = true;
+                    log("Steam ping send failed: " + failure.getMessage());
+                }
             }
             for (int i = 0; i < 8; i++) {
                 var message = transport.receive(activePeer);
                 if (message == null) break;
                 boolean confirmed = exchange.confirmed();
                 byte[] reply = exchange.receive(message.sender(), message.payload());
-                if (reply != null) transport.send(activePeer, reply);
+                if (reply != null) {
+                    try { transport.send(activePeer, reply); }
+                    catch (IllegalStateException failure) { log("Steam reply send failed: " + failure.getMessage()); }
+                }
                 if (!confirmed && exchange.confirmed()) {
-                    log("Nearby peer round trip confirmed");
-                    emitLua("probeConfirmed", message.sender());
+                    lastAck = now;
+                    if (!ready) {
+                        ready = true;
+                        timedOut = false;
+                        refreshPayloadRoute();
+                        log("Nearby peer round trip confirmed");
+                        emitLua("probeConfirmed", message.sender());
+                    }
                 }
             }
+            dispatchPayloads();
         } catch (VirtualMachineError fatal) {
             throw fatal;
         } catch (Throwable failure) {
@@ -92,12 +131,42 @@ public final class SteamPeerProbe {
         }
     }
 
+    public static void report(Object visible) {
+        if (!SteamPeerTransport.supportsNativeLayout() || !GameClient.client || connection == null
+                || connection != GameClient.connection || !SteamUtils.isSteamModeEnabled() || nativeUnavailable
+                || !(visible instanceof String ids) || ids.length() > 448) return;
+        IsoPlayer player = IsoPlayer.getInstance();
+        if (player == null || player.isDead() || player.getOnlineID() == -1) return;
+        long now = System.nanoTime();
+        if (lastReport != 0 && now - lastReport < SteamPeerRendezvous.POLL_NS / 2) return;
+        try {
+            if (transport == null) transport = new SteamPeerTransport();
+        } catch (VirtualMachineError fatal) {
+            throw fatal;
+        } catch (Throwable failure) {
+            nativeUnavailable = true;
+            log("Steam interface unavailable: " + failure);
+            return;
+        }
+        lastReport = now;
+        KahluaTable args = zombie.Lua.LuaManager.platform.newTable();
+        args.rawset("visible", ids);
+        GameClient.instance.sendClientCommand(player, SteamPeerRendezvous.MODULE, SteamPeerRendezvous.REPORT, args);
+    }
+
     public static void grant(Object args) {
         if (!GameClient.client || connection == null || connection != GameClient.connection
                 || !(args instanceof KahluaTable table) || !(table.rawget("steamId") instanceof String id)) return;
         try {
-            grantedPeer = Long.parseUnsignedLong(id);
+            long steamId = Long.parseUnsignedLong(id);
+            Object value = table.rawget("onlineId");
+            short onlineId = value instanceof Double number && number >= Short.MIN_VALUE
+                    && number <= Short.MAX_VALUE && number == number.shortValue() ? number.shortValue() : -1;
+            if (grantedPeer != steamId || grantedOnlineId != onlineId) closePeer();
+            grantedPeer = steamId;
+            grantedOnlineId = onlineId;
             grantedAt = System.nanoTime();
+            refreshPayloadRoute();
         } catch (NumberFormatException ignored) { }
     }
 
@@ -105,17 +174,49 @@ public final class SteamPeerProbe {
         closePeer();
         connection = null;
         transport = null;
-        grantedPeer = grantedAt = lastHello = 0;
+        grantedPeer = grantedAt = lastReport = 0;
+        grantedOnlineId = -1;
         nativeUnavailable = false;
     }
 
+    private static void refreshPayloadRoute() {
+        if (!ready || activePeer == 0 || activePeer != grantedPeer || grantedOnlineId == -1) return;
+        if (payloadWorker == null) payloadWorker = new SteamPeerPayloadWorker();
+        payloadWorker.authorize(activePeer, grantedOnlineId, grantedAt + SteamPeerRendezvous.LEASE_NS);
+    }
+
+    private static void dispatchPayloads() {
+        if (!ready || payloadWorker == null) return;
+        for (int i = 0; i < MAX_PAYLOAD_DISPATCH; i++) {
+            var delivery = payloadWorker.poll();
+            if (delivery == null) break;
+            var frame = delivery.frame();
+            LuaEventManager.triggerEvent(MESSAGE_EVENT, frame.command(), frame.body(),
+                    Long.toUnsignedString(delivery.route().steamId()), (double) delivery.route().onlineId());
+        }
+    }
+
+    private static void revokePayload() {
+        if (payloadWorker != null) payloadWorker.revoke();
+    }
+
+    public static void shutdownPayloadWorker() {
+        if (payloadWorker == null) return;
+        payloadWorker.shutdown();
+        payloadWorker = null;
+    }
+
     private static void closePeer() {
+        revokePayload();
         if (transport != null && activePeer != 0) {
             try { transport.close(activePeer); }
             catch (VirtualMachineError fatal) { throw fatal; }
             catch (Throwable failure) { log("Channel close failed: " + failure); }
         }
-        activePeer = lastPing = 0;
+        long previous = activePeer;
+        activePeer = lastPing = lastAck = pairingAt = 0;
+        ready = timedOut = false;
+        if (previous != 0) emitLua("routeUnavailable", previous);
         exchange = null;
     }
 
