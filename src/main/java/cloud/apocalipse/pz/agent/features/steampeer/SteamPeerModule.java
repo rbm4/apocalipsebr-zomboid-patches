@@ -24,6 +24,9 @@ public final class SteamPeerModule implements AgentModule {
         return List.of(
                 new HookCheck("steam-server-peer-tick", STEAM, "runLoop", SteamServerPeerProbe.class.getName(), "tickServer", false),
                 new HookCheck("steam-server-peer-shutdown", STEAM, "shutdown", SteamServerPeerProbe.class.getName(), "stopServer", false),
+                new HookCheck("steam-peer-stream-server", STEAM, "runLoop", SteamPeerStreamProbe.class.getName(), "serverTick", false),
+                new HookCheck("steam-peer-stream-client", CLIENT, "update", SteamPeerStreamProbe.class.getName(), "clientTick", false),
+                new HookCheck("steam-peer-stream-request", EVENTS, "triggerEvent", SteamPeerStreamProbe.class.getName(), "start", false),
                 new HookCheck("steam-server-peer-request", EVENTS, "triggerEvent", SteamServerPeerProbe.class.getName(), "start", false),
                 new HookCheck("steam-server-peer-invite", EVENTS, "triggerEvent", SteamServerPeerProbe.class.getName(), "invite", false),
                 new HookCheck("steam-peer-tick", CLIENT, "update", SteamPeerProbe.class.getName(), "tick", false),
@@ -53,12 +56,20 @@ public final class SteamPeerModule implements AgentModule {
 
     public static class ClientTick {
         @Advice.OnMethodExit(suppress = Exception.class)
-        public static void exit() { SteamServerPeerProbe.tickClient(); SteamPeerProbe.tick(); }
+        public static void exit() {
+            SteamServerPeerProbe.tickClient();
+            SteamPeerProbe.tick();
+            SteamPeerStreamProbe.clientTick();
+        }
     }
 
     public static class Disconnect {
         @Advice.OnMethodEnter(suppress = Exception.class)
-        public static void enter() { SteamServerPeerProbe.stopClient(); SteamPeerProbe.reset(); }
+        public static void enter() {
+            SteamPeerStreamProbe.stopClient();
+            SteamServerPeerProbe.stopClient();
+            SteamPeerProbe.reset();
+        }
     }
 
     public static class LuaEventsRegistered {
@@ -68,12 +79,17 @@ public final class SteamPeerModule implements AgentModule {
 
     public static class ServerTick {
         @Advice.OnMethodExit(suppress = Exception.class)
-        public static void exit() { SteamServerPeerProbe.tickServer(); }
+        public static void exit() {
+            SteamServerPeerProbe.tickServer();
+            SteamPeerStreamProbe.serverTick();
+        }
     }
 
     public static class SteamShutdown {
         @Advice.OnMethodEnter(suppress = Exception.class)
         public static void enter() {
+            SteamPeerStreamProbe.stopServer();
+            SteamPeerStreamProbe.stopClient();
             SteamPeerProbe.shutdownPayloadWorker();
             SteamServerPeerProbe.stopServer();
             SteamServerPeerProbe.stopClient();
@@ -84,6 +100,7 @@ public final class SteamPeerModule implements AgentModule {
         @Advice.OnMethodExit(suppress = Exception.class)
         public static void exit(@Advice.Argument(0) String event, @Advice.Argument(1) Object username) {
             if (SteamServerPeerProbe.REQUEST_EVENT.equals(event)) SteamServerPeerProbe.start(username);
+            else if (SteamPeerStreamProbe.EVENT.equals(event)) SteamPeerStreamProbe.start(username);
             else if (SteamPeerRendezvous.REPORT_EVENT.equals(event)) SteamPeerProbe.report(username);
         }
     }

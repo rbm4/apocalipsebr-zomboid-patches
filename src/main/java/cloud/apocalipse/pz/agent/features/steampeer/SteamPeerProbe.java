@@ -25,6 +25,7 @@ public final class SteamPeerProbe {
     private static long grantedAt;
     private static short grantedOnlineId = -1;
     private static SteamPeerPayloadWorker payloadWorker;
+    private static boolean serverPayloadActive;
     private static long activePeer;
     private static SteamPeerTransport transport;
     private static SteamPeerExchange exchange;
@@ -46,6 +47,7 @@ public final class SteamPeerProbe {
         LuaEventManager.AddEvent(SteamPeerRendezvous.REPORT_EVENT);
         LuaEventManager.AddEvent(SteamPeerRendezvous.MATCH_EVENT);
         LuaEventManager.AddEvent(SteamServerPeerProbe.REQUEST_EVENT);
+        LuaEventManager.AddEvent(SteamPeerStreamProbe.EVENT);
     }
 
     static void emitLua(String command, long sender) {
@@ -180,13 +182,13 @@ public final class SteamPeerProbe {
     }
 
     private static void refreshPayloadRoute() {
-        if (!ready || activePeer == 0 || activePeer != grantedPeer || grantedOnlineId == -1) return;
+        if (serverPayloadActive || !ready || activePeer == 0 || activePeer != grantedPeer || grantedOnlineId == -1) return;
         if (payloadWorker == null) payloadWorker = new SteamPeerPayloadWorker();
         payloadWorker.authorize(activePeer, grantedOnlineId, grantedAt + SteamPeerRendezvous.LEASE_NS);
     }
 
     private static void dispatchPayloads() {
-        if (!ready || payloadWorker == null) return;
+        if (serverPayloadActive || !ready || payloadWorker == null) return;
         for (int i = 0; i < MAX_PAYLOAD_DISPATCH; i++) {
             var delivery = payloadWorker.poll();
             if (delivery == null) break;
@@ -196,7 +198,21 @@ public final class SteamPeerProbe {
         }
     }
 
+    static void beginServerPayload(long steamId, long deadline) {
+        serverPayloadActive = true;
+        if (payloadWorker == null) payloadWorker = new SteamPeerPayloadWorker();
+        payloadWorker.revoke();
+        payloadWorker.authorize(steamId, (short) -1, deadline);
+    }
+
+    static void endServerPayload() {
+        serverPayloadActive = false;
+        revokePayload();
+        refreshPayloadRoute();
+    }
+
     private static void revokePayload() {
+        if (serverPayloadActive) return;
         if (payloadWorker != null) payloadWorker.revoke();
     }
 
