@@ -13,6 +13,7 @@ final class SteamPeerTransport {
     // Dedicated probe channel in the game's existing Steam app context.
     private static final int PLAYER_CHANNEL = 0x41505031;
     private static final int RELIABLE = 8;
+    private static final int UNRELIABLE_NO_DELAY = 5;
     private static final int OK = 1;
     // SteamNetworkingIdentity is two int32 fields plus a 128-byte union.
     private static final int IDENTITY_SIZE = 136;
@@ -56,15 +57,31 @@ final class SteamPeerTransport {
     }
 
     void send(long peer, byte[] payload) throws Throwable {
+        send(peer, payload, RELIABLE);
+    }
+
+    void sendUnreliable(long peer, byte[] payload) throws Throwable {
+        send(peer, payload, UNRELIABLE_NO_DELAY);
+    }
+
+    private void send(long peer, byte[] payload, int flags) throws Throwable {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment data = arena.allocateFrom(JAVA_BYTE, payload);
             // An outbound send implicitly accepts the session for this configured peer.
-            int result = (int) send.invokeExact(api, identity(arena, peer), data, payload.length, RELIABLE, channel);
+            int result = (int) send.invokeExact(api, identity(arena, peer), data, payload.length, flags, channel);
             if (result != OK) throw new IllegalStateException("Steam send result " + result);
         }
     }
 
     Message receive(long peer) throws Throwable {
+        return receive(peer, SteamPeerExchange.MESSAGE_SIZE, SteamPeerExchange.MESSAGE_SIZE);
+    }
+
+    Message receivePayload(long peer) throws Throwable {
+        return receive(peer, 1, SteamPeerPayload.MAX_PACKET);
+    }
+
+    private Message receive(long peer, int minSize, int maxSize) throws Throwable {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment slot = arena.allocate(ADDRESS);
             int count = (int) receive.invokeExact(api, channel, slot, 1);
@@ -76,7 +93,7 @@ final class SteamPeerTransport {
                 MemorySegment header = message.reinterpret(PEER_OFFSET + IDENTITY_SIZE);
                 long sender = (long) getId.invokeExact(header.asSlice(PEER_OFFSET, IDENTITY_SIZE));
                 int length = header.get(JAVA_INT, 8);
-                if (sender != peer || length != SteamPeerExchange.MESSAGE_SIZE) {
+                if (sender != peer || length < minSize || length > maxSize) {
                     return new Message(sender, new byte[0]);
                 }
                 MemorySegment data = header.get(ADDRESS, 0);

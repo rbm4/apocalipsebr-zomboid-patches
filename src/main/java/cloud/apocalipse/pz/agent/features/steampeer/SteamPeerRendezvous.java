@@ -8,11 +8,14 @@ import zombie.network.GameServer;
 
 public final class SteamPeerRendezvous {
     static final String MODULE = "ApocBRSteamPeer";
-    static final String HELLO = "helloV1";
-    static final String PEER = "peerV1";
-    static final long POLL_NS = 2_000_000_000L;
-    static final long LEASE_NS = 6_000_000_000L;
-    private static final WeakHashMap<IsoPlayer, Long> announced = new WeakHashMap<>();
+    static final String REPORT_EVENT = "OnApocBRSteamPeerReport";
+    static final String MATCH_EVENT = "OnApocBRSteamPeerMatch";
+    static final String REPORT = "visibilityV1";
+    static final String MATCH = "matchV1";
+    private static final String DIAGNOSTIC_REPLY = "peerV1";
+    static final long POLL_NS = 5_000_000_000L;
+    static final long LEASE_NS = 15_000_000_000L;
+
 
     private static final WeakHashMap<IsoPlayer, Long> diagnostics = new WeakHashMap<>();
 
@@ -27,46 +30,30 @@ public final class SteamPeerRendezvous {
             diagnostics.put(player, now);
             KahluaTable reply = LuaManager.platform.newTable();
             reply.rawset("diagnostic", token);
-            GameServer.sendServerCommand(player, MODULE, PEER, reply);
+            GameServer.sendServerCommand(player, MODULE, DIAGNOSTIC_REPLY, reply);
             return;
         }
-        Long previous = announced.get(player);
-        if (previous != null && now - previous < POLL_NS / 2) return;
-        announced.put(player, now);
-        var players = GameServer.getPlayers();
-        IsoPlayer peer = closest(player, players, now);
-        // Mutual selection keeps this initial probe to one Steam channel per client.
-        if (peer != null && closest(peer, players, now) != player) peer = null;
-        KahluaTable reply = LuaManager.platform.newTable();
-        reply.rawset("steamId", peer == null ? "0" : Long.toUnsignedString(peer.getSteamID()));
-        GameServer.sendServerCommand(player, MODULE, PEER, reply);
     }
 
-    private static IsoPlayer closest(IsoPlayer player, Iterable<IsoPlayer> players, long now) {
-        IsoPlayer best = null;
-        double bestDistance = 30 * 30;
-        for (IsoPlayer other : players) {
-            Long seen = announced.get(other);
-            if (other.getSteamID() == 0 || other.getSteamID() == player.getSteamID()
-                    || other.isDead() || seen == null || now - seen >= LEASE_NS) continue;
-            double distance = distanceSquared(player.getX(), player.getY(), player.getZ(),
-                    other.getX(), other.getY(), other.getZ());
-            if (distance < bestDistance || distance == bestDistance &&
-                    (best == null || other.getOnlineID() < best.getOnlineID())) {
-                bestDistance = distance;
-                best = other;
-            }
+    // Only server Lua issues grants. Derive Steam identities here to avoid Lua number precision.
+    public static void match(Object recipient, Object peer) {
+        if (!GameServer.server || !(recipient instanceof IsoPlayer player)
+                || !GameServer.PlayerToAddressMap.containsKey(player)) return;
+        long id = 0;
+        if (peer instanceof IsoPlayer other) {
+            if (player == other || player.isDead() || other.isDead()
+                    || !GameServer.PlayerToAddressMap.containsKey(other)
+                    || player.getSteamID() == 0 || other.getSteamID() == 0
+                    || other.getSteamID() == player.getSteamID()) return;
+            id = other.getSteamID();
+        } else if (!Boolean.FALSE.equals(peer)) {
+            return;
         }
-        return best;
-    }
-
-    static double distanceSquared(double x, double y, double z, double otherX, double otherY, double otherZ) {
-        if (!(Math.abs(z - otherZ) < 1)) return Double.POSITIVE_INFINITY;
-        double dx = x - otherX;
-        double dy = y - otherY;
-        return dx * dx + dy * dy;
+        KahluaTable reply = LuaManager.platform.newTable();
+        reply.rawset("steamId", Long.toUnsignedString(id));
+        if (peer instanceof IsoPlayer other) reply.rawset("onlineId", (double) other.getOnlineID());
+        GameServer.sendServerCommand(player, MODULE, MATCH, reply);
     }
 
     private SteamPeerRendezvous() {}
 }
-
