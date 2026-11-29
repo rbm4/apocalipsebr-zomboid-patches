@@ -54,6 +54,7 @@ resources must exist at `pz.it.home/media`.
 | `pz.it.color` | ANSI green/red/yellow result lines by default, unless `NO_COLOR` exists; explicit `true`/`false` overrides that default |
 | `pz.it.useTaskConfiguration` | `false`; when `true`, forwards explicit runner `apocbr.*` properties and recognized service environment settings to the child |
 | `pz.it.verifyStartupHooks` | `true`; generates the startup inventory checks. Set to `false` for a scenario-only run with strict scenario hook evidence still available. |
+| `pz.it.steamPeerWorkshop` | Optional downloaded peer mod directory (Workshop item `3847446314`). Stages it inside the isolated cache and runs the Steam peer console dispatch assertion. |
 
 These are test-harness settings read only by test code. Production configuration
 continues to belong in `AgentConfiguration`. Do not pass production database or

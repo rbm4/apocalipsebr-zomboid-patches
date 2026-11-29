@@ -63,5 +63,5 @@ runs:
           echo "::error::The downloaded JAR does not match the expected original build. Check the Steam branch and PZ_LINUX_JAR_SHA256."
           exit 1
         fi
-        printf 'PZ_HOME=%s\nPZ_GAME_JAR=%s\nLD_LIBRARY_PATH=%s\n' \
-          "$pz_home" "$pz_jar" "$pz_home:$pz_home/linux64:$pz_home/java" >> "$GITHUB_ENV"
+        printf 'PZ_HOME=%s\nPZ_GAME_JAR=%s\nPZ_STEAMCMD=%s\nLD_LIBRARY_PATH=%s\n' \
+          "$pz_home" "$pz_jar" "$steamcmd/steamcmd.sh" "$pz_home:$pz_home/linux64:$pz_home/java" >> "$GITHUB_ENV"

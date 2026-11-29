@@ -31,6 +31,8 @@ class ServerIntegrationIT {
     Stream<DynamicTest> registeredAssertions() throws Exception {
         var assertions = ServiceLoader.load(ServerAssertion.class).stream()
             .map(ServiceLoader.Provider::get)
+            .filter(assertion -> System.getProperty(SteamPeerWorkshopFixture.PROPERTY) == null
+                    || SteamPeerWorkshopFixture.ASSERTION.equals(assertion.name()))
             .sorted(Comparator.comparing(ServerAssertion::name)).toList();
         assertFalse(assertions.isEmpty(), "No server assertions registered");
         assertEquals(assertions.size(), assertions.stream().map(ServerAssertion::name).distinct().count(),
