@@ -1,5 +1,6 @@
 package cloud.apocalipse.pz.agent.features.lua;
 
+import cloud.apocalipse.pz.agent.features.steampeer.SteamPeerStreamProbe;
 import java.util.Arrays;
 import zombie.Lua.LuaEventManager;
 import zombie.characters.Capability;
@@ -48,6 +49,11 @@ public final class ServerCommand extends CommandBase {
         }
         if (!LuaRuntime.isServerLuaThread()) {
             return "Server Lua is unavailable on this thread.";
+        }
+        String verb = "steampeerstream";
+        if (metadata.equals(verb) || (metadata.startsWith(verb) && Character.isWhitespace(metadata.charAt(verb.length())))) {
+            String username = metadata.substring(verb.length()).strip();
+            return SteamPeerStreamProbe.dispatchConsole(username, () -> LuaEventManager.triggerEvent(EVENT, metadata));
         }
         LuaEventManager.triggerEvent(EVENT, metadata);
         return "Server command dispatched.";

@@ -1,7 +1,9 @@
 package cloud.apocalipse.pz.agent.features.steampeer;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import java.security.SecureRandom;
-import zombie.Lua.LuaEventManager;
+import se.krka.kahlua.vm.KahluaTable;
+import zombie.Lua.LuaManager;
 import zombie.characters.IsoPlayer;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.znet.SteamGameServer;
@@ -11,7 +13,10 @@ import zombie.network.GameServer;
 
 public final class SteamPeerStreamProbe {
     static final String EVENT = "OnApocBRSteamPeerStreamProbe";
+    static final String INVITE = "streamProbeV1";
+    private static final String READY = "probe.readyV1";
     private static final String ARM = "probe.armV1";
+    private static final byte[] EMPTY = new byte[0];
     private static final int CONTROL_CHANNEL = 0x41505034;
     private static final long SECOND = 1_000_000_000L;
     private static final long WINDOW = 10 * SECOND;
@@ -21,32 +26,82 @@ public final class SteamPeerStreamProbe {
     private static UdpConnection gameConnection;
     private static long serverId;
     private static long nextPoll;
-    private static long lastArm;
+    private static long clientToken;
+    private static long inviteUntil;
+    private static long nextReady;
     private static long clientUntil;
-    private static boolean clientControlFailed;
+    private static String clientSendError;
+    private static final String NO_CONSOLE_REPLY = "";
+    private static final ThreadLocal<String> consoleResult = new ThreadLocal<>();
+
+    public static String dispatchConsole(String username, Runnable dispatch) {
+        if (!AgentConfiguration.steamPeerEnabled()) return "Steam peering is disabled on the server.";
+        consoleResult.set(NO_CONSOLE_REPLY);
+        try {
+            dispatch.run();
+            String result = consoleResult.get();
+            if (!NO_CONSOLE_REPLY.equals(result)) return result;
+
+            // A stale or missing mod must not prevent an authorized console diagnostic.
+            log("Server Lua did not handle the stream request; starting it from the console");
+            start(username);
+            result = consoleResult.get();
+            return NO_CONSOLE_REPLY.equals(result) ? "Steam stream is only available on a dedicated server."
+                    : result + " [console fallback]";
+        } finally {
+            consoleResult.remove();
+        }
+    }
 
     public static void start(Object username) {
-        if (!GameServer.server || !(username instanceof String name) || name.isBlank()) return;
-        if (!SteamUtils.isSteamModeEnabled() || !SteamPeerTransport.supportsNativeLayout()
-                || SteamGameServer.GetSteamID() == 0) {
-            log("Steam stream requires a signed-in Steam dedicated server");
+        if (!GameServer.server) return;
+        if (!(username instanceof String name) || name.isBlank()) {
+            respond("Usage: servercommand steampeerstream <online username>");
             return;
         }
-        for (IsoPlayer player : GameServer.getPlayers()) {
-            if (!name.equalsIgnoreCase(player.getUsername()) || player.getSteamID() == 0) continue;
-            stopServer();
-            try {
-                server = new ServerRun(player);
-                log("Steam stream armed for " + player.getUsername() + " (server Steam ID "
-                        + Long.toUnsignedString(SteamGameServer.GetSteamID()) + ")");
-            } catch (VirtualMachineError fatal) {
-                throw fatal;
-            } catch (Throwable failure) {
-                log("Steam stream could not start: " + failure);
+        if (!SteamUtils.isSteamModeEnabled() || !SteamPeerTransport.supportsNativeLayout()) {
+            respond("Steam stream requires a Steam-enabled x64 dedicated server.");
+            return;
+        }
+        try {
+            long localId = SteamGameServer.GetSteamID();
+            if (localId == 0) {
+                respond("The dedicated server does not have a Steam identity yet.");
+                return;
             }
-            return;
+            for (IsoPlayer player : GameServer.getPlayers()) {
+                if (!name.equalsIgnoreCase(player.getUsername())) continue;
+                if (player.getSteamID() == 0) {
+                    respond("The player is online but does not have an authenticated Steam ID: " + name);
+                    return;
+                }
+                if (server != null && server.player == player && System.nanoTime() - server.deadline < 0) {
+                    respond("Steam stream already armed for " + player.getUsername() + " (server Steam ID "
+                            + Long.toUnsignedString(localId) + ")");
+                    return;
+                }
+                stopServer();
+                server = new ServerRun(player);
+                KahluaTable invite = LuaManager.platform.newTable();
+                invite.rawset("steamId", Long.toUnsignedString(localId));
+                invite.rawset("token", Long.toString(server.token));
+                GameServer.sendServerCommand(player, SteamPeerRendezvous.MODULE, INVITE, invite);
+                respond("Steam stream armed for " + player.getUsername() + " (server Steam ID "
+                        + Long.toUnsignedString(localId) + ")");
+                return;
+            }
+            respond("No online player matches username " + name);
+        } catch (VirtualMachineError fatal) {
+            throw fatal;
+        } catch (Throwable failure) {
+            stopServer();
+            respond("Steam stream could not start: " + failure);
         }
-        log("No online Steam player matches " + name);
+    }
+
+    private static void respond(String message) {
+        if (consoleResult.get() != null) consoleResult.set(message);
+        log(message);
     }
 
     public static void serverTick() {
@@ -57,10 +112,21 @@ public final class SteamPeerStreamProbe {
             stopServer();
             return;
         }
-        if (run.received == 0 && (run.nextArm == 0 || now - run.nextArm >= 0)) {
-            run.nextArm = now + SECOND;
+        if (run.received == 0) {
             try {
-                run.control.send(run.peer, SteamPeerPayload.encode(run.token, ARM, new byte[0]));
+                if (!run.ready) {
+                    run.control.accept(run.peer);
+                    if (receiveControl(run.control, run.peer, run.token, READY)) {
+                        run.ready = true;
+                        run.deadline = now + WINDOW;
+                        run.worker.authorize(run.peer, run.player.getOnlineID(), run.deadline);
+                        log("Steam stream invitation confirmed by " + run.player.getUsername());
+                    }
+                }
+                if (run.ready && (run.nextArm == 0 || now - run.nextArm >= 0)) {
+                    run.nextArm = now + SECOND;
+                    run.control.send(run.peer, SteamPeerPayload.encode(run.token, ARM, EMPTY));
+                }
             } catch (VirtualMachineError fatal) {
                 throw fatal;
             } catch (Throwable failure) {
@@ -83,35 +149,66 @@ public final class SteamPeerStreamProbe {
         }
     }
 
-    public static void clientTick() {
+    public static void invite(Object args) {
         UdpConnection connection = GameClient.connection;
-        if (connection != gameConnection) {
+        if (connection == null || !GameClient.client || !SteamUtils.isSteamModeEnabled()
+                || !SteamPeerTransport.supportsNativeLayout() || !(args instanceof KahluaTable table)
+                || !(table.rawget("steamId") instanceof String id)
+                || !(table.rawget("token") instanceof String token)) return;
+        try {
+            long peer = Long.parseUnsignedLong(id);
+            long ticket = Long.parseLong(token);
+            long configured = AgentConfiguration.steamPeerStreamServerId();
+            if (peer == 0 || peer == GameClient.steamID || ticket <= 0) return;
+            if (configured != 0 && peer != configured) {
+                log("Steam stream invitation rejected: connected server Steam ID " + id + " differs from the configured ID");
+                return;
+            }
+            if (connection == gameConnection && peer == serverId && ticket == clientToken) return;
             stopClient();
             gameConnection = connection;
+            clientControl = new SteamPeerTransport(false, CONTROL_CHANNEL);
+            serverId = peer;
+            clientToken = ticket;
+            inviteUntil = System.nanoTime() + WINDOW;
+            log("Steam stream invitation accepted from server " + id);
+        } catch (VirtualMachineError fatal) {
+            throw fatal;
+        } catch (Throwable failure) {
+            log("Steam stream invitation could not be opened: " + failure);
         }
-        if (connection == null || !GameClient.client || !SteamUtils.isSteamModeEnabled()
-                || !SteamPeerTransport.supportsNativeLayout() || clientControlFailed) return;
+    }
+
+    public static void clientTick() {
+        if (clientControl == null) return;
         long now = System.nanoTime();
-        if (clientUntil != 0 && now - clientUntil >= 0) endClientStream();
+        if (!GameClient.client || GameClient.connection != gameConnection) {
+            stopClient();
+            return;
+        }
+        if (clientUntil != 0) {
+            if (now - clientUntil >= 0) stopClient();
+            return;
+        }
+        if (now - inviteUntil >= 0) {
+            log("Steam stream invitation timed out" + (clientSendError == null ? "" : "; last ready error: " + clientSendError));
+            stopClient();
+            return;
+        }
         if (nextPoll != 0 && now - nextPoll < 0) return;
         nextPoll = now + SECOND / 4;
         try {
-            if (clientControl == null) {
-                serverId = resolveServer(connection);
-                if (serverId == 0 || serverId == GameClient.steamID) {
-                    nextPoll = now + SECOND * 5;
-                    return;
+            if (nextReady == 0 || now - nextReady >= 0) {
+                nextReady = now + SECOND;
+                try {
+                    clientControl.send(serverId, SteamPeerPayload.encode(clientToken, READY, EMPTY));
+                } catch (VirtualMachineError fatal) {
+                    throw fatal;
+                } catch (Throwable failure) {
+                    clientSendError = failure.toString();
                 }
-                clientControl = new SteamPeerTransport(false, CONTROL_CHANNEL);
             }
-            clientControl.accept(serverId);
-            for (int i = 0; i < 8; i++) {
-                var message = clientControl.receivePayload(serverId);
-                if (message == null) break;
-                var frame = SteamPeerPayload.decode(message.payload());
-                if (frame == null || !ARM.equals(frame.command()) || !frame.body().isEmpty()
-                        || lastArm == frame.sequence()) continue;
-                lastArm = frame.sequence();
+            if (receiveControl(clientControl, serverId, clientToken, ARM)) {
                 clientUntil = now + WINDOW;
                 SteamPeerProbe.beginServerPayload(serverId, clientUntil);
                 SteamPeerProbe.emitLua("serverStreamReady", serverId);
@@ -121,20 +218,20 @@ public final class SteamPeerStreamProbe {
             throw fatal;
         } catch (Throwable failure) {
             stopClient();
-            gameConnection = connection;
-            clientControlFailed = true;
             log("Steam stream control unavailable: " + failure);
         }
     }
 
-    private static long resolveServer(UdpConnection connection) {
-        long configured = cloud.apocalipse.pz.agent.config.AgentConfiguration.steamPeerStreamServerId();
-        if (configured != 0) return configured;
-        if (GameClient.instance.udpEngine == null) return 0;
-        long id = GameClient.instance.udpEngine.getClientSteamID(connection.getConnectedGUID());
-        // Steam account types 3 and 4 are game servers and anonymous game servers.
-        long type = (id >>> 52) & 0xf;
-        return type == 3 || type == 4 ? id : 0;
+    private static boolean receiveControl(SteamPeerTransport control, long peer, long token, String command)
+            throws Throwable {
+        for (int i = 0; i < 8; i++) {
+            var message = control.receivePayload(peer);
+            if (message == null) break;
+            var frame = SteamPeerPayload.decode(message.payload());
+            if (frame != null && frame.sequence() == token && command.equals(frame.command())
+                    && frame.body().isEmpty()) return true;
+        }
+        return false;
     }
 
     private static void endClientStream() {
@@ -148,8 +245,8 @@ public final class SteamPeerStreamProbe {
         close(clientControl, serverId);
         clientControl = null;
         gameConnection = null;
-        serverId = nextPoll = lastArm = 0;
-        clientControlFailed = false;
+        serverId = clientToken = inviteUntil = nextPoll = nextReady = 0;
+        clientSendError = null;
     }
 
     public static void stopServer() {
@@ -159,7 +256,8 @@ public final class SteamPeerStreamProbe {
         run.worker.shutdown();
         close(run.control, run.peer);
         log("Steam stream ended: " + run.received + " decoded payload(s)"
-                + (run.received == 0 && run.lastError != null ? "; last arm error: " + run.lastError : ""));
+                + (run.ready ? "" : "; no Steam invitation confirmation")
+                + (run.received == 0 && run.lastError != null ? "; last control error: " + run.lastError : ""));
     }
 
     private static void close(SteamPeerTransport control, long peer) {
@@ -181,6 +279,7 @@ public final class SteamPeerStreamProbe {
         final SteamPeerPayloadWorker worker;
         long deadline = System.nanoTime() + WINDOW;
         long nextArm;
+        boolean ready;
         int received;
         String lastError;
 
@@ -189,7 +288,6 @@ public final class SteamPeerStreamProbe {
             peer = player.getSteamID();
             control = new SteamPeerTransport(true, CONTROL_CHANNEL);
             worker = new SteamPeerPayloadWorker(true);
-            worker.authorize(peer, player.getOnlineID(), deadline);
         }
     }
 

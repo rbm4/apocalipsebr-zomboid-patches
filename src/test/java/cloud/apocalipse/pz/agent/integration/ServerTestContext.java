@@ -83,6 +83,7 @@ public final class ServerTestContext implements AutoCloseable {
         Files.createDirectories(directory.resolve("evidence"));
         Path cache = Files.createDirectories(directory.resolve("cache"));
         ChunkMigrationFixture.seed(directory, settings);
+        String mods = SteamPeerWorkshopFixture.stage(settings, cache);
         Path config = Files.createDirectories(cache.resolve("Server"));
         int port = availablePort();
         int udpPort;
@@ -94,13 +95,13 @@ public final class ServerTestContext implements AutoCloseable {
             AnnounceDeath=false
             Open=false
             PauseEmpty=false
-            Mods=
+            Mods=%s
             WorkshopItems=
             RCONPort=0
             RCONPassword=
             Map=Muldraugh, KY
             MaxPlayers=2
-            """ + "DefaultPort=" + port + "\nUDPPort=" + udpPort + "\nSeed=" + streamingSeed + "\n");
+            """.formatted(mods) + "DefaultPort=" + port + "\nUDPPort=" + udpPort + "\nSeed=" + streamingSeed + "\n");
 
         if (!streamingSeed.isEmpty() && StreamingWorkload.from(settings).vehicleStress()) {
             Files.writeString(config.resolve("agent-integration_SandboxVars.lua"),
@@ -257,6 +258,17 @@ public final class ServerTestContext implements AutoCloseable {
     public Path consoleLog() { return directory.resolve("console.log"); }
     public List<String> telemetrySnapshots() { return List.copyOf(telemetry); }
     public String console() throws IOException { return Files.exists(consoleLog()) ? Files.readString(consoleLog()) : ""; }
+
+    public void sendConsole(String command) throws IOException {
+        if (command.indexOf('\r') >= 0 || command.indexOf('\n') >= 0) {
+            throw new IllegalArgumentException("Expected one console command");
+        }
+        assertAlive();
+        var input = process.outputWriter(StandardCharsets.UTF_8);
+        input.write(command);
+        input.newLine();
+        input.flush();
+    }
 
     public void assertAlive() {
         assertTrue(process != null && process.isAlive(), "Server exited; inspect " + consoleLog());
