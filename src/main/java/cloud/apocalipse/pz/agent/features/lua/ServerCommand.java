@@ -52,7 +52,8 @@ public final class ServerCommand extends CommandBase {
         }
         String verb = "steampeerstream";
         if (metadata.equals(verb) || (metadata.startsWith(verb) && Character.isWhitespace(metadata.charAt(verb.length())))) {
-            return SteamPeerStreamProbe.dispatchConsole(() -> LuaEventManager.triggerEvent(EVENT, metadata));
+            String username = metadata.substring(verb.length()).strip();
+            return SteamPeerStreamProbe.dispatchConsole(username, () -> LuaEventManager.triggerEvent(EVENT, metadata));
         }
         LuaEventManager.triggerEvent(EVENT, metadata);
         return "Server command dispatched.";

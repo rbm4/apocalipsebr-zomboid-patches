@@ -1,5 +1,6 @@
 package cloud.apocalipse.pz.agent.features.steampeer;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import java.security.SecureRandom;
 import zombie.Lua.LuaEventManager;
 import zombie.characters.IsoPlayer;
@@ -25,13 +26,23 @@ public final class SteamPeerStreamProbe {
     private static long clientUntil;
     private static boolean clientControlFailed;
     private static boolean serverIdReported;
+    private static final String NO_CONSOLE_REPLY = "";
     private static final ThreadLocal<String> consoleResult = new ThreadLocal<>();
 
-    public static String dispatchConsole(Runnable dispatch) {
-        consoleResult.set("Steam stream request did not reach the server hook. Check that the peer mod and current agent are both loaded on the server.");
+    public static String dispatchConsole(String username, Runnable dispatch) {
+        if (!AgentConfiguration.steamPeerEnabled()) return "Steam peering is disabled on the server.";
+        consoleResult.set(NO_CONSOLE_REPLY);
         try {
             dispatch.run();
-            return consoleResult.get();
+            String result = consoleResult.get();
+            if (!NO_CONSOLE_REPLY.equals(result)) return result;
+
+            // A stale or missing mod must not prevent an authorized console diagnostic.
+            log("Server Lua did not handle the stream request; starting it from the console");
+            start(username);
+            result = consoleResult.get();
+            return NO_CONSOLE_REPLY.equals(result) ? "Steam stream is only available on a dedicated server."
+                    : result + " [console fallback]";
         } finally {
             consoleResult.remove();
         }
@@ -57,6 +68,11 @@ public final class SteamPeerStreamProbe {
                 if (!name.equalsIgnoreCase(player.getUsername())) continue;
                 if (player.getSteamID() == 0) {
                     respond("The player is online but does not have an authenticated Steam ID: " + name);
+                    return;
+                }
+                if (server != null && server.player == player && System.nanoTime() - server.deadline < 0) {
+                    respond("Steam stream already armed for " + player.getUsername() + " (server Steam ID "
+                            + Long.toUnsignedString(localId) + ")");
                     return;
                 }
                 stopServer();
@@ -162,7 +178,7 @@ public final class SteamPeerStreamProbe {
     }
 
     private static long resolveServer(UdpConnection connection) {
-        long configured = cloud.apocalipse.pz.agent.config.AgentConfiguration.steamPeerStreamServerId();
+        long configured = AgentConfiguration.steamPeerStreamServerId();
         if (configured != 0) return configured;
         if (GameClient.instance.udpEngine == null) return 0;
         long id = GameClient.instance.udpEngine.getClientSteamID(connection.getConnectedGUID());
