@@ -12,6 +12,8 @@ The client mod exposes the route through `ApocBRSteamPeer.getRoute()`. The route
 
 With server Lua and the mod enabled, run `servercommand steampeer <online username>` in the dedicated console or over RCON. The invitation travels over the game connection, then the client and dedicated server exchange the probe on a separate Steam channel. A client log containing `Lua confirmed Steam round trip with dedicated server` confirms that a Steam reply reached Lua. This check needs one player and does not test pairing between two players.
 
+Run `servercommand steampeerstream <online username>` to test Lua payload delivery. The server sends its current Steam ID and a per-run token through the game connection. The client confirms the invitation over Steam, the server arms the stream over Steam, and the client Lua can then send position snapshots through the payload worker. The server logs the decoded messages for ten seconds after the first payload. Both endpoints need the agent version that supports stream invitations. If `-Dapocbr.steamPeer.streamServerId=<SteamID64>` is set on the client, the invitation must match that ID.
+
 ## References
 
 - [Steamworks ISteamNetworkingMessages](https://partner.steamgames.com/doc/api/ISteamNetworkingMessages)

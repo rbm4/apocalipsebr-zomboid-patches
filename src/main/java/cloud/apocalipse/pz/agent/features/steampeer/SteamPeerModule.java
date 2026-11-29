@@ -29,6 +29,7 @@ public final class SteamPeerModule implements AgentModule {
                 new HookCheck("steam-peer-stream-request", EVENTS, "triggerEvent", SteamPeerStreamProbe.class.getName(), "start", false),
                 new HookCheck("steam-server-peer-request", EVENTS, "triggerEvent", SteamServerPeerProbe.class.getName(), "start", false),
                 new HookCheck("steam-server-peer-invite", EVENTS, "triggerEvent", SteamServerPeerProbe.class.getName(), "invite", false),
+                new HookCheck("steam-peer-stream-invite", EVENTS, "triggerEvent", SteamPeerStreamProbe.class.getName(), "invite", false),
                 new HookCheck("steam-peer-tick", CLIENT, "update", SteamPeerProbe.class.getName(), "tick", false),
                 new HookCheck("steam-peer-disconnect", CLIENT, "disconnect", SteamPeerProbe.class.getName(), "reset", false),
                 new HookCheck("steam-peer-lua-event", EVENTS, "register", SteamPeerProbe.class.getName(), "registerLuaEvent", false),
@@ -129,6 +130,7 @@ public final class SteamPeerModule implements AgentModule {
             if (!"OnServerCommand".equals(event) || !"ApocBRSteamPeer".equals(module)) return;
             if (SteamPeerRendezvous.MATCH.equals(command)) SteamPeerProbe.grant(args);
             else if (SteamServerPeerProbe.INVITE.equals(command)) SteamServerPeerProbe.invite(args);
+            else if (SteamPeerStreamProbe.INVITE.equals(command)) SteamPeerStreamProbe.invite(args);
         }
     }
 }
