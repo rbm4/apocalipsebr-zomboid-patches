@@ -81,6 +81,7 @@ public class SteamPeerCommandHookTest {
         probeCommands.setAccessible(true);
         var originalEnv = LuaManager.env;
         var originalConnection = GameClient.connection;
+        boolean originalClient = GameClient.client;
         var originalProbeConnection = probeConnection.get(null);
         var originalProbeCommands = probeCommands.get(null);
         var commands = new SteamPeerCommandTable(42);
@@ -101,10 +102,23 @@ public class SteamPeerCommandHookTest {
             args.rawset(SteamPeerRendezvous.COMMAND_ROUTE, "42");
             trigger.invoke(null, "OnServerCommand", SteamPeerRendezvous.MODULE, SteamPeerRendezvous.COMMAND_READY, args);
             assertEquals(255, commands.outgoingId("player.positionV1"));
+
+            GameClient.client = true;
+            var grant = platform.newTable();
+            grant.rawset("steamId", "43");
+            grant.rawset("onlineId", 13.0);
+            grant.rawset(SteamPeerRendezvous.COMMAND_ROUTE, "42");
+            trigger.invoke(null, "OnServerCommand", SteamPeerRendezvous.MODULE, SteamPeerRendezvous.MATCH, grant);
+            assertFalse(((SteamPeerCommandTable) probeCommands.get(null)).positionV2());
+            grant.rawset(SteamPeerRendezvous.POSITION_V2_CAPABILITY, true);
+            trigger.invoke(null, "OnServerCommand", SteamPeerRendezvous.MODULE, SteamPeerRendezvous.MATCH, grant);
+            assertTrue(((SteamPeerCommandTable) probeCommands.get(null)).positionV2());
+            GameClient.client = originalClient;
             requestAndAcknowledgeOnServer(events, unsafe, platform);
         } finally {
             LuaManager.env = originalEnv;
             GameClient.connection = originalConnection;
+            GameClient.client = originalClient;
             probeConnection.set(null, originalProbeConnection);
             probeCommands.set(null, originalProbeCommands);
         }

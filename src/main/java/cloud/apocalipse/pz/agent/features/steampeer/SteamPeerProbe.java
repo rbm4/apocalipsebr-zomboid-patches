@@ -173,6 +173,7 @@ public final class SteamPeerProbe {
         args.rawset("visible", ids);
         args.rawset(SteamPeerRendezvous.COMMAND_CAPABILITY, true);
         args.rawset(SteamPeerRendezvous.BINARY_CAPABILITY, true);
+        args.rawset(SteamPeerRendezvous.POSITION_V2_CAPABILITY, true);
         GameClient.instance.sendClientCommand(player, SteamPeerRendezvous.MODULE, SteamPeerRendezvous.REPORT, args);
     }
 
@@ -189,9 +190,11 @@ public final class SteamPeerProbe {
             long routeId = steamId != 0 && table.rawget(SteamPeerRendezvous.COMMAND_ROUTE) instanceof String token
                 ? Long.parseUnsignedLong(token) : 0;
             boolean binary = Boolean.TRUE.equals(table.rawget(SteamPeerRendezvous.BINARY_CAPABILITY));
+            boolean positionV2 = Boolean.TRUE.equals(table.rawget(SteamPeerRendezvous.POSITION_V2_CAPABILITY));
             if (routeId == 0) commandTable = null;
-            else if (peerChanged || commandTable == null || commandTable.routeId() != routeId || commandTable.binaryBodies() != binary) {
-                commandTable = new SteamPeerCommandTable(routeId, binary);
+            else if (peerChanged || commandTable == null || commandTable.routeId() != routeId || commandTable.binaryBodies() != binary
+                    || commandTable.positionV2() != positionV2) {
+                commandTable = new SteamPeerCommandTable(routeId, binary, positionV2);
             }
             grantedPeer = steamId;
             grantedOnlineId = onlineId;

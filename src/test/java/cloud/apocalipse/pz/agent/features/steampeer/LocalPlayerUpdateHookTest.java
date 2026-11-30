@@ -32,6 +32,7 @@ import zombie.network.PacketTypes.PacketType;
 import zombie.network.fields.character.Prediction;
 import zombie.network.packets.character.PlayerPacket;
 import zombie.iso.IsoGridSquare;
+import zombie.iso.Vector2;
 import zombie.pathfind.PathFindBehavior2;
 
 public class LocalPlayerUpdateHookTest {
@@ -141,18 +142,21 @@ public class LocalPlayerUpdateHookTest {
                     assertEquals(3.0f, prediction.z);
                     bytesFromUpdate[0] = 99;
                     assertEquals(0, first.update().predictionBytes()[0]);
-                    assertEquals("queued", first.update().sendPrediction("player.positionV1"));
+                    assertEquals("queued", first.update().sendPlayerPosition());
                     var sent = worker.takePending(worker.localUpdateRoute(System.nanoTime()), System.nanoTime()).getFirst();
                     assertEquals("player.positionV1", sent.name());
                     String payload = new String(sent.body(), StandardCharsets.US_ASCII);
                     assertEquals(52, payload.length());
                     assertArrayEquals(first.update().predictionBytes(), HexCodec.unpackBytes(payload));
 
-                    var binaryCommands = new SteamPeerCommandTable(99, true);
-                    binaryCommands.confirm(7, "player.positionV1");
+                    var binaryCommands = new SteamPeerCommandTable(99, true, true);
+                    binaryCommands.confirm(7, "player.positionV2");
                     var binaryRoute = worker.authorize(42, (short) 13, lease, binaryCommands);
 
                     local.ai.packet.shouldSend = false;
+                    local.running = true;
+                    assertEquals(RemotePlayerPrediction.MOVING | RemotePlayerPrediction.RUNNING,
+                        RemotePlayerPrediction.captureLocomotion(local));
                     for (int i = 0; i < 50; i++) sendPlayer.invoke(client, local);
                     Thread.sleep(105);
                     sendPlayer.invoke(client, local);
@@ -160,11 +164,14 @@ public class LocalPlayerUpdateHookTest {
                     assertNotNull(next);
                     assertSame(first.thread(), next.thread());
                     assertTrue(next.update().updatedAtNanos() - first.update().updatedAtNanos() >= 100_000_000L);
-                    assertEquals("queued", next.update().sendPrediction("player.positionV1"));
+                    local.running = false;
+                    assertEquals("queued", next.update().sendPlayerPosition());
                     var binary = worker.takePending(binaryRoute, System.nanoTime()).getFirst();
                     assertTrue(binary.binary());
                     assertEquals(7, binary.id());
-                    assertArrayEquals(next.update().predictionBytes(), binary.body());
+                    assertEquals("player.positionV2", binary.name());
+                    assertArrayEquals(next.update().predictionBytes(), java.util.Arrays.copyOf(binary.body(), 26));
+                    assertEquals(RemotePlayerPrediction.MOVING | RemotePlayerPrediction.RUNNING, binary.body()[26]);
                     assertEquals(1, local.ai.packet.sends);
                     assertEquals(58, local.ai.packet.builds);
 
@@ -180,7 +187,7 @@ public class LocalPlayerUpdateHookTest {
                     sendPlayer.invoke(client, local);
                     var diagnostic = listener.updates.poll(5, TimeUnit.SECONDS);
                     assertNotNull(diagnostic);
-                    assertEquals("queued", diagnostic.update().sendPrediction("player.positionV1"));
+                    assertEquals("queued", diagnostic.update().sendPlayerPosition());
                     var serverRoute = worker.localUpdateRoute(System.nanoTime());
                     assertEquals(99L, serverRoute.steamId());
                     assertEquals((short) -1, serverRoute.onlineId());
@@ -219,12 +226,16 @@ public class LocalPlayerUpdateHookTest {
             FixtureAI ai;
             IsoGridSquare square;
             PathFindBehavior2 path;
+            boolean running;
 
             private FixturePlayer() { super(null); }
             @Override public NetworkPlayerAI getNetworkCharacterAI() { return ai; }
             @Override public boolean isDead() { return false; }
             @Override public boolean isClimbing() { return false; }
             @Override public boolean isPlayerMoving() { return false; }
+            @Override public boolean isRunning() { return running; }
+            @Override public String getActionStateName() { return "idle"; }
+            @Override public Vector2 getDeferredMovement(Vector2 result) { return result.set(running ? 1 : 0, 0); }
             @Override public IsoGridSquare getCurrentSquare() { return square; }
             @Override public PathFindBehavior2 getPathFindBehavior2() { return path; }
             @Override public float getX() { return 12.5f; }

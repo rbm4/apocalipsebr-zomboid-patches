@@ -34,6 +34,7 @@ final class SteamPeerPayloadWorker {
     private final boolean server;
     private volatile Route route;
     private volatile RemoteUpdate remotePrediction;
+    private volatile RemoteUpdate visualPrediction;
     private volatile long leaseUntil;
     private volatile boolean stopped;
     private Route opened;
@@ -68,6 +69,7 @@ final class SteamPeerPayloadWorker {
         if (current != null && current.steamId() == steamId && current.onlineId() == onlineId && current.commands() == commands) return current;
         route = new Route(steamId, onlineId, commands);
         remotePrediction = null;
+        visualPrediction = null;
         pending.clear();
         inbox.clear();
         return route;
@@ -76,6 +78,7 @@ final class SteamPeerPayloadWorker {
     synchronized void revoke() {
         route = null;
         remotePrediction = null;
+        visualPrediction = null;
         pending.clear();
         inbox.clear();
     }
@@ -156,8 +159,9 @@ final class SteamPeerPayloadWorker {
     }
 
     synchronized boolean applyRemotePrediction(Delivery delivery, RemotePlayerPrediction.Sample sample) {
+        String command = delivery.frame().command();
         if (server || delivery.route().onlineId() == -1 || !isCurrent(delivery)
-                || !RemotePlayerPrediction.COMMAND.equals(delivery.frame().command())) return false;
+                || !(RemotePlayerPrediction.COMMAND.equals(command) || allowsPositionV2(delivery.route(), command))) return false;
         var previous = remotePrediction;
         if (previous != null && delivery.frame().sequence() <= previous.sequence()) return false;
         remotePrediction = new RemoteUpdate(delivery.route(), delivery.frame().sequence(), delivery.receivedAt(), sample);
@@ -167,6 +171,31 @@ final class SteamPeerPayloadWorker {
     RemoteUpdate remotePrediction(long now) {
         var update = remotePrediction;
         return update != null && isCurrent(update.route(), update.receivedAt(), now) ? update : null;
+    }
+
+    boolean receivePositionV2(Delivery delivery) {
+        if (!allowsPositionV2(delivery.route(), delivery.frame().command())) return false;
+        var sample = RemotePlayerPrediction.decodeV2(delivery.frame());
+        return sample != null && applyRemotePrediction(delivery, sample);
+    }
+
+    private static boolean allowsPositionV2(Route route, String command) {
+        return RemotePlayerPrediction.COMMAND_V2.equals(command) && route.commands() != null && route.commands().positionV2();
+    }
+
+    void clearVisualPrediction(short onlineId) {
+        var update = visualPrediction;
+        if (update != null && update.route().onlineId() == onlineId) visualPrediction = null;
+    }
+
+    void showVisualPrediction(RemoteUpdate update) {
+        visualPrediction = update;
+    }
+
+    RemoteUpdate visualPrediction(short onlineId) {
+        var update = visualPrediction;
+        return update != null && update.route().onlineId() == onlineId
+            && isCurrent(update.route(), update.receivedAt(), System.nanoTime()) ? update : null;
     }
 
     boolean isCurrent(Route expected, long receivedAt) {
@@ -222,6 +251,10 @@ final class SteamPeerPayloadWorker {
                             : frame.sequence() <= previous) continue;
                     received.put(frame.command(), frame.sequence());
                     var delivery = new Delivery(opened, frame, System.nanoTime());
+                    if (RemotePlayerPrediction.COMMAND_V2.equals(frame.command())) {
+                        receivePositionV2(delivery);
+                        continue;
+                    }
                     if (!server && opened.onlineId() != -1) PeerMessageDispatcher.publish(this, delivery);
                     if (frame.binaryBody() == null && !inbox.offer(delivery)) {
                         inbox.poll();

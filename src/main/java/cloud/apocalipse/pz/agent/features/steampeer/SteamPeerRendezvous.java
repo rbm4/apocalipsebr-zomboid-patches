@@ -22,20 +22,24 @@ public final class SteamPeerRendezvous {
     static final String COMMAND_ROUTE = "commandRoute";
     static final String COMMAND_CAPABILITY = "compactCommandsV1";
     static final String BINARY_CAPABILITY = "binaryBodiesV1";
+    static final String POSITION_V2_CAPABILITY = "positionV2";
     private static final String DIAGNOSTIC_REPLY = "peerV1";
     static final long POLL_NS = 5_000_000_000L;
     static final long LEASE_NS = 15_000_000_000L;
 
 
     private static final WeakHashMap<IsoPlayer, Long> diagnostics = new WeakHashMap<>();
-    private static final WeakHashMap<IsoPlayer, Boolean> commandCapabilities = new WeakHashMap<>();
+    private static final WeakHashMap<IsoPlayer, Capabilities> commandCapabilities = new WeakHashMap<>();
     private static final WeakHashMap<IsoPlayer, CommandGrant> commandGrants = new WeakHashMap<>();
     private static SteamPeerCommandRegistry commandIds = new SteamPeerCommandRegistry();
+
+    private record Capabilities(boolean binary, boolean positionV2) {}
 
     public static void recordCommandCapability(Object sender, Object args) {
         if (!GameServer.server || !(sender instanceof IsoPlayer player) || !(args instanceof KahluaTable request)) return;
         if (Boolean.TRUE.equals(request.rawget(COMMAND_CAPABILITY))) {
-            commandCapabilities.put(player, Boolean.TRUE.equals(request.rawget(BINARY_CAPABILITY)));
+            commandCapabilities.put(player, new Capabilities(Boolean.TRUE.equals(request.rawget(BINARY_CAPABILITY)),
+                Boolean.TRUE.equals(request.rawget(POSITION_V2_CAPABILITY))));
         } else {
             commandCapabilities.remove(player);
         }
@@ -75,11 +79,12 @@ public final class SteamPeerRendezvous {
         reply.rawset("steamId", Long.toUnsignedString(id));
         if (peer instanceof IsoPlayer other) {
             reply.rawset("onlineId", (double) other.getOnlineID());
-            Boolean playerBinary = commandCapabilities.get(player);
-            Boolean peerBinary = commandCapabilities.get(other);
-            if (playerBinary != null && peerBinary != null) {
+            var playerCapabilities = commandCapabilities.get(player);
+            var peerCapabilities = commandCapabilities.get(other);
+            if (playerCapabilities != null && peerCapabilities != null) {
                 reply.rawset(COMMAND_ROUTE, Long.toUnsignedString(grantCommands(player, other)));
-                if (playerBinary && peerBinary) reply.rawset(BINARY_CAPABILITY, true);
+                if (playerCapabilities.binary() && peerCapabilities.binary()) reply.rawset(BINARY_CAPABILITY, true);
+                if (playerCapabilities.positionV2() && peerCapabilities.positionV2()) reply.rawset(POSITION_V2_CAPABILITY, true);
             }
         } else {
             revokeCommands(player);

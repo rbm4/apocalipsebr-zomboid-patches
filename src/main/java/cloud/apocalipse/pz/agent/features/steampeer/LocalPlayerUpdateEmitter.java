@@ -29,7 +29,9 @@ public final class LocalPlayerUpdateEmitter {
         lastOnlineId = onlineId;
         lastUpdate = now;
         if (prediction == null) prediction = new LocalPlayerPrediction();
+        boolean positionV2 = route.commands() != null && route.commands().positionV2();
         var update = new LocalPlayerUpdate(onlineId, now, prediction.capture(player),
+            positionV2 ? RemotePlayerPrediction.captureLocomotion(player) : -1,
             (command, body) -> worker.offerLocalUpdate(route, now, command, body),
             (command, body) -> worker.offerLocalUpdateBytes(route, now, command, body));
         PeerMessageDispatcher.publish(update, () -> worker.isCurrent(route, now));

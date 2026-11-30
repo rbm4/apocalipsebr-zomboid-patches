@@ -13,6 +13,7 @@ final class SteamPeerCommandTable {
 
     private final long routeId;
     private final boolean binaryBodies;
+    private final boolean positionV2;
     private final String[] incoming = new String[MAX_ID + 1];
     private final Map<String, Integer> incomingIds = new HashMap<>();
     private final Map<String, Integer> outgoing = new HashMap<>();
@@ -23,12 +24,18 @@ final class SteamPeerCommandTable {
     }
 
     SteamPeerCommandTable(long routeId, boolean binaryBodies) {
+        this(routeId, binaryBodies, false);
+    }
+
+    SteamPeerCommandTable(long routeId, boolean binaryBodies, boolean positionV2) {
         this.routeId = routeId;
         this.binaryBodies = binaryBodies;
+        this.positionV2 = positionV2;
     }
 
     long routeId() { return routeId; }
     boolean binaryBodies() { return binaryBodies; }
+    boolean positionV2() { return positionV2; }
 
     synchronized String incomingName(int id) { return incoming[id]; }
 

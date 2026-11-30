@@ -2,6 +2,7 @@ package cloud.apocalipse.pz.agent.features.steampeer;
 
 import net.bytebuddy.asm.AsmVisitorWrapper;
 import net.bytebuddy.jar.asm.ClassWriter;
+import net.bytebuddy.jar.asm.Handle;
 import net.bytebuddy.jar.asm.MethodVisitor;
 import net.bytebuddy.jar.asm.Opcodes;
 import net.bytebuddy.jar.asm.Type;
@@ -17,7 +18,42 @@ final class RemotePlayerPredictionVisitor extends MethodVisitor {
     static AsmVisitorWrapper hook() {
         return new AsmVisitorWrapper.ForDeclaredMethods().writerFlags(ClassWriter.COMPUTE_MAXS)
             .method(named("updateRemotePlayer").and(hasDescriptor("()Z")),
-                (type, method, visitor, context, pool, writer, reader) -> new RemotePlayerPredictionVisitor(visitor));
+                (type, method, visitor, context, pool, writer, reader) -> new RemotePlayerPredictionVisitor(visitor))
+            .method(named("registerVariableCallbacks").and(hasDescriptor("()V")),
+                (type, method, visitor, context, pool, writer, reader) -> new AnimationGetters(visitor));
+    }
+
+    private static final class AnimationGetters extends MethodVisitor {
+        private static final String GETTER =
+            "Lzombie/core/skinnedmodel/advancedanimation/AnimationVariableSlotCallbackBool$CallbackGetStrongTyped;";
+        private int hooks;
+
+        AnimationGetters(MethodVisitor visitor) {
+            super(Opcodes.ASM9, visitor);
+        }
+
+        @Override public void visitInvokeDynamicInsn(String name, String descriptor, Handle bootstrap, Object... arguments) {
+            super.visitInvokeDynamicInsn(name, descriptor, bootstrap, arguments);
+            if (!descriptor.endsWith(GETTER) || arguments.length < 2 || !(arguments[1] instanceof Handle getter)) return;
+            int flag = switch (getter.getName()) {
+                case "isPlayerMoving" -> RemotePlayerPrediction.MOVING;
+                case "isRunning" -> RemotePlayerPrediction.RUNNING;
+                case "isSprinting" -> RemotePlayerPrediction.SPRINTING;
+                case "isSneaking" -> RemotePlayerPrediction.SNEAKING;
+                default -> 0;
+            };
+            if (flag == 0) return;
+            super.visitVarInsn(Opcodes.ALOAD, 0);
+            super.visitLdcInsn(flag);
+            super.visitMethodInsn(Opcodes.INVOKESTATIC, Type.getInternalName(RemotePlayerPrediction.class),
+                "animationGetter", "(" + GETTER + "Lzombie/characters/IsoPlayer;I)" + GETTER, false);
+            hooks++;
+        }
+
+        @Override public void visitEnd() {
+            if (hooks != 6) throw new IllegalStateException("Expected six IsoPlayer locomotion animation getters, found " + hooks);
+            super.visitEnd();
+        }
     }
 
     private RemotePlayerPredictionVisitor(MethodVisitor visitor) {
