@@ -35,6 +35,7 @@ public final class SteamPeerModule implements AgentModule {
                 new HookCheck("steam-peer-tick", CLIENT, "update", SteamPeerProbe.class.getName(), "tick", false),
                 new HookCheck("steam-peer-local-player-update", CLIENT, "sendPlayer2", LocalPlayerUpdateEmitter.class.getName(), "afterSendPlayer", false),
                 new HookCheck("steam-peer-remote-prediction", PLAYER, "updateRemotePlayer", RemotePlayerPrediction.class.getName(), "selectTarget", false),
+                new HookCheck("steam-peer-remote-locomotion", PLAYER, "registerVariableCallbacks", RemotePlayerPrediction.class.getName(), "animationGetter", false),
                 new HookCheck("steam-peer-disconnect", CLIENT, "disconnect", SteamPeerProbe.class.getName(), "reset", false),
                 new HookCheck("steam-peer-lua-event", EVENTS, "register", SteamPeerProbe.class.getName(), "registerLuaEvent", false),
                 new HookCheck("steam-peer-report", EVENTS, "triggerEvent", SteamPeerProbe.class.getName(), "report", false),

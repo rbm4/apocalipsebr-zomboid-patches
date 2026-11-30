@@ -20,6 +20,8 @@ Register a public instance method with `@OnLocalPlayerUpdate` and the signature 
 
 `LocalPlayerUpdate` contains the player's online ID, a process-local monotonic timestamp, and a copy of the bytes written by vanilla `Prediction.write`. The byte array is empty when the on-foot prediction is ineligible. Sampling can happen between vanilla packets. Use `update.sendPrediction(command)` to send the vanilla bytes on the sampled route. Text-only routes use ASCII hex for compatibility. Use `update.sendLatest(command, payload)` for other text bodies on the same route. Both respect the snapshot's freshness deadline.
 
+The player sync mod calls `update.sendPlayerPosition()`. A server grant enables `player.positionV2` when both nearby clients report support. Older grants and the dedicated diagnostic stream use `player.positionV1`. V2 repeats a full vanilla prediction followed by one locomotion byte. The low four bits represent deferred movement, running, sprinting, and sneaking in that order. The value 16 identifies a sample outside ordinary locomotion. An idle snapshot carries zero when all four flags are clear. Binary and ASCII hex routes carry the same fields.
+
 ### Compact command IDs
 
 Mods pass the same command string to `PeerEvents.sendLatest(command, payload)` in Java or `ApocBRSteamPeer.sendLatest` in Lua. When both clients advertise support, the server includes a pairing token in its grant. On the first send of a command on that route, the worker buffers the latest payload and the game thread requests an ID through the regular game connection. The server assigns IDs `1–255` for its session, sends the mapping to the receiving peer, and confirms the sender only after the receiver acknowledges it. The worker then uses the one-byte command ID. Receivers resolve it back to the original string for Java and Lua subscribers.
@@ -45,6 +47,8 @@ For fields already serialized by vanilla, `HexCodec.packBytes` and `HexCodec.unp
 ### Remote player predictions
 
 The Java mod calls `PeerEvents.applyRemotePrediction(message, prediction)` from the worker callback for a validated `player.positionV1` delivery. The agent copies the motion fields and publishes them atomically for the authorized route. This callback makes no world-object writes and schedules no game-thread work. The regular `IsoPlayer.updateRemotePlayer` method can use the snapshot for its temporary movement target after processing vanilla network actions. Moving predictions extrapolate for up to 100 ms. The published sample expires with the delivery freshness limit or when the route changes. The target stays on the player's loaded square, within 0.75 tiles of both the current position and the vanilla movement target. Vanilla retains ownership of network state, collision, vehicles, and floor transitions.
+
+The agent decodes V2 on the payload worker and publishes the prediction and locomotion flags together. After the game accepts the same-square target, the original animation callbacks can read those flags in ordinary idle, walk, run, and sprint states. A remaining positional correction can still keep the walk animation active. Vanilla owns the underlying movement flags and action transitions. Pathfinding, falling, climbing, vehicles, and other actions use vanilla animation values. Original-JAR fixtures exercise the sender hook, animation callbacks, a dropped stop sample, and route cleanup. Gait appearance and fall recovery still need live-client observation.
 
 ## Dedicated server probe
 
