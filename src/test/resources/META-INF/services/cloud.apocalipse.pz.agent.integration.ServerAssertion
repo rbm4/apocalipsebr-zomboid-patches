@@ -7,3 +7,4 @@ cloud.apocalipse.pz.agent.integration.assertions.PlayerCaptureItemDeltaAssertion
 cloud.apocalipse.pz.agent.integration.assertions.PlayerAllocationAssertion
 
 cloud.apocalipse.pz.agent.integration.assertions.SteamPeerWorkshopAssertion
+cloud.apocalipse.pz.agent.integration.assertions.ChunkDownloadBurstAssertion

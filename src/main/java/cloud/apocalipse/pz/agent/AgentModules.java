@@ -2,6 +2,7 @@ package cloud.apocalipse.pz.agent;
 
 import cloud.apocalipse.pz.agent.experimental.chunks.PostgresChunksModule;
 import cloud.apocalipse.pz.agent.experimental.chunks.ChunkObjectMutationsModule;
+import cloud.apocalipse.pz.agent.experimental.chunks.ChunkSquareMutationsModule;
 import cloud.apocalipse.pz.agent.experimental.luapreparation.AsyncLuaPreparationModule;
 import cloud.apocalipse.pz.agent.features.postgres.PostgresModule;
 import cloud.apocalipse.pz.agent.features.postgres.ServerShutdownModule;
@@ -63,7 +64,7 @@ public final class AgentModules {
         new CellBorderModule(), new CellRelevanceModule(), new RegionCellLookupModule(), new ParkedVehicleModule(), new ChunkContainerModule(),
         new ChunkAdjacencyModule(), new ChunkAsyncSendModule(), new ClientChunkMapModule(), new BuildingReconciliationModule(),
         new RoomIdValidationModule(), new ScopedRoomCommitModule(),
-        new NetworkDiagnosticsModule(), new PostgresChunksModule(), new ChunkObjectMutationsModule(),
+        new NetworkDiagnosticsModule(), new PostgresChunksModule(), new ChunkObjectMutationsModule(), new ChunkSquareMutationsModule(),
         new AsyncLuaPreparationModule());
 
     private AgentModules() { }

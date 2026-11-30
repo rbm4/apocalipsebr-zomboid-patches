@@ -41,7 +41,7 @@ public final class PostgresChunksModule implements AgentModule {
         }
         HookPreflight.validate(TARGETS, hookChecks(), PostgresChunksModule::transform);
         PostgresMigrations.prepareChunkSchema(AgentConfiguration.postgresMigrationUrl());
-        PostgresChunks.initialize(dataset);
+        PostgresChunks.initialize(dataset, AgentConfiguration.chunkSquareMutationsEnabled());
     }
 
     @Override public String disabledReason() {

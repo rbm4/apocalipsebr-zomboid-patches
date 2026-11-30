@@ -78,6 +78,9 @@ public final class StreamingProbe {
     private static ChunkStorageArm storageArm;
     private static boolean movingScenario;
     private static MovingObjectLoad movingLoad;
+    private static ChunkDownloadBurst downloadBurst;
+    private static ChunkDownloadModData downloadModData;
+    private static ChunkSquareMutationProbe squareMutationProbe;
     private static boolean compareVehicleCadence;
     private static boolean profileChunkLifecycle;
     private static long nextRequestPoll;
@@ -154,6 +157,12 @@ public final class StreamingProbe {
         builder = UnloadBreakdownProbe.configure(builder);
         builder = UnloadSamplingProbe.configure(builder);
         builder = BucketUnloadProbe.configure(builder);
+        if (AgentConfiguration.chunkSquareMutationsEnabled()) builder = ChunkSquareLoadProbe.configure(builder);
+        if (Boolean.getBoolean(ChunkDownloadBurst.PROPERTY)) {
+            builder = builder.type(named(CHUNK)).transform((dynamic, type, loader, module, domain) -> dynamic
+                .visit(Advice.to(ChunkDownloadBurst.SerializationTiming.class).on(named("SaveLoadedChunk")
+                    .and(hasDescriptor("(Lzombie/network/ClientChunkRequest$Chunk;Ljava/util/zip/CRC32;)V")))));
+        }
         builder.type(named(LOADER)).transform((dynamic, type, loader, module, domain) -> dynamic
             .visit(Advice.to(LoadQueued.class).on(named("addJob")
                 .and(hasDescriptor("(Lzombie/network/ServerMap$ServerCell;)V"))))
@@ -456,7 +465,8 @@ public final class StreamingProbe {
             boolean waitForTelemetry = movingScenario && !Files.isRegularFile(directory.resolve("moving-object-release"));
             boolean waitForMovingLoad = movingLoad != null && !movingLoad.finished();
             if (waitForMovingLoad && cycle.loaded != 0) movingLoad.drive();
-            if (cycle.holdFrames < workload.holdFrames() || waitForTelemetry || waitForMovingLoad) {
+            if (cycle.holdFrames < workload.holdFrames() || waitForTelemetry || waitForMovingLoad || downloadBurst != null
+                    || squareMutationProbe != null) {
                 // Native relevance is cleared by preupdate. Renew before postupdate can cancel loading.
                 renewRelevance(map, cycle.cells);
             } else {
@@ -504,6 +514,29 @@ public final class StreamingProbe {
                             groundSquare(map, cycle.cells.get(1)));
                     } else if (cycle.holdFrames == 1) {
                         ChunkObjectMutationProbe.changeAndRemove(directory);
+                    }
+                }
+                if (cycle.index == 0 && AgentConfiguration.chunkSquareMutationsEnabled()) {
+                    if (cycle.holdFrames == 0) squareMutationProbe = new ChunkSquareMutationProbe(map, cycle.cells.getLast());
+                    if (squareMutationProbe != null && squareMutationProbe.sample(directory)) squareMutationProbe = null;
+                }
+                if (cycle.index == 0 && Boolean.getBoolean(ChunkDownloadBurst.PROPERTY)) {
+                    if (cycle.holdFrames == 0) {
+                        downloadBurst = new ChunkDownloadBurst(ChunkDownloadBurst.REPORT);
+                        downloadBurst.start(map, workload.positions());
+                    }
+                    if (downloadBurst != null && downloadBurst.poll(directory)) {
+                        downloadBurst.close();
+                        downloadBurst = null;
+                        if (downloadModData == null) {
+                            downloadModData = new ChunkDownloadModData();
+                            downloadModData.seed(map, workload.positions(), directory);
+                            downloadBurst = new ChunkDownloadBurst(ChunkDownloadBurst.MOD_DATA_REPORT);
+                            downloadBurst.start(map, workload.positions());
+                        } else {
+                            downloadModData.close();
+                            downloadModData = null;
+                        }
                     }
                 }
                 if (movingLoad != null) {
@@ -596,6 +629,14 @@ public final class StreamingProbe {
                     WorldSimulation.write(directory);
                     WorldSimulation.stop();
                 }
+                if (AgentConfiguration.chunkSquareMutationsEnabled()) {
+                    ChunkSquareLoadProbe.write(directory);
+                    var stats = cloud.apocalipse.pz.agent.experimental.chunks.PostgresChunkSquares.stats();
+                    Files.writeString(directory.resolve("chunk-square-loads.csv"), """
+                        native_loads,square_loads,published,rejected
+                        %d,%d,%d,%d
+                        """.formatted(stats.nativeLoads(), stats.squareLoads(), stats.published(), stats.rejected()));
+                }
                 Files.createFile(directory.resolve("streaming-complete"));
                 done = true;
             }
@@ -679,6 +720,14 @@ public final class StreamingProbe {
     }
 
     private static void failed(Exception failure) {
+        if (downloadModData != null) {
+            downloadModData.close();
+            downloadModData = null;
+        }
+        if (downloadBurst != null) {
+            downloadBurst.close();
+            downloadBurst = null;
+        }
         if (movingLoad != null) {
             try {
                 movingLoad.writeSamples(directory);

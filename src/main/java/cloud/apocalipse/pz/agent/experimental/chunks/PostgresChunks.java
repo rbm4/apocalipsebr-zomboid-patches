@@ -10,17 +10,20 @@ import zombie.network.ClientChunkRequest;
 /** Stores the native save payload. The vanilla load, save and download workers own the calls. */
 public final class PostgresChunks {
     private static String dataset;
+    private static boolean squareBackedReads;
 
     private PostgresChunks() {
     }
 
-    static void initialize(String configuredDataset) {
+    static void initialize(String configuredDataset, boolean readSquares) {
         dataset = configuredDataset;
+        squareBackedReads = readSquares;
     }
 
     public static boolean loadChunk(IsoChunk chunk, int wx, int wy, ByteBuffer pending) throws IOException {
-        ByteBuffer payload = pending == null ? read(wx, wy) : pending;
-        return chunk.LoadChunk(wx, wy, payload);
+        if (pending != null) return chunk.LoadChunk(wx, wy, pending);
+        if (squareBackedReads) return PostgresChunkSquares.load(dataset, chunk, wx, wy);
+        return chunk.LoadChunk(wx, wy, read(wx, wy));
     }
 
     /** The native download buffer branch expects its position at the end, like a freshly saved chunk. */
@@ -72,13 +75,15 @@ public final class PostgresChunks {
             write.setInt(3, chunk.wy);
             write.setBytes(4, payload);
             write.executeUpdate();
+            boolean published = squareBackedReads && PostgresChunkSquares.publish(connection, dataset, chunk, payload);
             connection.commit();
+            if (published) PostgresChunkSquares.recordPublication();
         } catch (SQLException failure) {
             throw unavailable("write", chunk.wx, chunk.wy, failure);
         }
     }
 
-    private static IOException unavailable(String operation, int wx, int wy, SQLException failure) {
+    static IOException unavailable(String operation, int wx, int wy, SQLException failure) {
         String state = failure.getSQLState();
         if (state == null || !state.matches("[A-Z0-9]{5}")) state = "HY000";
         return new IOException("PostgreSQL chunk " + operation + " failed at " + wx + "," + wy + "; SQLState=" + state);

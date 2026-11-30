@@ -5,6 +5,7 @@ import cloud.apocalipse.pz.agent.experimental.worldsimulation.WorldSimulation;
 import cloud.apocalipse.pz.agent.integration.probe.RoomRegistrationProbe;
 import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
+import cloud.apocalipse.pz.agent.integration.probe.ChunkDownloadBurst;
 import cloud.apocalipse.pz.agent.integration.probe.HookProbe;
 import cloud.apocalipse.pz.agent.integration.probe.MovingObjectLoad;
 import cloud.apocalipse.pz.agent.integration.probe.EntityAllocations;
@@ -29,6 +30,14 @@ final class IntegrationLaunchSettings {
         settings.put(HookProbe.VERIFY_STARTUP_HOOKS, Boolean.toString(HookProbe.verifiesStartupHooks(runner)));
         boolean streaming = Boolean.parseBoolean(runner.getProperty("pz.it.streaming", "false"));
         boolean moving = Boolean.parseBoolean(runner.getProperty("pz.it.movingObjects", "false"));
+        if (Boolean.parseBoolean(runner.getProperty(ChunkDownloadBurst.PROPERTY))) {
+            if (!streaming || !"players30".equals(runner.getProperty(StreamingWorkload.PROFILE)) || moving
+                    || Boolean.parseBoolean(runner.getProperty(MovingObjectLoad.PROPERTY))
+                    || runner.getProperty("pz.it.streamingBaseline") != null) {
+                throw new IllegalArgumentException("Chunk download burst requires its own players30 streaming run");
+            }
+            settings.put(ChunkDownloadBurst.PROPERTY, "true");
+        }
         if (Boolean.parseBoolean(runner.getProperty(MovingObjectLoad.PROPERTY))) {
             if (!streaming || !"players30".equals(runner.getProperty(StreamingWorkload.PROFILE)) || moving
                     || runner.getProperty("pz.it.streamingBaseline") != null) {

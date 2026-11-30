@@ -252,6 +252,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     public static final String POSTGRES_CHUNKS_ENABLED_PROPERTY = "apocbr.experimental.postgresChunks.enabled";
     /** Direct capture of ordinary map-object changes: -Dapocbr.experimental.chunkObjectMutations.enabled=true. */
     public static final String CHUNK_OBJECT_MUTATIONS_PROPERTY = "apocbr.experimental.chunkObjectMutations.enabled";
+    /** Experimental square capture: -Dapocbr.experimental.chunkSquareMutations.enabled=true. */
+    public static final String CHUNK_SQUARE_MUTATIONS_PROPERTY = "apocbr.experimental.chunkSquareMutations.enabled";
     /** Experimental map save identity: -Dapocbr.experimental.postgresChunks.dataset=<unique-save-id>. */
     public static final String POSTGRES_CHUNK_DATASET_PROPERTY = "apocbr.experimental.postgresChunks.dataset";
     /** Agent schema owner connection: -Dapocbr.postgres.migrationUrl=<jdbc-url>. */
@@ -265,6 +267,10 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     public static boolean chunkObjectMutationsEnabled() {
         return Boolean.parseBoolean(systemProperty(CHUNK_OBJECT_MUTATIONS_PROPERTY, "false"));
+    }
+
+    public static boolean chunkSquareMutationsEnabled() {
+        return Boolean.parseBoolean(systemProperty(CHUNK_SQUARE_MUTATIONS_PROPERTY, "false"));
     }
 
     public static String postgresChunkDataset() {

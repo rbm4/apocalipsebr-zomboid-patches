@@ -663,6 +663,61 @@ passed. Its loaded cells supplied 24 animals, 33 vehicles, and 328 active
 zombies. Absolute timings depend on the runtime, hardware, and sampled
 world state.
 
+### Chunk download format and burst baseline
+
+Run the opt-in format assertion on the players30 streaming workload:
+
+```powershell
+mvn verify -Pserver-integration "-Dpz.it.streaming=true" "-Dpz.it.streamingProfile=players30" "-Dpz.it.chunkDownloadBurst=true" "-Dpz.it.heap=4g"
+```
+
+The first loaded cycle queues eight requests per simulated connection at the
+30 fixture positions. The dedicated server uses the original
+`PlayerDownloadServer.update()`, download worker and `SentChunk` packet encoder.
+The test supplies a recording RakNet peer and does not create live connections
+or start clients. It checks recipient and worker identity, reassembles every
+fragment, inflates the payload, checks the version, length and CRC, and compares
+every byte against the original owner-thread serializer on the same loaded
+chunk. Duplicate or missing responses fail the test.
+
+After the baseline packets pass their format checks, the fixture seeds the
+same distinct chunks with modData and submits the same 240 requests again.
+It adds a stair flag to each saveable square, a builder entry and a nested
+overlay table to each serializable object, and nested movable metadata to
+objects with containers. It adds a BasementDig marker to one object per
+populated negative-Z level when available. The fixture uses shapes from the
+installed mods and deliberately applies them more broadly. It adds no tiles
+or levels, runs neither mod, and restores the edited keys before releasing
+the cells.
+
+`chunk-download-burst.csv` and `chunk-download-burst-mod-data.csv` each
+record one row per payload. Deduplicate `update_ns` by lane when reporting
+server-thread download update time. `serialize_ns` times the exact
+`IsoChunk.SaveLoadedChunk` call inside the lane's update. `delivery_ns` runs
+from the start of the update to its last recorded fragment and includes
+worker queueing. The owner-thread format oracle runs before the timed
+updates in each arm. `chunk-download-mod-data-coverage.csv` records the
+seeded square and object counts and Z range for each distinct chunk.
+The baseline always runs first. This is a diagnostic comparison of one burst
+per arm. Live client decoding, concurrent mutation, and the production
+base's topology, objects and inventories require separate coverage.
+
+On Windows with Java 25 and the original 42.22.2 JAR, run
+`run-7014677649815155766` matched 240 native chunk payloads, including 32
+multipart downloads. The 30 server-thread download updates totaled 48.01 ms.
+Per-lane update p95 was 3.75 ms and max was 4.94 ms. Per-download delivery p95
+was 5.01 ms and max was 7.22 ms. This is one baseline burst with the current
+server-thread serialization path.
+
+The paired run `run-14227127983473359492` covered 90 distinct chunks and
+seeded 6,226 saveable squares, 10,144 serializable objects, and movable data on
+82 container objects. It reached Z=-1 through Z=2 and placed one BasementDig
+marker. All 240 requests per arm matched native bytes. Total uncompressed
+payload across requests grew from 743,757 to 7,477,840 bytes. Serialization
+p95 was 0.676 ms before seeding and 0.683 ms after. The maximum was 1.89 ms
+in both arms. Delivery p95 was 5.37 ms before seeding and 7.75 ms after.
+This fixture did not reproduce the multi-second serialization stall.
+
 ### JVM pauses and allocation during moving-object updates
 
 The moving-object scenario adds UTC epoch milliseconds for the scheduler
@@ -1010,6 +1065,38 @@ The child shuts down through the regular suite lifecycle. The observer loads the
 lazy map-download worker without initializing it to check the two transformed
 methods. The scenario checks original-JAR origin and helper linkage after
 streaming, including the loader and saver classes that load during the run.
+
+The migration fixture also enables the V3 square shadow projection. The owner
+places objects in 48 distinct ground squares and applies four native color
+changes per square for 12 frames. It removes one fixture object, waits for
+the square writer to drain, and records a fresh vanilla encoding for each
+square. The parent queries all 48 rows using the engine role and checks exact
+byte parity, hook installation, coalescing, and zero capture gaps. The
+`chunk-square-metrics.properties` artifact separates owner capture time,
+detached payload bytes, worker commit time and worst capture-to-commit lag.
+Both experimental projections are enabled in this fixture. The square
+statistics cover this bounded synthetic workload and exclude JVM allocation
+measurement, weather, direct Lua mutations, and database reads for downloads.
+
+Windows, Java 25, original 42.22.2 and PostgreSQL 17.6 passed in
+`run-2168610972228219217`. All 48 rows matched native square bytes. The
+workload produced 2,357 dirty marks, 220 captures and 8,382 payload bytes.
+Owner capture totaled 5.04 ms, with a 1.24 ms maximum frame. The writer spent
+52.54 ms across 28 database batches, with a 10.70 ms maximum
+capture-to-commit delay. There were zero capture gaps and no queued or
+in-flight square writes at graceful shutdown.
+
+With V4 enabled, `run-17948233268595816391` exercised 255 disk imports,
+one generated miss, and 1,280 subsequent PostgreSQL reloads. All 1,280
+reloads used the square records and passed the native length and CRC check.
+There were 1,492 baseline publications and no rejected payloads.
+`chunk-square-load-cost.csv` measures the loader call including the JDBC
+lookup, reconstruction and native decode. The square-backed calls totaled
+1.44 s wall time and 77,221,832 allocated bytes on the loader thread,
+or 1.13 ms and 58.9 KiB per load. The separate fallback group is the initial
+disk/generation cycle and is not a matched PostgreSQL blob comparison.
+The square read fixture has no live clients and does not measure the
+potential savings from changing unload serialization.
 
 ## Live chunk storage A/B benchmark
 

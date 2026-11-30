@@ -77,3 +77,68 @@ The Windows run with original 42.22.2 and PostgreSQL 17.6 passed using the
 shaded agent. It reused disk baseline `run-16483898819448985441` and retained
 the migration run as `run-2800062976259645545` under `target/server-integration`.
 Five PostgreSQL reloads each decoded 256 chunks, and the server exited cleanly.
+
+## Experimental square mutation capture
+
+Enable only in the isolated experiment with
+`-Dapocbr.experimental.chunkSquareMutations.enabled=true` and the PostgreSQL
+chunk feature. The migration runner applies `V3__chunk_square_mutations.sql`
+and verifies engine-role access. The primary key starts with
+`(dataset, wx, wy)` for future chunk reads, followed by the individual
+square coordinates. PostgreSQL derives chunk coordinates from the world
+coordinates. A null payload records a square that the native codec would omit.
+
+The module observes tile and special-object placement, object removal, sprite
+and color changes, and square/object hot-save notifications. It coalesces by
+live square on the simulation owner and validates the chunk load ID and square
+identity before encoding the square with the native codec at map postupdate.
+It checks a soft 1 ms budget between squares, visits at most 16 per frame,
+keeps at most 512 dirty squares, and hands a detached payload of at most
+256 KiB to a queue of 128. The writer batches up to 32 requests, keeps a
+failed batch for retry, and skips an SQL update when payload bytes agree.
+Shutdown attempts one final budgeted capture, logs remaining capture gaps,
+and drains queued writes within a bounded wait.
+
+This table is a shadow projection of observed mutations. Native chunk blobs
+remain authoritative for disk import, reload and downloads. Unchanged squares
+have no baseline in this table. Direct list mutations and arbitrary nested Lua
+modData edits can bypass the hooks. Unloaded, oversized or otherwise
+uncapturable work is counted as a gap. There is no crash-replay journal.
+The native square codec can also set the game's entity-save flag when it sees
+a MetaTag component. The experiment retains that native codec behavior.
+
+The [isolated chunk migration integration](../validation/server-integration.md#disk-to-postgresql-chunk-migration)
+also verifies engine-role access, exact native square bytes after placement,
+repeated edits and removal, and queue drain. Capture wall time and payload
+bytes are recorded separately from database commit wall time and lag.
+
+## Square-backed map reloads
+
+With square capture enabled, the map loader first honors a native pending-save
+buffer. Otherwise it looks up the current PostgreSQL chunk row. A true database
+miss still uses the original disk or generation path, and the existing save
+worker imports that chunk to PostgreSQL.
+
+V4 ties a complete set of square records to each current native blob revision.
+The existing persistence serialization records the boundaries of the square
+bytes it already writes. The storage worker publishes those records and the
+non-square prefix and suffix with the whole blob in the same transaction.
+An unchanged blob with a matching baseline skips the square writes.
+A savepoint lets the worker commit the native blob if the optional baseline
+write fails. Blob changes advance the revision automatically.
+
+Reloads read a matching baseline and its ordered records in one
+repeatable-read transaction, assemble the native payload, and check its
+original length and CRC before handing it to the native decoder. Missing,
+outdated, or invalid square baselines use the current PostgreSQL blob.
+A database miss uses vanilla fallback.
+
+The assembler allocates one output buffer at the stored length. Recording
+reuses primitive span arrays on the save threads and keeps at most 64
+pending layouts. The JDBC writer streams slices from the existing detached
+save payload and limits each insert batch to 64 records. There is no retained
+chunk payload cache in the JVM. The derived path is capped at 8 MiB per chunk.
+
+The V3 mutation rows remain observations. They are not merged into the V4
+published revision. The full native serialization at unload still runs and
+client downloads use their existing source-selection path.

@@ -2,6 +2,7 @@ package cloud.apocalipse.pz.agent.integration;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.experimental.chunks.ChunkObjectMutationsModule;
+import cloud.apocalipse.pz.agent.experimental.chunks.ChunkSquareMutationsModule;
 import cloud.apocalipse.pz.agent.integration.probe.ChunkStorageArm;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,6 +47,7 @@ public final class ChunkMigrationFixture {
         }
         configurePostgres(runner, child);
         child.put(AgentConfiguration.CHUNK_OBJECT_MUTATIONS_PROPERTY, "true");
+        child.put(AgentConfiguration.CHUNK_SQUARE_MUTATIONS_PROPERTY, "true");
     }
 
     private static void configurePostgres(Properties runner, Map<String, String> child) {
@@ -132,6 +134,48 @@ public final class ChunkMigrationFixture {
         }
     }
 
+    public static void verifySquareMutations(ServerTestContext server) throws Exception {
+        List<String> expected = Files.readAllLines(server.directory().resolve("chunk-square-expected.csv"));
+        var metrics = new Properties();
+        try (var input = Files.newInputStream(server.directory().resolve("chunk-square-metrics.properties"))) {
+            metrics.load(input);
+        }
+        assertEquals(48, expected.size());
+        assertEquals(expected.size(), Integer.parseInt(metrics.getProperty("squares")));
+        assertEquals(0, Long.parseLong(metrics.getProperty("gaps")));
+        long captures = Long.parseLong(metrics.getProperty("captures"));
+        assertTrue(captures >= expected.size());
+        assertEquals(captures, Long.parseLong(metrics.getProperty("committed")));
+        assertTrue(Long.parseLong(metrics.getProperty("marks")) > captures, "Repeated edits must coalesce");
+        assertTrue(Long.parseLong(metrics.getProperty("captureNanos")) > 0);
+        assertTrue(Long.parseLong(metrics.getProperty("commitNanos")) > 0);
+        try (var connection = DriverManager.getConnection(url(System.getProperties(), "chunk_engine"));
+             var query = connection.prepareStatement("""
+                 SELECT payload FROM apocbr_world.chunk_square_mutations WHERE dataset = ? AND x = ? AND y = ? AND z = ?
+                 """)) {
+            query.setString(1, DATASET);
+            for (String line : expected) {
+                String[] fields = line.split(",");
+                for (int index = 0; index < 3; index++) query.setInt(index + 2, Integer.parseInt(fields[index]));
+                try (var rows = query.executeQuery()) {
+                    assertTrue(rows.next(), "Missing square at " + String.join(",", fields[0], fields[1], fields[2]));
+                    assertArrayEquals(Base64.getDecoder().decode(fields[3]), rows.getBytes(1));
+                }
+            }
+        }
+        var loads = Files.readAllLines(server.directory().resolve("chunk-square-loads.csv")).getLast().split(",");
+        long nativeLoads = Long.parseLong(loads[0]);
+        long squareLoads = Long.parseLong(loads[1]);
+        assertEquals(0, nativeLoads, "The current square baseline must accompany every saved fixture revision");
+        assertEquals(5 * 256, squareLoads, "Every PostgreSQL reload must exercise the assembled square path");
+        assertEquals(5 * 256, nativeLoads + squareLoads, "All PostgreSQL reloads must use a verified database source");
+        assertTrue(Long.parseLong(loads[2]) >= 256, "Expected complete square baseline publications");
+        assertEquals(0, Long.parseLong(loads[3]), "No derived payload should fail validation");
+        for (var hook : new ChunkSquareMutationsModule().hookChecks()) {
+            server.assertHook(hook.targetClass(), hook.method(), hook.helperClass(), hook.helperMethod());
+        }
+    }
+
     static void verifyRows(Properties settings, List<Path> files) throws Exception {
         var expected = new HashSet<>(files);
         try (var connection = DriverManager.getConnection(url(settings, "chunk_engine"));
@@ -158,6 +202,14 @@ public final class ChunkMigrationFixture {
             assertTrue(rows.next());
             assertEquals(2, rows.getInt(1));
             assertEquals("V2__chunk_object_mutations.sql", rows.getString(2));
+            assertEquals(64, rows.getInt(3));
+            assertTrue(rows.next());
+            assertEquals(3, rows.getInt(1));
+            assertEquals("V3__chunk_square_mutations.sql", rows.getString(2));
+            assertEquals(64, rows.getInt(3));
+            assertTrue(rows.next());
+            assertEquals(4, rows.getInt(1));
+            assertEquals("V4__chunk_square_baselines.sql", rows.getString(2));
             assertEquals(64, rows.getInt(3));
             assertFalse(rows.next());
         }
