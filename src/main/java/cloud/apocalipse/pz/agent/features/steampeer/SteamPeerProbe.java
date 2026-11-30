@@ -24,7 +24,8 @@ public final class SteamPeerProbe {
     private static long grantedPeer;
     private static long grantedAt;
     private static short grantedOnlineId = -1;
-    private static SteamPeerPayloadWorker payloadWorker;
+    private static volatile SteamPeerPayloadWorker payloadWorker;
+    private static SteamPeerCommandTable commandTable;
     private static boolean serverPayloadActive;
     private static long activePeer;
     private static SteamPeerTransport transport;
@@ -38,7 +39,8 @@ public final class SteamPeerProbe {
         api.rawset("sendLatest", (JavaFunction) (frame, count) -> {
             String result = "invalid_payload";
             if (count == 2 && frame.get(0) instanceof String command && frame.get(1) instanceof String body) {
-                result = payloadWorker == null ? "no_ready_peer" : payloadWorker.offer(command, body);
+                var worker = payloadWorker;
+                result = worker == null ? "no_ready_peer" : worker.offer(command, body);
             }
             frame.push(result);
             return 1;
@@ -54,6 +56,20 @@ public final class SteamPeerProbe {
         LuaEventManager.triggerEvent(LUA_EVENT, SteamPeerRendezvous.MODULE, command, Long.toUnsignedString(sender));
     }
 
+    public static String sendLatest(String command, String body) {
+        var worker = payloadWorker;
+        return worker == null ? "no_ready_peer" : worker.offer(command, body, true);
+    }
+
+    public static String sendLatestBytes(String command, byte[] body) {
+        var worker = payloadWorker;
+        return worker == null ? "no_ready_peer" : worker.offerBytes(command, body);
+    }
+
+    static SteamPeerPayloadWorker nearbyWorker() {
+        return connection != null && connection == GameClient.connection ? payloadWorker : null;
+    }
+
     public static void tick() {
         if (!SteamPeerTransport.supportsNativeLayout() || !GameClient.client || !SteamUtils.isSteamModeEnabled()) return;
         UdpConnection current = GameClient.connection;
@@ -65,6 +81,7 @@ public final class SteamPeerProbe {
         if (current == null || player == null || player.isDead() || player.getOnlineID() == -1) {
             closePeer();
             grantedPeer = 0;
+            commandTable = null;
             return;
         }
         long now = System.nanoTime();
@@ -122,6 +139,7 @@ public final class SteamPeerProbe {
                     }
                 }
             }
+            requestCommandIds(player, now);
             dispatchPayloads();
         } catch (VirtualMachineError fatal) {
             throw fatal;
@@ -153,6 +171,8 @@ public final class SteamPeerProbe {
         lastReport = now;
         KahluaTable args = zombie.Lua.LuaManager.platform.newTable();
         args.rawset("visible", ids);
+        args.rawset(SteamPeerRendezvous.COMMAND_CAPABILITY, true);
+        args.rawset(SteamPeerRendezvous.BINARY_CAPABILITY, true);
         GameClient.instance.sendClientCommand(player, SteamPeerRendezvous.MODULE, SteamPeerRendezvous.REPORT, args);
     }
 
@@ -164,7 +184,15 @@ public final class SteamPeerProbe {
             Object value = table.rawget("onlineId");
             short onlineId = value instanceof Double number && number >= Short.MIN_VALUE
                     && number <= Short.MAX_VALUE && number == number.shortValue() ? number.shortValue() : -1;
-            if (grantedPeer != steamId || grantedOnlineId != onlineId) closePeer();
+            boolean peerChanged = grantedPeer != steamId || grantedOnlineId != onlineId;
+            if (peerChanged) closePeer();
+            long routeId = steamId != 0 && table.rawget(SteamPeerRendezvous.COMMAND_ROUTE) instanceof String token
+                ? Long.parseUnsignedLong(token) : 0;
+            boolean binary = Boolean.TRUE.equals(table.rawget(SteamPeerRendezvous.BINARY_CAPABILITY));
+            if (routeId == 0) commandTable = null;
+            else if (peerChanged || commandTable == null || commandTable.routeId() != routeId || commandTable.binaryBodies() != binary) {
+                commandTable = new SteamPeerCommandTable(routeId, binary);
+            }
             grantedPeer = steamId;
             grantedOnlineId = onlineId;
             grantedAt = System.nanoTime();
@@ -172,19 +200,54 @@ public final class SteamPeerProbe {
         } catch (NumberFormatException ignored) { }
     }
 
+    public static void onCommandId(String type, Object args) {
+        var commands = commandTable;
+        if (commands == null || connection == null || connection != GameClient.connection
+                || !(args instanceof KahluaTable table)
+                || !Long.toUnsignedString(commands.routeId()).equals(table.rawget(SteamPeerRendezvous.COMMAND_ROUTE))
+                || !(table.rawget("name") instanceof String name) || !SteamPeerPayload.validCommand(name)) return;
+        int id = SteamPeerRendezvous.commandId(table.rawget("id"));
+        if (id < 0) return;
+        if (SteamPeerRendezvous.COMMAND_READY.equals(type)) {
+            commands.confirm(id, name);
+        } else if (commands.install(id, name)) {
+            IsoPlayer player = IsoPlayer.getInstance();
+            if (player == null || player.isDead() || player.getOnlineID() == -1) return;
+            KahluaTable ack = zombie.Lua.LuaManager.platform.newTable();
+            ack.rawset(SteamPeerRendezvous.COMMAND_ROUTE, Long.toUnsignedString(commands.routeId()));
+            ack.rawset("id", (double) id);
+            GameClient.instance.sendClientCommand(player, SteamPeerRendezvous.MODULE, SteamPeerRendezvous.COMMAND_ACK, ack);
+        }
+    }
+
+    private static void requestCommandIds(IsoPlayer player, long now) {
+        var worker = payloadWorker;
+        if (serverPayloadActive || !ready || worker == null) return;
+        for (int i = 0; i < 4; i++) {
+            var request = worker.nextCommandRequest(now);
+            if (request == null) return;
+            KahluaTable args = zombie.Lua.LuaManager.platform.newTable();
+            args.rawset(SteamPeerRendezvous.COMMAND_ROUTE, Long.toUnsignedString(request.routeId()));
+            args.rawset("name", request.name());
+            GameClient.instance.sendClientCommand(player, SteamPeerRendezvous.MODULE, SteamPeerRendezvous.COMMAND_REQUEST, args);
+        }
+    }
+
     public static void reset() {
+        LocalPlayerUpdateEmitter.reset();
         closePeer();
         connection = null;
         transport = null;
         grantedPeer = grantedAt = lastReport = 0;
         grantedOnlineId = -1;
+        commandTable = null;
         nativeUnavailable = false;
     }
 
     private static void refreshPayloadRoute() {
         if (serverPayloadActive || !ready || activePeer == 0 || activePeer != grantedPeer || grantedOnlineId == -1) return;
         if (payloadWorker == null) payloadWorker = new SteamPeerPayloadWorker();
-        payloadWorker.authorize(activePeer, grantedOnlineId, grantedAt + SteamPeerRendezvous.LEASE_NS);
+        payloadWorker.authorize(activePeer, grantedOnlineId, grantedAt + SteamPeerRendezvous.LEASE_NS, commandTable);
     }
 
     private static void dispatchPayloads() {
@@ -193,6 +256,7 @@ public final class SteamPeerProbe {
             var delivery = payloadWorker.poll();
             if (delivery == null) break;
             var frame = delivery.frame();
+            if (frame.binaryBody() != null) continue;
             LuaEventManager.triggerEvent(MESSAGE_EVENT, frame.command(), frame.body(),
                     Long.toUnsignedString(delivery.route().steamId()), (double) delivery.route().onlineId());
         }
