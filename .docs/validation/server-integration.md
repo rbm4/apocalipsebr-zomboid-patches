@@ -1154,8 +1154,9 @@ when comparing builds. Run the one-shot player capture and exact condition/age
 regression separately with `pz.it.playerCapture`.
 
 The probe uses the same original `ServerMap.preupdate()` entry point. It warms
-one idle and one loaded window, then records three idle/load pairs in a single
-isolated world with a fixed world seed. Each arm targets four seconds. The loaded arm offers a capture
+one idle, one full-graph and one direct-item window, then measures each arm
+three times in a single isolated world with a fixed world seed. Each arm targets
+four seconds. The full-graph arm offers a capture
 every 250 ms for a disposable offline player with 2,000 apples. Captures
 alternate between unchanged inventory and one condition edit. The server
 captures live state and a test-owned platform worker projects, indexes and
@@ -1163,7 +1164,19 @@ compares the detached snapshot. It keeps one capture in flight, skips missed
 slots and leaves one cadence interval for the last job to finish. Actual elapsed
 time includes any remaining drain and the next vanilla tick. Idle windows hold
 the same fixture and baseline without requesting captures. Vanilla ticks
-continue in both arms.
+continue throughout the comparison.
+
+The direct-item arm uses the same inventory size, edit, cadence, and worker.
+It reads the known item's condition on the server thread and hands a detached
+scalar to the worker. The test-only cache compares against the last committed
+condition. For a change, it calls the production delta SQL writer with one
+row against a transactional JDBC double. The assertion requires zero snapshot,
+projection, indexing, and diff work in the measured direct cycles. Outside
+those windows, a full-graph oracle checks row parity and the fixture injects a
+write failure to verify rollback, retry, and suppression of unchanged values.
+`player-direct-condition.txt` records those assertions. This experiment covers
+a known item and column. Production item discovery, scheduling, journaling,
+and real PostgreSQL execution are outside its scope.
 
 Four additional windows compare 250 plain apples with 250 items in a
 mixed inventory with two nested bags, 250 apples with 1,024 small player and item
@@ -1183,6 +1196,8 @@ Each run directory retains the recording, fixture settings, JAR hashes and CSVs.
 - `player-allocation-stages.csv` records per-capture elapsed time and thread
   allocation for capture, projection, indexing and diff. It also records the
   snapshot and graph budget estimates and projected and changed row counts.
+  For direct cycles, the capture columns measure the scalar read and the
+  direct-write columns measure the worker operation, including the JDBC double.
 - `player-allocation-sites.csv` and `player-allocation-classes.csv` rank JFR
   allocation samples by estimated bytes, with server, worker and other-thread
   lanes. Sampling weights and cumulative JVM allocation counters are different

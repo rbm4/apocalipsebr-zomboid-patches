@@ -131,8 +131,12 @@ The snapshot budget charges the array and its references once per item, then
 charges captured scalar content separately. Journal serialization writes the
 existing named-field format. See the [capture measurements](../validation/server-integration.md#player-capture-measurements)
 for the original-JAR inventory and row-delta checks.
+Projected rows and JDBC-loaded mutation baselines store values in the pinned
+schema's column order. Delta comparison reads those positions directly, and
+queued scalar patches update cached rows by copying the affected row's array
+after commit. Column names still define the SQL contract and change metrics.
 The [allocation session report](../reports/2026-11-30-player-capture-allocation-session.md)
-and [next test plan](../reports/2026-11-30-player-jvm-allocation-test-plan.md)
+and [allocation test plan and results](../reports/2026-11-30-player-jvm-allocation-test-plan.md)
 record the measurements and follow-up work.
 Native mirrors preserve account-side queries, while profile
 loading reconstructs from `player_rel`. The engine issues no schema DDL. Provision

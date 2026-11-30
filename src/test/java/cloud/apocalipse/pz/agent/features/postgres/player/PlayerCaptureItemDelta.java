@@ -89,20 +89,17 @@ public final class PlayerCaptureItemDelta {
     private static void verifyRows(PlayerCapture.Graph graph) {
         boolean foundNull = false;
         for (var row : graph.rows()) {
-            var values = row.values();
-            var schemaOrder = PlayerSchema.TABLES.get(row.table()).stream().map(PlayerSchema.Column::name).toList();
-            if (!schemaOrder.equals(List.copyOf(values.keySet()))) {
+            var schema = PlayerSchema.TABLES.get(row.table());
+            if (!schema.equals(row.columns())) {
                 throw new IllegalStateException("Unexpected column order for " + row.table());
             }
-            if (!foundNull && values.containsValue(null)) {
-                foundNull = true;
-                var cell = values.entrySet().iterator().next();
-                try {
-                    cell.setValue(cell.getValue());
-                    throw new IllegalStateException("Projected row entry must be immutable");
-                } catch (UnsupportedOperationException expected) {
-                    // Entry views must preserve the row's structural immutability.
+            for (int index = 0; index < schema.size(); index++) {
+                var column = schema.get(index);
+                Object value = row.get(index);
+                if (!Objects.equals(value, row.get(column.name())) || (value == null && column.required())) {
+                    throw new IllegalStateException("Unexpected column value for " + row.table() + "." + column.name());
                 }
+                foundNull |= value == null;
             }
         }
         if (!foundNull) throw new IllegalStateException("Expected projected row with a null column");

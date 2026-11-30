@@ -74,7 +74,7 @@ final class PlayerMetrics {
     void imported(int rows){initialCommits++;initialRows+=rows;}
     void changed(PlayerMutations.Batch batch,List<PlayerDelta.Change> changes) {changed(batch,changes,null,null);}
     void changed(PlayerMutations.Batch batch,List<PlayerDelta.Change> changes,
-                 Map<PlayerDelta.Key,Map<String,Object>> before,Map<PlayerDelta.Key,Map<String,Object>> after) {
+                 Map<PlayerDelta.Key,PlayerCapture.Row> before,Map<PlayerDelta.Key,PlayerCapture.Row> after) {
         if(players.size()<PlayerMutations.MAX_PLAYERS)players.add(batch.session());
         if(changes!=null)for(var change:changes) {
             String op=change.before()==null?"insert":change.after()==null?"delete":"update";
@@ -83,7 +83,7 @@ final class PlayerMetrics {
             if(change.key().table().equals("value_node")) {
                 var row=change.after()==null?change.before():change.after();
                 var componentKey=new PlayerDelta.Key("component",List.of(row.get("component_id")));
-                Map<String,Object> component=after==null?null:after.get(componentKey);if(component==null&&before!=null)component=before.get(componentKey);
+                PlayerCapture.Row component=after==null?null:after.get(componentKey);if(component==null&&before!=null)component=before.get(componentKey);
                 if(component!=null)add(components,(String)component.get("kind"));
             }
         }

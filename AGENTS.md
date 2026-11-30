@@ -2,6 +2,10 @@
 
 ## Purpose
 
+Use the [root README](README.md) for the build and launch overview and the
+[documentation index](.docs/README.md) for active feature guides, validation,
+and migration status. This file defines repository rules for agents.
+
 The top-level Project Zomboid version directories and their patch/decompiled trees are **legacy**. They preserve the original implementation and exact-build vanilla references; they are not the active destination for new feature work.
 
 Active development is the Maven-based Byte Buddy agent in the repository root (`src/main/java`, `src/main/resources`, and `src/test/java`). Future work will gradually port behavior from the legacy patches into this agent over multiple sessions. Treat the original game behavior as compatibility evidence, but express migrated behavior through the agent's instrumentation, advice, feature modules, and tests rather than by adding more complete-class replacements.
@@ -24,7 +28,11 @@ If only infrastructure or part of the wiring is implemented, report it as **part
 
 ## Active compatibility target: original JAR only
 
-**Current agent ports target the original vanilla game JAR exclusively.** Compatibility with legacy patched classes, patched runtime archives and loose class overrides is no longer a migration requirement. This rule supersedes earlier dual-runtime instructions and historical coexistence guidance in this repository.
+**Current agent ports target the original vanilla game JAR exclusively.**
+The root Maven build pins Project Zomboid **42.22.2** in [`pom.xml`](pom.xml).
+Use JDK 25 and the original archive for that build unless the task explicitly
+selects another compatibility target. This rule supersedes the historical
+dual-runtime and loose-override workflows.
 
 Use legacy patched sources to identify feature intent and the same-build vanilla references to establish original behavior. Implement and validate the agent against the original JAR, without depending on methods, fields, nested types or visibility changes introduced by legacy replacements. Express those extension contracts through agent-owned adapters/state and the established instrumentation architecture.
 
@@ -44,9 +52,57 @@ These rules take precedence over the historical version-directory workflows and 
 - Use the relevant legacy game build as evidence for signatures and behavior; do not make a version directory the default implementation target. Compare other builds only when the task involves a version difference or the exact baseline is uncertain.
 - Register the feature and its actual vanilla hooks as part of implementation, following the completion requirements above. Plan instrumentation boundaries before moving support code so integration is part of the port rather than deferred after a supposed completion.
 - Validate only the original-JAR runtime target for current ports. If legacy replacements obstruct validation, correct the validation classpath rather than adapting the new feature to the patched shape. Keep legacy retirement/deployment cleanup separate from implementing the vanilla-targeted hooks, and do not deploy or delete installed overrides without authorization.
-- Add or update active project documentation only under the repository-root `.docs/`. Use `.docs/README.md` as its index and organize future material there (for example, architecture, migrations, features, and reports). Do not create new documentation in version-directory `docs/` or duplicate a guide there. Existing version-directory documents remain historical references unless explicitly requested.
+- Keep active architecture, feature, migration, and validation guides under the repository-root `.docs/`. Use `.docs/README.md` as the index. The root `README.md` is the project overview, and `AGENTS.md` holds contributor rules. Update version-directory documentation only for explicitly requested legacy maintenance.
 - Validate the current Maven project with the smallest relevant tests, normally `mvn test`; use `mvn package` when validating the shaded agent artifact. Do not run legacy patch scripts or deploy into a game installation for an agent-only change unless explicitly required.
 - Keep each port independently reviewable: record its source behavior, agent implementation points, compatibility decisions, tests, and remaining runtime gaps in the appropriate `.docs/` material when documentation is part of the task.
+
+## Memory allocation on hot paths
+
+- Treat allocation as a design cost in recurring server work. Identify how
+  often a path runs, how its work scales with players, items, objects, or
+  packets, and which thread pays the cost. Include the worker and any queue
+  or cache when reviewing a change that moves work across threads.
+- Keep unchanged work cheap. When the owner thread can establish the exact
+  mutation and stable identity, prefer reading the affected values and
+  handing off a small detached delta. Avoid capturing, serializing,
+  projecting, or indexing unrelated state for a known edit. Preserve full
+  reconciliation for unverified mutation coverage, uncertain identity, or
+  recovery paths that require it.
+- Preserve behavior across that shortcut. Read mutable game state on its
+  owner thread and pass detached values to workers. Keep observed, pending,
+  and committed state distinct. Coalesce updates by stable identity and
+  field, and advance the persisted baseline only after commit or a confirmed
+  idempotent replay. Preserve ordering, rollback, retries, lifecycle cleanup,
+  and journal durability where applicable. Use the existing full path as a
+  correctness oracle for unchanged state and exact changed rows.
+- Reuse immutable schema layouts and resolved access metadata. In measured
+  hot loops, look for repeated reflection, boxing, path splitting, temporary
+  collections, and redundant copies. Keep retained caches and queues
+  bounded. Reuse mutable scratch state only with clear ownership and
+  lifetime. Detach state that a consumer needs beyond the producer's scope.
+- Substantiate allocation claims with a matched before-and-after workload.
+  Use thread allocation deltas to measure individual stages, process-wide
+  JVM counters for explicitly bounded windows, and JFR allocation samples to
+  identify types and call stacks. Record the workload, cadence, thread
+  boundaries, JDK, heap, collector, and original game and agent builds.
+  Compare warmed runs and report bytes per operation alongside rates.
+  Label JFR allocation weights as estimates.
+  Separate allocation volume and rate, snapshot budget estimates, retained
+  heap, native memory, and GC pauses. Include tick or worker latency if the
+  change is intended to improve it.
+- Set acceptance thresholds for a named workload and measured variance.
+  Judge the result against correctness, tick and GC budgets, and queue
+  drain where relevant. Treat synthetic stress rates as diagnostics for
+  their workload. Keep routine validation focused and use opt-in server
+  profiling when runtime evidence is part of the task.
+
+The [player allocation report](.docs/reports/2026-11-30-player-jvm-allocation-test-plan.md#direct-item-condition-experiment)
+shows how to compare full reconciliation with a direct update. The
+test-only case proved row parity and retry behavior for a known item and
+column using the production SQL delta writer with a JDBC double. Its
+measurements are evidence for that isolated path. Production item discovery,
+queue integration, journal replay, and real PostgreSQL acceptance require
+their own verification.
 
 ## Opt-in real-server integration tests
 
@@ -181,11 +237,10 @@ These trees explain the legacy class-replacement system. Their presence does not
 
 ## Version documentation and index
 
-All new or actively maintained project documentation belongs under the root
-`.docs/` directory, with `.docs/README.md` as the index. The documentation layout
-will evolve with the Byte Buddy migration; keep each new document in the
-appropriate project-level category and link it from the index. Do not create new
-guides or update indexes in version-directory `docs/` for current agent work.
+Keep project guides under the root `.docs/` directory, with
+`.docs/README.md` as the index. Put each guide in the appropriate project
+category and link it from the index or its catalog. Keep the root
+`README.md` and `AGENTS.md` consistent with those guides.
 
 Version-directory documentation is legacy and remains useful as historical
 evidence. Preserve its original scope and links when consulting it; do not imply
@@ -411,7 +466,7 @@ The active direction is the incremental Byte Buddy workflow above.
 
 A legacy patch is not automatically valid for a newer build even if the class name is unchanged.
 
-### Current 42.22.2 carry-forward checkpoint
+### Historical 42.22.2 carry-forward checkpoint
 
 On 2026-11-08 the user authorized copying the current 42.22.1 patched sources and
 build scripts and applying the audited GameServer changes. The scripted copy
@@ -449,7 +504,7 @@ publication, historical-read and namespace policy migration. Runtime validation
 and inherited cleanup/concurrency/reconstruction gaps remain open. The older
 42.22.0 checkpoint below is history, not a request to restart its review queue.
 
-### Current 42.22.0 migration checkpoint
+### Historical 42.22.0 migration checkpoint
 
 The user explicitly authorized exact carry-over of the 50 replacements with
 byte-identical vanilla baselines and 200 ApocalipseBR-only support files after

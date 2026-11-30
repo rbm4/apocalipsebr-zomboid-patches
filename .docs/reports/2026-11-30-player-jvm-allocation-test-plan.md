@@ -150,3 +150,100 @@ archive through non-initializing class loads.
 The fixture exercises the detached mutation stages with an offline player.
 Production queue, journal I/O, SQL, and connected-player load remain outside
 these allocation measurements.
+
+## Schema-indexed row comparison
+
+The worker stores each projected or JDBC-loaded row in an array that follows
+the pinned schema's column order. The shared layout resolves named fields
+for SQL, mutation keys, and diagnostics. Diff compares corresponding positions
+and reports changed names in schema order. Forward-reference resolution,
+inventory retention, and committed scalar updates replace a copy of the row
+array. The graph budget and journal format are unchanged.
+
+The control is the row-map transfer build from the previous comparison.
+Both builds used the same Windows/JDK configuration, original game archive,
+world seed, heap, and cadence. The original-archive and agent SHA-256 values
+are in each run's `runtime.properties`. The test kept the workload at 45
+measured captures of 2,000 apples, with 14,142 rows per projection and 21
+single-column changes per run. The control profiles sampled 1,089 and 902
+row-map allocations through `PlayerCapture.completeRow`. Both indexed
+profiles sampled zero at that site and recorded allocations for the new
+column arrays. Temporary field-override maps still appear in projection.
+
+| 2,000-apple workload median | Row-map transfer, two runs | Indexed rows, two runs |
+|---|---:|---:|
+| Server-thread capture, MiB per snapshot | 8.45–12.00 | 7.75–8.12 |
+| Worker projection, MiB per cycle | 22.89–23.00 | 11.02–11.18 |
+| Worker indexing, MiB per cycle | 5.45 | 5.45 |
+| Worker diff, MiB per cycle | 2.82 | 1.85 |
+| Worker stages combined, MiB per cycle | 31.16–31.27 | 18.32–18.47 |
+| Loaded process allocation, MiB/s | 148.80–158.04 | 96.89–98.38 |
+
+Worker allocation fell about 41%. The live snapshot implementation did not
+change, and capture allocation varied between JVMs. The process rate covers
+the sustained test cadence. The benchmark excludes SQL, production queues,
+journal I/O and connected clients.
+
+Both indexed runs passed and shut down gracefully. The
+[first CSV](../../target/server-integration/run-10434063018822772234/player-allocation-summary.csv),
+[first JFR](../../target/server-integration/run-10434063018822772234/player-allocation.jfr),
+[repeat CSV](../../target/server-integration/run-1739401341112463994/player-allocation-summary.csv),
+and [repeat JFR](../../target/server-integration/run-1739401341112463994/player-allocation.jfr)
+are retained beside their runtime manifests. The
+[first Failsafe summary](../../target/failsafe-player-indexed-rows/failsafe-summary.xml)
+and [repeat Failsafe summary](../../target/failsafe-player-indexed-rows-repeat/failsafe-summary.xml)
+each show the enabled allocation assertion passing.
+
+The 13 focused tests passed. Coverage includes JDBC baseline type conversion,
+nullable composite keys and SQL binds, incomplete-graph inventory retention,
+opaque payload equality, and replacement-column order. The packaged agent
+passed the original capacity, item-delta, restore, and journal round-trip
+scenarios. The [capacity CSV](../../target/server-integration/run-8249299015269759861/player-capture.csv),
+[item-delta evidence](../../target/server-integration/run-8249299015269759861/player-capture-item-delta.txt),
+and [Failsafe summary](../../target/failsafe-player-indexed-rows-correctness/failsafe-summary.xml)
+record that run. The
+[packaged hook probe](../../target/player-indexed-rows-packaging-eda1c0fb6ad445bb84dfee117adfc54c/console.log)
+verified 45 player and dictionary-decode hook contracts. Live PostgreSQL and
+connected-player acceptance remain open.
+
+## Direct item-condition experiment
+
+The allocation fixture now compares full capture with a direct update for
+one known vanilla apple in an inventory of 2,000 items. It reads the live
+condition on the original server thread. A test-owned worker uses the stable
+row key from a seeded baseline and hands an exact one-column change to the
+production SQL delta writer through a transactional JDBC double. The cache
+advances after the simulated commit. The direct windows skip snapshot
+creation, projection, indexing, and comparison.
+
+An untimed full-graph oracle verified that the direct change produced the
+same result across all 14,142 rows. A failed batch left the persisted and
+cached condition unchanged. Retrying committed exactly one change.
+Unchanged reads before and after the commit sent zero SQL batches.
+The 10 focused tests passed. The original 4,000-item capacity and exact
+condition, age, restore, and journal round-trip checks also passed.
+[One-shot regression evidence](../../target/server-integration/run-7286291007253450396/player-capture-item-delta.txt).
+
+Two fresh original 42.22.2 server processes each completed 45 cycles per arm,
+with 21 exact condition edits and 24 unchanged reads. The values below show
+the range of run medians at the same 250 ms fixture cadence.
+
+| Metric | Full graph | Direct condition |
+|---|---:|---:|
+| Projected rows per cycle | 14,142 | 0 |
+| Worker allocation per cycle, including unchanged reads | 18.47–18.53 MiB | 1.12 KiB |
+| Process-wide allocation rate | 101.24–112.10 MiB/s | 64.71–71.92 KiB/s |
+
+The measured direct-read stage allocated zero bytes. The direct worker stage
+allocated 2,456 bytes per edit and zero bytes on unchanged reads. The paired
+idle process rates were 64.73 and 73.19 KiB/s. Small direct-versus-idle rate
+differences are within the variation of the short windows. Both servers shut
+down gracefully. See the [first summary](../../target/server-integration/run-5506237276268424576/player-allocation-summary.csv),
+[repeat summary](../../target/server-integration/run-3376770895754384628/player-allocation-summary.csv),
+[row parity and retry evidence](../../target/server-integration/run-3376770895754384628/player-direct-condition.txt),
+and [repeat JFR](../../target/server-integration/run-3376770895754384628/player-allocation.jfr).
+
+The experiment represents an already-identified item and field. It excludes
+production item discovery, mutation queue ordering, journal replay and real
+PostgreSQL transactions. The production reconciliation path remains the
+reference for changes outside this case.

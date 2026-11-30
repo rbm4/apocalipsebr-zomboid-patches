@@ -23,31 +23,41 @@ final class PlayerCapture {
     private static final AtomicLong externalRefsSkipped=new AtomicLong();
     static long skippedExternalReferences(){return externalRefsSkipped.get();}
     static final class Row {
-        private final String table;
-        private final Map<String,Object> values;
+        private final PlayerSchema.Layout layout;
+        private final Object[] values;
 
-        Row(String table, Map<String,Object> values) {
-            this(table, values, true);
+        private Row(PlayerSchema.Layout layout, Object[] values) {
+            if (values.length != layout.columns().size()) throw new IllegalArgumentException("Invalid row width");
+            this.layout = layout;
+            this.values = values;
         }
 
-        private Row(String table, Map<String,Object> values, boolean copy) {
-            this.table = table;
-            this.values = Collections.unmodifiableMap(copy ? new LinkedHashMap<>(values) : values);
+        /** The producer relinquishes its fresh column array when it publishes the row. */
+        static Row takeOwnership(PlayerSchema.Layout layout, Object[] values) {
+            return new Row(layout, values);
         }
 
-        /** The capture builder relinquishes its fresh map when it publishes the row. */
-        private static Row takeOwnership(String table, LinkedHashMap<String,Object> values) {
-            return new Row(table, values, false);
+        String table() { return layout.table(); }
+        List<PlayerSchema.Column> columns() { return layout.columns(); }
+        Object get(int index) { return values[index]; }
+        Object get(String column) {
+            int index = layout.position(column);
+            return index < 0 ? null : get(index);
         }
 
-        public String table() { return table; }
-        public Map<String,Object> values() { return values; }
+        Row with(String column, Object value) {
+            int index = layout.position(column);
+            if (index < 0) throw new IllegalArgumentException("Unknown column " + table() + "." + column);
+            var updated = values.clone();
+            updated[index] = value;
+            return new Row(layout, updated);
+        }
 
         @Override public boolean equals(Object other) {
-            return other instanceof Row row && Objects.equals(table, row.table) && values.equals(row.values);
+            return other instanceof Row row && layout == row.layout && Arrays.equals(values, row.values);
         }
-        @Override public int hashCode() { return 31 * Objects.hashCode(table) + values.hashCode(); }
-        @Override public String toString() { return "Row[table=" + table + ", values=" + values + "]"; }
+        @Override public int hashCode() { return 31 * table().hashCode() + Arrays.hashCode(values); }
+        @Override public String toString() { return "Row[table=" + table() + ", values=" + Arrays.toString(values) + "]"; }
     }
     record ItemFailure(String code,String fullType,int nativeId,String detail) {}
     record Graph(UUID snapshot,UUID character,Instant capturedAt,List<Row> rows,List<String> issues,List<ItemFailure> itemFailures,
@@ -203,9 +213,11 @@ final class PlayerCapture {
         for(var reference:references) {
             UUID target=itemIds.get(reference.target());
             if(target==null)target=ownedIds.get(reference.target());
-            Row row=rows.get(reference.row());var values=new LinkedHashMap<>(row.values());
-            if(target==null){values.put("value_kind","null");externalRefsSkipped.incrementAndGet();}
-            values.put("reference_object_id",target);rows.set(reference.row(),Row.takeOwnership(row.table(),values));
+            Row row=rows.get(reference.row());
+            if(target==null){
+                externalRefsSkipped.incrementAndGet();
+                rows.set(reference.row(),row.with("value_kind","null"));
+            } else rows.set(reference.row(),row.with("reference_object_id",target));
         }
         check();
         return new Graph(snapshot,character,captured,rows,issues,itemFailures,bytes,objects,itemIds.size(),containers,edges);
@@ -576,10 +588,12 @@ final class PlayerCapture {
         completeRow(table, source::get);
     }
     private void completeRow(String table, Function<String, Object> source) {
-        var columns = PlayerSchema.TABLES.get(table);
-        var values = LinkedHashMap.<String,Object>newLinkedHashMap(columns.size());
-        bytes+=512; // Conservative accounting for row/map/object overhead, not just wire bytes.
-        for(var column:columns) {
+        var layout = PlayerSchema.layout(table);
+        var columns = layout.columns();
+        var values = new Object[columns.size()];
+        bytes+=512; // Preserve the graph budget across in-memory representations.
+        for(int index=0;index<values.length;index++) {
+            var column=columns.get(index);
             Object value=column.name().equals("snapshot_id") ? snapshot : source.apply(column.name());
             if(value==null && column.required()) throw new IllegalStateException("Missing required "+table+"."+column.name());
             if(value!=null) value=switch(column.type()) {
@@ -592,8 +606,8 @@ final class PlayerCapture {
             };
             if(value instanceof String text && text.length()>65536) throw new IllegalStateException("Oversized text field");
             bytes+=64+(value instanceof String text?text.length()*2:value instanceof byte[] array?array.length:0);
-            values.put(column.name(),value);
+            values[index]=value;
         }
-        rows.add(Row.takeOwnership(table,values)); check();
+        rows.add(Row.takeOwnership(layout,values)); check();
     }
 }

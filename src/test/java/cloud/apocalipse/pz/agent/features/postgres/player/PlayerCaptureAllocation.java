@@ -42,7 +42,9 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
     public static final String STAGES = "player-allocation-stages.csv";
     public static final String STAGES_HEADER = "window,workload,capture,edited,items,snapshotBytes,"
         + "graphBytes,rows,changedRows,captureBytes,captureNanos,projectionBytes,projectionNanos,"
-        + "indexBytes,indexNanos,diffBytes,diffNanos";
+        + "indexBytes,indexNanos,diffBytes,diffNanos,directWriteBytes,directWriteNanos";
+    public static final String DIRECT = "direct-condition";
+    public static final String DIRECT_EVIDENCE = "player-direct-condition.txt";
     public static final String WORKER = "player-allocation-worker";
     public static final int PAIRS = 3;
     public static final Duration WINDOW = Duration.ofSeconds(4);
@@ -71,7 +73,7 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
     private record Work(long snapshotBytes, long captureBytes, long captureNanos, int from, int to) { }
     private record Sample(Work capture, long graphBytes, int rows, int changes,
                           long projectionBytes, long projectionNanos, long indexBytes, long indexNanos,
-                          long diffBytes, long diffNanos) { }
+                          long diffBytes, long diffNanos, long directWriteBytes, long directWriteNanos) { }
 
     private final Path directory;
     private final ThreadMXBean allocations = allocationCounters();
@@ -101,14 +103,20 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
             fixture.populate(platform);
             fixture.seed = worker.submit(fixture.seedWork());
         }
+        var direct = new Fixture(DIRECT);
+        fixtures.add(direct);
+        direct.populate(platform);
+        direct.seed = worker.submit(direct.seedWork());
         var apples = fixtures.getFirst();
         arms.add(new Arm("idle", apples, false, true));
         arms.add(new Arm("apples", apples, true, true));
+        arms.add(new Arm(DIRECT, direct, true, true));
         for (int i = 0; i < PAIRS; i++) {
             arms.add(new Arm("idle", apples, false, false));
             arms.add(new Arm("apples", apples, true, false));
+            arms.add(new Arm(DIRECT, direct, true, false));
         }
-        for (Fixture fixture : fixtures.subList(1, fixtures.size())) {
+        for (Fixture fixture : fixtures.subList(1, SHAPES.size())) {
             arms.add(new Arm(fixture.shape, fixture, true, false));
         }
         Files.write(directory.resolve("player-allocation-settings.properties"), List.of(
@@ -118,7 +126,7 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
                 .map(java.lang.management.GarbageCollectorMXBean::getName).toList()),
             "maxHeapBytes=" + Runtime.getRuntime().maxMemory(),
             "windowNanos=" + WINDOW_NS, "cadenceNanos=" + CADENCE_NS, "pairs=" + PAIRS,
-            "warmupWindows=idle,apples", "maxInFlight=1", "allocationSampleThrottle=300/s",
+            "warmupWindows=idle,apples," + DIRECT, "maxInFlight=1", "allocationSampleThrottle=300/s",
             "snapshotLimitBytes=" + PlayerLimits.SNAPSHOT_BYTES));
         recording.setName("Player allocation");
         recording.setMaxSize(128L * 1024 * 1024);
@@ -200,7 +208,8 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
             .append(sample.changes).append(',').append(capture.captureBytes).append(',').append(capture.captureNanos).append(',')
             .append(sample.projectionBytes).append(',').append(sample.projectionNanos).append(',')
             .append(sample.indexBytes).append(',').append(sample.indexNanos).append(',')
-            .append(sample.diffBytes).append(',').append(sample.diffNanos).append('\n');
+            .append(sample.diffBytes).append(',').append(sample.diffNanos).append(',')
+            .append(sample.directWriteBytes).append(',').append(sample.directWriteNanos).append('\n');
     }
 
     @Override public void close() throws IOException, InterruptedException {
@@ -213,6 +222,12 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
                 recording.stop();
                 recording.dump(directory.resolve(JFR));
                 Files.writeString(directory.resolve(STAGES), stages);
+                if (armIndex == arms.size()) {
+                    Files.writeString(directory.resolve(DIRECT_EVIDENCE),
+                        "graphParity=all rows match after one exact item.condition update\n"
+                        + "unchanged=0 SQL batches\nrollback=condition unchanged\nretry=1 committed SQL batch\n"
+                        + "unchangedAfterCommit=0 SQL batches\n");
+                }
             }
         } finally {
             for (var fixture : fixtures) PlayerRuntime.discard(fixture.player);
@@ -231,12 +246,13 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
         private int condition = 5;
         private Future<?> seed;
         // These fields are exclusively owned by the worker.
-        private Map<PlayerDelta.Key, Map<String, Object>> previous;
+        private Map<PlayerDelta.Key, PlayerCapture.Row> previous;
         private PlayerDelta.Key targetKey;
+        private PlayerDirectCondition direct;
 
         Fixture(String shape) {
             this.shape = shape;
-            items = shape.equals("apples") ? PRIMARY_ITEMS : SHAPE_ITEMS;
+            items = shape.equals("apples") || shape.equals(DIRECT) ? PRIMARY_ITEMS : SHAPE_ITEMS;
         }
 
         void populate(Platform platform) {
@@ -279,12 +295,16 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
             }
         }
 
-        Runnable seedWork() {
+        java.util.concurrent.Callable<Void> seedWork() {
             var snapshot = PlayerCaptureMeasurement.capture(allocations, player, tracker, character).requireValue();
             if (shape.equals("opaque")) target.getByteData().put(0, (byte) 100);
+            if (shape.equals(DIRECT)) target.setCondition(4, false);
             var edited = shape.equals("opaque")
                 ? PlayerCaptureMeasurement.capture(allocations, player, tracker, character).requireValue() : null;
+            var conditionEdit = shape.equals(DIRECT)
+                ? PlayerCaptureMeasurement.capture(allocations, player, tracker, character).requireValue() : null;
             if (edited != null) target.getByteData().put(0, (byte) 1);
+            if (conditionEdit != null) target.setCondition(condition, false);
             return () -> {
                 previous = project(snapshot, character).rows();
                 targetKey = previous.entrySet().stream()
@@ -300,6 +320,20 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
                     verifyBuffers(previous, 1);
                     verifyBuffers(project(edited, character).rows(), 100);
                 }
+                if (conditionEdit != null) {
+                    var expected = project(conditionEdit, character).rows();
+                    var changes = PlayerDelta.diff(previous, expected);
+                    PlayerCaptureItemDelta.expectUpdate(changes, targetKey, "condition", 5, 4);
+                    var baseline = previous.get(targetKey);
+                    var trial = new PlayerDirectCondition(targetKey, baseline);
+                    trial.verifyAgainstGraph(changes);
+                    previous.put(targetKey, trial.row());
+                    PlayerCaptureItemDelta.expectNoChanges("direct condition versus full graph",
+                        PlayerDelta.diff(expected, previous));
+                    direct = new PlayerDirectCondition(targetKey, baseline);
+                    previous = null;
+                }
+                return null;
             };
         }
 
@@ -308,6 +342,20 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
             if (edit) {
                 condition = condition == 5 ? 4 : 5;
                 target.setCondition(condition, false);
+            }
+            if (shape.equals(DIRECT)) {
+                var observed = measure(allocations, target::getCondition);
+                var work = new Work(0, observed.allocated(), observed.nanos(), from, observed.requireValue());
+                if (work.to != condition) throw new IllegalStateException("Unexpected live item condition");
+                return () -> {
+                    var writer = measure(allocations, () -> direct.apply(work.to));
+                    int changed = writer.requireValue();
+                    if (changed != (edit ? 1 : 0)) {
+                        throw new IllegalStateException("Unexpected direct item-condition result");
+                    }
+                    return new Sample(work, 0, 0, changed, 0, 0, 0, 0, 0, 0,
+                        writer.allocated(), writer.nanos());
+                };
             }
             var captured = PlayerCaptureMeasurement.capture(allocations, player, tracker, character);
             var snapshot = captured.requireValue();
@@ -325,11 +373,11 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
                 previous = rows;
                 return new Sample(work, graph.bytes(), rows.size(), changes.size(),
                     projection.allocated(), projection.nanos(), index.allocated(), index.nanos(),
-                    comparison.allocated(), comparison.nanos());
+                    comparison.allocated(), comparison.nanos(), 0, 0);
             };
         }
 
-        private void verifyBuffers(Map<PlayerDelta.Key, Map<String, Object>> rows, int firstByte) {
+        private void verifyBuffers(Map<PlayerDelta.Key, PlayerCapture.Row> rows, int firstByte) {
             var expected = new boolean[BUFFER_ITEMS + 1];
             for (var row : rows.values()) {
                 if (!(row.get("opaque_value") instanceof byte[] bytes)) continue;
@@ -354,7 +402,7 @@ public final class PlayerCaptureAllocation implements AutoCloseable {
 
     private static final byte[] ZERO_BUFFER = new byte[BUFFER_SIZE];
 
-    private static long count(Map<PlayerDelta.Key, Map<String, Object>> rows, String table) {
+    private static long count(Map<PlayerDelta.Key, PlayerCapture.Row> rows, String table) {
         return rows.keySet().stream().filter(key -> key.table().equals(table)).count();
     }
 

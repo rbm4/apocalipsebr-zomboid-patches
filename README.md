@@ -7,7 +7,8 @@ loads them. The root Maven project builds a shaded agent for the original
 **Project Zomboid 42.22.2** game JAR.
 
 Start with the [documentation index](.docs/README.md) for architecture, feature
-configuration, migration status, and validation reports.
+configuration, migration status, and validation reports. [AGENTS.md](AGENTS.md)
+covers contribution rules, including [memory allocation on hot paths](AGENTS.md#memory-allocation-on-hot-paths).
 
 ## How the agent works
 
@@ -60,6 +61,8 @@ explicitly so tests that read the JVM property pick up the same archive.
 Maven writes the shaded agent to `target/apocbr-agent.jar`. It bundles the
 agent dependencies and leaves the game JAR external. Put the `-javaagent`
 argument before the server main class in your dedicated-server launch command.
+Preserve benchmark and integration evidence under `target/` before running
+`mvn clean`.
 
 ```text
 -javaagent:/absolute/path/to/apocbr-agent.jar
@@ -92,8 +95,15 @@ for the original-JAR launch setup.
   `target/server-integration/`. Routine `test` and `package` runs need only
   the original archive and use no dedicated-server process.
 
-The manually triggered [GitHub Actions workflow](.github/workflows/server-integration.yml)
-runs the Linux suite against the expected Steam build and original JAR digest.
+The [GitHub Actions workflow](.github/workflows/server-integration.yml) runs
+on pushes to `master` and supports manual dispatch. It runs the Linux suite
+against the expected Steam build and original JAR digest.
+
+For allocation-sensitive changes, compare equivalent workloads and verify
+the same feature results. Report thread and JVM allocation separately from
+retained heap and GC. The [player allocation scenarios](.docs/validation/server-integration.md#sustained-player-allocation)
+show how to collect comparable counters and JFR evidence with the isolated
+server.
 
 Read the [validation guide](.docs/validation/README.md) for the evidence expected
 for a port and the [integration guide](.docs/validation/server-integration.md)

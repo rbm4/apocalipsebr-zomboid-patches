@@ -33,7 +33,7 @@ final class PlayerDatabase {
         catch(SQLException failure){sqlMetrics.borrowed(System.nanoTime()-started,true);throw failure;}
     }; }
     static UUID named(String value) { return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8)); }
-    private record Cached(UUID head,long revision,Map<PlayerDelta.Key,Map<String,Object>> rows,long bytes) {}
+    private record Cached(UUID head,long revision,Map<PlayerDelta.Key,PlayerCapture.Row> rows,long bytes) {}
     private final Map<UUID,Cached> cache=new LinkedHashMap<>(16,.75f,true);
     private long cacheBytes,cacheMisses,createdRows,updatedRows,deletedRows,unchangedGraphs;
     String mutationMetrics(){return sqlMetrics.report(System.nanoTime())+"; deltaCreated="+createdRows+"; deltaUpdated="+updatedRows+"; deltaDeleted="+deletedRows+"; unchangedGraphs="+unchangedGraphs+"; cacheMisses="+cacheMisses+"; cacheBytes="+cacheBytes+"; equipmentRefsSkipped="+PlayerCapture.skippedEquipmentReferences()+"; duplicateItemsSkipped="+PlayerCapture.skippedDuplicateItems()+"; externalRefsSkipped="+PlayerCapture.skippedExternalReferences()+"; nativeIdChanges="+PlayerSnapshot.nativeIdChanges();}
@@ -53,7 +53,7 @@ final class PlayerDatabase {
         }
         return new PlayerCapture(batch.character(),aliases,Long.MAX_VALUE).capture(batch.snapshot(),batch.candidate().loadIssues());
     }
-    private void remember(UUID character,UUID head,long revision,Map<PlayerDelta.Key,Map<String,Object>> rows,long bytes) {
+    private void remember(UUID character,UUID head,long revision,Map<PlayerDelta.Key,PlayerCapture.Row> rows,long bytes) {
         Cached old=cache.remove(character);if(old!=null)cacheBytes-=old.bytes;
         if(bytes>CACHE_LIMIT)return;
         while(cacheBytes>CACHE_LIMIT-bytes&&!cache.isEmpty()){var iterator=cache.entrySet().iterator();cacheBytes-=iterator.next().getValue().bytes;iterator.remove();}
@@ -164,14 +164,15 @@ final class PlayerDatabase {
                 for(var row:graph.rows()) groups.computeIfAbsent(row.table(),k->new ArrayList<>()).add(row);
                 List<PlayerCapture.Row> objects=groups.getOrDefault("object",List.of());
                 List<Map<String,Object>> identities=new ArrayList<>();
-                for(var row:objects) identities.add(values("id",row.values().get("id"),"kind",row.values().get("kind"),"created_at",now,"retired_at",null));
+                for(var row:objects) identities.add(values("id",row.get("id"),"kind",row.get("kind"),"created_at",now,"retired_at",null));
                 insertBatch(connection,"object_identity",identities," ON CONFLICT (id) DO NOTHING",deadline);
                 for(var group:groups.entrySet()) {
                     List<String> columns=PlayerSchema.TABLES.get(group.getKey()).stream().map(PlayerSchema.Column::name).toList();
                     try(PreparedStatement batch=statement(connection,sql(group.getKey(),columns))) {
                         int pending=0;
                         for(var row:group.getValue()) {
-                            bind(batch,columns,row.values());batch.addBatch();pending++;
+                            for(int index=0;index<columns.size();index++)bindValue(batch,index+1,row.get(index));
+                            batch.addBatch();pending++;
                             if(pending==128) { checkedBatch(batch,false);batch.clearBatch();pending=0; }
                             if(System.nanoTime()>deadline) throw new SQLException("Backfill transaction time budget","57014");
                         }
@@ -179,7 +180,7 @@ final class PlayerDatabase {
                     }
                 }
                 List<Map<String,Object>> aliases=new ArrayList<>();
-                for(var item:groups.getOrDefault("item",List.of())) aliases.add(values("source_dataset_id",candidate.dataset,"character_id",graph.character(),"native_item_id",item.values().get("native_id"),"native_generation",1,"object_id",item.values().get("id"),"created_at",now,"retired_at",null));
+                for(var item:groups.getOrDefault("item",List.of())) aliases.add(values("source_dataset_id",candidate.dataset,"character_id",graph.character(),"native_item_id",item.get("native_id"),"native_generation",1,"object_id",item.get("id"),"created_at",now,"retired_at",null));
                 insertBatch(connection,"source_item_alias",aliases," ON CONFLICT (source_dataset_id,character_id,native_item_id,native_generation) DO NOTHING",deadline);
                 for(String issue:graph.issues()) insert(connection,"sync_issue",values("snapshot_id",graph.snapshot(),"object_id",null,"code",issue,"source_path",null,"detail",null,"created_at",now),"");
                 boolean complete=graph.issues().isEmpty();
@@ -273,7 +274,7 @@ final class PlayerDatabase {
                 }
                 long deadline=System.nanoTime()+(graph==null&&"live_fields".equals(reason)?15_000_000_000L:PlayerLimits.IMPORT_WRITE_MS*1_000_000L);
                 Cached cached=cache.get(character);
-                Map<PlayerDelta.Key,Map<String,Object>> baseline=null,updated=null;
+                Map<PlayerDelta.Key,PlayerCapture.Row> baseline=null,updated=null;
                 List<PlayerDelta.Change> changes=null;
                 if(graph!=null) {
                     if(cached!=null&&cached.head.equals(head)&&cached.revision==revision)baseline=cached.rows;
@@ -348,7 +349,7 @@ final class PlayerDatabase {
                     for(var field:batch.fields().entrySet()) {
                         var f=field.getKey();Map<String,Object> keyValues=values("character_id",character,"stat_key",f.key());
                         var key=PlayerDelta.key(f.table(),keyValues);var old=next.get(key);
-                        if(old!=null){var row=new LinkedHashMap<>(old);row.put(f.column(),field.getValue().value());next.put(key,Collections.unmodifiableMap(row));}
+                        if(old!=null)next.put(key,old.with(f.column(),field.getValue().value()));
                     }
                     long bytes=graph==null?cached.bytes:retainInventory?PlayerDelta.retainedBytes(next):graph.bytes();
                     remember(character,head,revision+1,next,bytes);
@@ -390,9 +391,11 @@ final class PlayerDatabase {
     }
     private static void bind(PreparedStatement statement,List<String> columns,Map<String,Object> values) throws SQLException {
         for(int index=0;index<columns.size();index++) {
-            Object value=values.get(columns.get(index));
-            statement.setObject(index+1,value instanceof Instant instant?Timestamp.from(instant):value);
+            bindValue(statement,index+1,values.get(columns.get(index)));
         }
+    }
+    private static void bindValue(PreparedStatement statement,int parameter,Object value) throws SQLException {
+        statement.setObject(parameter,value instanceof Instant instant?Timestamp.from(instant):value);
     }
     private static void insert(Connection connection,String table,Map<String,Object> values,String suffix) throws SQLException {
         List<String> columns=new ArrayList<>(values.keySet());

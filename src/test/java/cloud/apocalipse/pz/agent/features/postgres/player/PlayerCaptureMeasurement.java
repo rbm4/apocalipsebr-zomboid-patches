@@ -125,7 +125,7 @@ public final class PlayerCaptureMeasurement {
         return measure(allocations, () -> PlayerSnapshot.copyLive(player, tracker, character, Map.of()));
     }
 
-    record Projection(long bytes, Map<PlayerDelta.Key, Map<String, Object>> rows) { }
+    record Projection(long bytes, Map<PlayerDelta.Key, PlayerCapture.Row> rows) { }
 
     private static Measurement<Projection> project(ThreadMXBean allocations, PlayerSnapshot.Snapshot snapshot,
             UUID character) {

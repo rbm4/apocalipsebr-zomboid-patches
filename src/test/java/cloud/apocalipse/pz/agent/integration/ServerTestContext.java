@@ -253,7 +253,7 @@ public final class ServerTestContext implements AutoCloseable {
                 Path playerTestClasses = testClasses.resolve("cloud/apocalipse/pz/agent/features/postgres/player");
                 try (var files = Files.list(playerTestClasses)) {
                     for (Path file : files.filter(path -> path.getFileName().toString()
-                            .matches("PlayerCapture(Measurement|ItemDelta" + (allocation ? "|Allocation" : "")
+                            .matches("(PlayerCapture(Measurement|ItemDelta)" + (allocation ? "|PlayerCaptureAllocation|PlayerDirectCondition" : "")
                                 + ")(\\$[^.]+)?\\.class")).toList()) {
                         addProbeClass(out, testClasses, file);
                     }

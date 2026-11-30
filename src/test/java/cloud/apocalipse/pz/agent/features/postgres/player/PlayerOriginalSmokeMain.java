@@ -253,7 +253,7 @@ public final class PlayerOriginalSmokeMain {
     }
     static PlayerReader.Profile profile(PlayerCapture.Graph graph) {
         var refs = new LinkedHashMap<Object, Integer>();
-        for (var row : graph.rows()) if (row.table().equals("object") || row.table().equals("value_node")) refs.computeIfAbsent(row.values().get("id"), key -> refs.size() + 1);
+        for (var row : graph.rows()) if (row.table().equals("object") || row.table().equals("value_node")) refs.computeIfAbsent(row.get("id"), key -> refs.size() + 1);
         var tables = new LinkedHashMap<String, List<Map<String, Object>>>();
         var metadata = new LinkedHashMap<String, Object>();
         metadata.putAll(Map.of("persisted_character_id", graph.character().toString(), "source_dataset_id", UUID.randomUUID().toString(), "source_world_version", 251,
@@ -263,12 +263,12 @@ public final class PlayerOriginalSmokeMain {
             var values = new LinkedHashMap<String, Object>();
             for (var column : PlayerSchema.TABLES.get(row.table())) {
                 if (column.name().equals("snapshot_id")) continue;
-                Object value = row.values().get(column.name());
+                Object value = row.get(column.name());
                 if (column.type().equals("uuid") && !column.name().startsWith("source_dictionary_")) value = value == null ? null : refs.get(value);
                 if (value instanceof byte[] bytes) value = HexFormat.of().formatHex(bytes);
                 values.put(column.name(), value);
             }
-            if (row.table().equals("item")) values.put("persisted_item_id", row.values().get("id").toString());
+            if (row.table().equals("item")) values.put("persisted_item_id", row.get("id").toString());
             tables.computeIfAbsent(row.table(), key -> new ArrayList<>()).add(values);
         }
         return new PlayerReader.Profile(tables);

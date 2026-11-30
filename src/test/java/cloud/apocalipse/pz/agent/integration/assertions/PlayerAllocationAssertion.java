@@ -35,6 +35,9 @@ public final class PlayerAllocationAssertion implements ServerAssertion {
         Path recording = directory.resolve(JFR);
         var windows = readWindows(recording);
         verifyStages(directory, windows);
+        assertEquals(List.of("graphParity=all rows match after one exact item.condition update",
+            "unchanged=0 SQL batches", "rollback=condition unchanged", "retry=1 committed SQL batch",
+            "unchangedAfterCommit=0 SQL batches"), Files.readAllLines(directory.resolve(DIRECT_EVIDENCE)));
         readProfile(recording, windows);
         writeReports(directory, windows);
         for (String lane : List.of("server", "worker")) {
@@ -57,13 +60,13 @@ public final class PlayerAllocationAssertion implements ServerAssertion {
         }
         windows.sort(Comparator.comparing(window -> window.start));
         var expected = new ArrayList<String>();
-        for (int i = 0; i <= PAIRS; i++) expected.addAll(List.of("idle", "apples"));
+        for (int i = 0; i <= PAIRS; i++) expected.addAll(List.of("idle", "apples", DIRECT));
         expected.addAll(List.of("apples-250", "nested-mixed", "lua-small", "opaque"));
         assertEquals(expected, windows.stream().map(window -> window.name).toList());
         for (int i = 0; i < windows.size(); i++) {
             var w = windows.get(i);
             assertEquals(i + 1, w.ordinal);
-            assertEquals(i < 2, w.warmup);
+            assertEquals(i < 3, w.warmup);
             assertTrue(w.end.isAfter(w.start) && w.elapsed >= WINDOW.toNanos());
             assertTrue(i == 0 || !w.start.isBefore(windows.get(i - 1).end));
             assertTrue(w.serverId > 0 && w.workerId > 0 && w.serverId != w.workerId);
@@ -77,7 +80,7 @@ public final class PlayerAllocationAssertion implements ServerAssertion {
             }
             assertEquals(w.captures / 2, w.edits);
             assertEquals(w.edits, w.changedRows);
-            assertEquals(w.name.equals("idle") || w.name.equals("apples") ? 2000 : 250, w.items);
+            assertEquals(w.name.equals("idle") || w.name.equals("apples") || w.name.equals(DIRECT) ? 2000 : 250, w.items);
             assertEquals(w.name.equals("nested-mixed") ? 3 : 1, w.containers);
             assertEquals(w.name.equals("nested-mixed") ? 4 : 1, w.itemTypes);
             assertEquals(w.name.equals("lua-small") ? 1024 : 0, w.luaEntries);
@@ -99,21 +102,31 @@ public final class PlayerAllocationAssertion implements ServerAssertion {
             for (int capture = 1; capture <= w.captures; capture++) {
                 assertTrue(lineIndex < lines.size(), "Missing stage sample for window " + w.ordinal);
                 var fields = lines.get(lineIndex++).split(",", -1);
-                assertEquals(17, fields.length);
+                assertEquals(19, fields.length);
                 assertEquals(w.ordinal, Integer.parseInt(fields[0]));
                 assertEquals(w.name, fields[1]);
                 assertEquals(capture, Integer.parseInt(fields[2]));
                 assertEquals(Boolean.toString(capture % 2 == 0), fields[3]);
                 assertEquals(w.items, Integer.parseInt(fields[4]));
-                for (int j = 5; j < 8; j++) assertTrue(Long.parseLong(fields[j]) > 0);
+                if (w.name.equals(DIRECT)) {
+                    for (int j : new int[]{5, 6, 7, 11, 12, 13, 14, 15, 16}) {
+                        assertEquals(0, Long.parseLong(fields[j]), "Direct updates must skip graph stages");
+                    }
+                    if (capture % 2 == 0) assertTrue(Long.parseLong(fields[17]) > 0);
+                } else {
+                    for (int j = 5; j < 8; j++) assertTrue(Long.parseLong(fields[j]) > 0);
+                    assertEquals(0, Long.parseLong(fields[17]));
+                    assertEquals(0, Long.parseLong(fields[18]));
+                }
                 for (int j = 9; j < fields.length; j++) assertTrue(Long.parseLong(fields[j]) >= 0);
                 assertEquals(capture % 2 == 0 ? 1 : 0, Integer.parseInt(fields[8]));
                 rows += Long.parseLong(fields[7]);
                 captureBytes += Long.parseLong(fields[9]);
                 workerBytes += Long.parseLong(fields[11]) + Long.parseLong(fields[13]) + Long.parseLong(fields[15]);
+                w.directWriteBytes += Long.parseLong(fields[17]);
             }
             assertEquals(w.projectedRows, rows);
-            assertTrue(w.serverBytes >= captureBytes && w.workerBytes >= workerBytes);
+            assertTrue(w.serverBytes >= captureBytes && w.workerBytes >= workerBytes + w.directWriteBytes);
             w.captureStageBytes = captureBytes;
             w.workerStageBytes = workerBytes;
         }
@@ -167,11 +180,12 @@ public final class PlayerAllocationAssertion implements ServerAssertion {
         var report = new StringBuilder("window,workload,warmup,startUtc,elapsedNanos,ticks,items,containers,itemTypes,luaEntries,"
             + "luaTextChars,opaqueBytes,captures,edits,projectedRows,changedRows,processBytes,processBytesPerSecond,"
             + "serverBytes,serverShare,workerBytes,captureBytesPerSnapshot,captureBytesPerItem,workerBytesPerProjection,"
-            + "gcPauses,gcPauseNanos,lastPostGcHeapBytes\n");
+            + "gcPauses,gcPauseNanos,lastPostGcHeapBytes,directReadBytesPerCycle,directWriteBytesPerCycle\n");
         var sites = new StringBuilder("window,workload,lane,allocatedClass,sampleCount,estimatedBytes,thread,stack\n");
         var classes = new StringBuilder("window,workload,lane,allocatedClass,sampleCount,estimatedBytes\n");
         var summary = new StringBuilder("workload,metric,windows,min,median,max\n");
         for (var w : windows) {
+            boolean direct = w.name.equals(DIRECT);
             report.append(w.ordinal).append(',').append(w.name).append(',').append(w.warmup).append(',')
                 .append(w.start).append(',').append(w.elapsed).append(',').append(w.ticks).append(',')
                 .append(w.items).append(',').append(w.containers).append(',').append(w.itemTypes).append(',')
@@ -179,10 +193,12 @@ public final class PlayerAllocationAssertion implements ServerAssertion {
                 .append(w.captures).append(',').append(w.edits).append(',').append(w.projectedRows).append(',')
                 .append(w.changedRows).append(',').append(w.processBytes).append(',').append(w.rate()).append(',')
                 .append(w.serverBytes).append(',').append((double) w.serverBytes / w.processBytes).append(',')
-                .append(w.workerBytes).append(',').append(w.perCapture(w.captureStageBytes)).append(',')
-                .append(w.perCapture((double) w.captureStageBytes / w.items)).append(',')
-                .append(w.perCapture(w.workerStageBytes)).append(',').append(w.pauses).append(',')
-                .append(w.pauseNanos).append(',').append(w.postGcHeap < 0 ? "" : w.postGcHeap).append('\n');
+                .append(w.workerBytes).append(',').append(direct ? "" : w.perCapture(w.captureStageBytes)).append(',')
+                .append(direct ? "" : w.perCapture((double) w.captureStageBytes / w.items)).append(',')
+                .append(direct ? "" : w.perCapture(w.workerStageBytes)).append(',').append(w.pauses).append(',')
+                .append(w.pauseNanos).append(',').append(w.postGcHeap < 0 ? "" : w.postGcHeap).append(',')
+                .append(direct ? w.perCapture(w.captureStageBytes) : "").append(',')
+                .append(direct ? w.perCapture(w.directWriteBytes) : "").append('\n');
             var byClass = new HashMap<Site, Weight>();
             for (var entry : ranked(w.samples)) {
                 Site site = entry.getKey();
@@ -197,11 +213,14 @@ public final class PlayerAllocationAssertion implements ServerAssertion {
                 classes.append('\n');
             }
         }
-        for (String name : List.of("idle", "apples", "apples-250", "nested-mixed", "lua-small", "opaque")) {
+        for (String name : List.of("idle", "apples", DIRECT, "apples-250", "nested-mixed", "lua-small", "opaque")) {
             var group = windows.stream().filter(w -> !w.warmup && w.name.equals(name)).toList();
             spread(summary, name, "processBytesPerSecond", group, WindowEvidence::rate);
             spread(summary, name, "gcPauseNanos", group, w -> w.pauseNanos);
-            if (!name.equals("idle")) {
+            if (name.equals(DIRECT)) {
+                spread(summary, name, "readBytesPerCycle", group, w -> (double) w.captureStageBytes / w.captures);
+                spread(summary, name, "directWriteBytesPerCycle", group, w -> (double) w.directWriteBytes / w.captures);
+            } else if (!name.equals("idle")) {
                 spread(summary, name, "captureBytesPerSnapshot", group, w -> (double) w.captureStageBytes / w.captures);
                 spread(summary, name, "workerBytesPerProjection", group, w -> (double) w.workerStageBytes / w.captures);
             }
@@ -252,7 +271,7 @@ public final class PlayerAllocationAssertion implements ServerAssertion {
         final String name;
         final Instant start, end;
         final Map<Site, Weight> samples = new HashMap<>();
-        long captureStageBytes, workerStageBytes, pauses, pauseNanos, postGcHeap = -1;
+        long captureStageBytes, workerStageBytes, directWriteBytes, pauses, pauseNanos, postGcHeap = -1;
         Instant lastPostGc = Instant.MIN;
 
         WindowEvidence(RecordedEvent event) {
