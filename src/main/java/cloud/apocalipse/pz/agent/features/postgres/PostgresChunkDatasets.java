@@ -1,38 +1,47 @@
 package cloud.apocalipse.pz.agent.features.postgres;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.UUID;
 
 /** Resolves the storage key once, before publishing the chunk worker hooks. */
 public final class PostgresChunkDatasets {
     private PostgresChunkDatasets() {
     }
 
-    public static String resolve(int serverId, String saveKey) {
+    public static String resolve(int serverId) {
         try (var connection = PostgresRuntime.borrowBackground(Connection.TRANSACTION_READ_COMMITTED);
-             var insert = connection.prepareStatement("""
-                 INSERT INTO apocbr_world.chunk_datasets (dataset, server_id, save_key)
-                 SELECT ?, ?, ?
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM apocbr_world.chunk_datasets WHERE server_id = ? AND save_key = ?
-                 )
-                 ON CONFLICT (server_id, save_key) DO NOTHING
-                 """);
+             var schema = connection.createStatement();
              var select = connection.prepareStatement("""
-                 SELECT dataset FROM apocbr_world.chunk_datasets WHERE server_id = ? AND save_key = ?
+                 SELECT dataset FROM apocbr_world.chunk_datasets WHERE server_id = ?
                  """)) {
-            insert.setString(1, serverId + ":" + saveKey);
-            insert.setInt(2, serverId);
-            insert.setString(3, saveKey);
-            insert.setInt(4, serverId);
-            insert.setString(5, saveKey);
-            insert.executeUpdate();
+            try (var rows = schema.executeQuery("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_constraint
+                    WHERE conrelid = to_regclass('apocbr_world.chunk_datasets')
+                      AND conname = 'chunk_datasets_server_id_key'
+                      AND contype = 'u' AND convalidated
+                )
+                """)) {
+                if (!rows.next() || !rows.getBoolean(1)) {
+                    throw new IllegalStateException("Chunk dataset schema requires manager migration V64 or engine migration V7");
+                }
+            }
             select.setInt(1, serverId);
-            select.setString(2, saveKey);
-            String dataset;
-            try (var rows = select.executeQuery()) {
-                if (!rows.next()) throw new IllegalStateException("Chunk dataset binding disappeared during startup");
-                dataset = rows.getString(1);
+            String dataset = find(select);
+            if (dataset == null) {
+                try (var insert = connection.prepareStatement("""
+                    INSERT INTO apocbr_world.chunk_datasets (dataset, server_id)
+                    VALUES (?, ?)
+                    ON CONFLICT (server_id) DO NOTHING
+                    """)) {
+                    insert.setString(1, UUID.randomUUID().toString());
+                    insert.setInt(2, serverId);
+                    insert.executeUpdate();
+                }
+                dataset = find(select);
+                if (dataset == null) throw new IllegalStateException("Chunk dataset binding disappeared during startup");
             }
             connection.commit();
             return dataset;
@@ -42,6 +51,12 @@ public final class PostgresChunkDatasets {
             }
             throw new IllegalStateException(PostgresErrors.sanitized(
                 "chunk dataset resolution for serverId " + serverId, failure).getMessage());
+        }
+    }
+
+    private static String find(PreparedStatement query) throws SQLException {
+        try (var rows = query.executeQuery()) {
+            return rows.next() ? rows.getString(1) : null;
         }
     }
 }

@@ -19,37 +19,34 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
 public final class PostgresChunksModule implements AgentModule {
     private static final String SERVER_LOADER = "zombie.network.ServerChunkLoader";
     private static final String LOAD_WORKER = SERVER_LOADER + "$LoaderThread";
+    private static final String SAVE_WORKER = SERVER_LOADER + "$SaveChunkThread";
     private static final String DOWNLOAD_SERVER = "zombie.network.PlayerDownloadServer";
     private static final String DOWNLOAD_WORKER = DOWNLOAD_SERVER + "$WorkerThread";
     private static final String ISO_CHUNK = "zombie/iso/IsoChunk";
     private static final String REQUEST = "zombie/network/ClientChunkRequest";
     private static final String CHUNK_REQUEST = "L" + REQUEST + "$Chunk;";
     private static final String BUFFER = "Ljava/nio/ByteBuffer;";
+    private static final String BLOCKING_QUEUE = "java/util/concurrent/LinkedBlockingQueue";
     private static final String LOAD = "(II" + BUFFER + ")Z";
-    private static final List<String> TARGETS = List.of(SERVER_LOADER, LOAD_WORKER, DOWNLOAD_WORKER);
+    private static final List<String> TARGETS = List.of(SERVER_LOADER, LOAD_WORKER, SAVE_WORKER, DOWNLOAD_WORKER, DOWNLOAD_SERVER);
     private boolean enabled;
 
     @Override public String name() { return "experimental-postgres-chunks"; }
 
     @Override public void initialize() {
         enabled = AgentConfiguration.postgresChunksEnabled();
-        if (AgentConfiguration.postgresChunkDownloadsEnabled()
-                && (!enabled || !AgentConfiguration.chunkSquareMutationsEnabled())) {
-            throw new IllegalStateException("PostgreSQL chunk downloads require PostgreSQL chunks and square capture");
-        }
         if (!enabled) return;
         if (!AgentConfiguration.postgresSettings().enabled()) {
             throw new IllegalStateException("Experimental chunk persistence requires PostgreSQL");
         }
-        String saveKey = AgentConfiguration.postgresChunkSaveKey();
         int serverId = AgentConfiguration.postgresServerId();
-        if (saveKey.isBlank() || saveKey.length() > 128 || serverId < 1) {
-            throw new IllegalStateException("Experimental chunk persistence requires a registered serverId and a save key of 1 to 128 characters");
+        if (serverId < 1) {
+            throw new IllegalStateException("Experimental chunk persistence requires a registered serverId");
         }
-        HookPreflight.validate(targets(), hookChecks(), PostgresChunksModule::transform);
+        HookPreflight.validate(TARGETS, hookChecks(), PostgresChunksModule::transform);
         PostgresMigrations.prepareChunkSchema(AgentConfiguration.postgresMigrationUrl());
-        PostgresChunks.initialize(PostgresChunkDatasets.resolve(serverId, saveKey), AgentConfiguration.chunkSquareMutationsEnabled(),
-            AgentConfiguration.postgresChunkDownloadsEnabled());
+        PostgresChunks.initialize(PostgresChunkDatasets.resolve(serverId));
+        ChunkPersistenceMetrics.enable();
     }
 
     @Override public String disabledReason() {
@@ -57,33 +54,25 @@ public final class PostgresChunksModule implements AgentModule {
     }
 
     @Override public List<HookCheck> hookChecks() {
-        return hookChecks(AgentConfiguration.postgresChunkDownloadsEnabled());
-    }
-
-    public static List<HookCheck> hookChecks(boolean squareDownloads) {
         String helper = PostgresChunks.class.getName();
-        var checks = new java.util.ArrayList<>(List.of(
+        String downloads = PostgresChunkDownloads.class.getName();
+        String metrics = ChunkPersistenceMetrics.class.getName();
+        return List.of(
             new HookCheck("load-worker", LOAD_WORKER, "run", helper, "loadChunk", false),
+            new HookCheck("load-cell-lease", LOAD_WORKER, "run", ChunkLoadConnection.class.getName(), "takeNextCell", false),
+            new HookCheck("load-queue-metrics", LOAD_WORKER, "run", metrics, "bindLoadQueue", false),
+            new HookCheck("save-queue-metrics", SAVE_WORKER, "run", metrics, "bindSaveQueue", false),
+            new HookCheck("pending-save-metrics", SAVE_WORKER, "getPendingChunkData", metrics, "pendingCopy", false),
             new HookCheck("save-worker", SERVER_LOADER, "writeChunk", helper, "writeChunk", false),
             new HookCheck("download-large-area", DOWNLOAD_WORKER, "sendLargeArea", helper, "downloadBuffer", true),
-            new HookCheck("download-array", DOWNLOAD_WORKER, "sendArray", helper,
-                squareDownloads ? "downloadSquares" : "downloadBuffer", false)));
-        if (squareDownloads) {
-            String downloads = PostgresChunkDownloads.class.getName();
-            checks.add(new HookCheck("download-server-snapshot-selection", DOWNLOAD_SERVER, "update", downloads, "needsNativeSnapshot", true));
-            checks.add(new HookCheck("download-retry", DOWNLOAD_WORKER, "sendArray", downloads, "diskAvailable", true));
-            checks.add(new HookCheck("release-database-buffer", DOWNLOAD_WORKER, "sendArray", downloads, "releaseBuffer", true));
-        }
-        return checks;
-    }
-
-    private static List<String> targets() {
-        return AgentConfiguration.postgresChunkDownloadsEnabled()
-            ? List.of(SERVER_LOADER, LOAD_WORKER, DOWNLOAD_WORKER, DOWNLOAD_SERVER) : TARGETS;
+            new HookCheck("download-array", DOWNLOAD_WORKER, "sendArray", helper, "downloadSquares", false),
+            new HookCheck("download-server-snapshot-selection", DOWNLOAD_SERVER, "update", downloads, "needsNativeSnapshot", true),
+            new HookCheck("download-retry", DOWNLOAD_WORKER, "sendArray", downloads, "diskAvailable", true),
+            new HookCheck("release-database-buffer", DOWNLOAD_WORKER, "sendArray", downloads, "releaseBuffer", true));
     }
 
     @Override public AgentBuilder configure(AgentBuilder builder) {
-        return enabled ? builder.type(namedOneOf(targets().toArray(String[]::new)))
+        return enabled ? builder.type(namedOneOf(TARGETS.toArray(String[]::new)))
             .transform((dynamic, type, loader, module, domain) -> transform(type.getName(), dynamic)) : builder;
     }
 
@@ -91,15 +80,45 @@ public final class PostgresChunksModule implements AgentModule {
         return switch (target) {
             case SERVER_LOADER -> builder.visit(Advice.to(Write.class).on(
                 named("writeChunk").and(hasDescriptor("(" + CHUNK_REQUEST + ")V"))));
-            case LOAD_WORKER -> builder.visit(OptimizationVisitor.method("run", "()V", LoadCall::new));
+            case LOAD_WORKER -> builder.visit(OptimizationVisitor.method("run", "()V", LoadCall::new))
+                .visit(Advice.to(LoadQueue.class).on(named("run").and(hasDescriptor("()V"))));
+            case SAVE_WORKER -> builder.visit(Advice.to(SaveQueue.class).on(named("run").and(hasDescriptor("()V"))))
+                .visit(Advice.to(PendingCopy.class).on(named("getPendingChunkData").and(hasDescriptor("(II)" + BUFFER))));
             case DOWNLOAD_SERVER -> builder.visit(OptimizationVisitor.method("update", "()V", SnapshotSelection::new));
             case DOWNLOAD_WORKER -> builder
                 .visit(OptimizationVisitor.method("sendLargeArea", "(L" + REQUEST + ";)V",
                     downstream -> new DownloadBuffer(downstream, 5, false)))
                 .visit(OptimizationVisitor.method("sendArray", "(L" + REQUEST + ";)V",
-                    downstream -> new DownloadBuffer(downstream, 10, AgentConfiguration.postgresChunkDownloadsEnabled())));
+                    downstream -> new DownloadBuffer(downstream, 10, true)));
             default -> throw new IllegalArgumentException(target);
         };
+    }
+
+    public static class LoadQueue {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.FieldValue("toThread") java.util.Queue<?> queue) {
+            ChunkPersistenceMetrics.bindLoadQueue(queue);
+        }
+
+        @Advice.OnMethodExit(onThrowable = Throwable.class)
+        public static void exit() { ChunkLoadConnection.release(); }
+    }
+
+    public static class SaveQueue {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.FieldValue("toThread") java.util.Queue<?> queue) {
+            ChunkPersistenceMetrics.bindSaveQueue(queue);
+        }
+    }
+
+    public static class PendingCopy {
+        @Advice.OnMethodEnter
+        public static long enter() { return System.nanoTime(); }
+
+        @Advice.OnMethodExit
+        public static void exit(@Advice.Enter long started, @Advice.Return java.nio.ByteBuffer bytes) {
+            ChunkPersistenceMetrics.pendingCopy(started, bytes != null);
+        }
     }
 
     public static class Write {
@@ -111,7 +130,7 @@ public final class PostgresChunksModule implements AgentModule {
     }
 
     private static final class LoadCall extends MethodVisitor {
-        private int sites;
+        private int sites, takes;
 
         LoadCall(MethodVisitor downstream) {
             super(Opcodes.ASM9, downstream);
@@ -122,6 +141,11 @@ public final class PostgresChunksModule implements AgentModule {
                     && name.equals("LoadChunk") && descriptor.equals(LOAD)) {
                 sites++;
                 OptimizationVisitor.callStatic(mv, PostgresChunks.class, "loadChunk", "(L" + ISO_CHUNK + ";II" + BUFFER + ")Z");
+            } else if (opcode == Opcodes.INVOKEVIRTUAL && owner.equals(BLOCKING_QUEUE)
+                    && name.equals("take") && descriptor.equals("()Ljava/lang/Object;")) {
+                takes++;
+                OptimizationVisitor.callStatic(mv, ChunkLoadConnection.class, "takeNextCell",
+                    "(L" + BLOCKING_QUEUE + ";)Ljava/lang/Object;");
             } else {
                 super.visitMethodInsn(opcode, owner, name, descriptor, itf);
             }
@@ -129,6 +153,7 @@ public final class PostgresChunksModule implements AgentModule {
 
         @Override public void visitEnd() {
             OptimizationVisitor.requireMatches("native chunk load call", sites, 1);
+            OptimizationVisitor.requireMatches("native load cell queue take", takes, 1);
             super.visitEnd();
         }
     }

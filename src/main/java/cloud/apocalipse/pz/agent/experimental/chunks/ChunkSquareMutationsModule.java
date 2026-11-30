@@ -29,11 +29,8 @@ public final class ChunkSquareMutationsModule implements AgentModule {
     @Override public String name() { return "experimental-chunk-square-mutations"; }
 
     @Override public void initialize() {
-        enabled = AgentConfiguration.chunkSquareMutationsEnabled();
+        enabled = AgentConfiguration.postgresChunksEnabled();
         if (!enabled) return;
-        if (!AgentConfiguration.postgresChunksEnabled()) {
-            throw new IllegalStateException("Chunk square mutations require experimental PostgreSQL chunks");
-        }
         HookPreflight.validate(TARGETS, hookChecks(), ChunkSquareMutationsModule::transform);
         PostgresMigrations.verifyChunkSquareSchema();
         ChunkSquareMutations.initialize(PostgresChunks.dataset());
@@ -127,16 +124,22 @@ public final class ChunkSquareMutationsModule implements AgentModule {
     }
 
     public static class SquareChanged {
-        @Advice.OnMethodExit public static void exit(@Advice.This Object square) { ChunkSquareMutations.mark(square); }
+        @Advice.OnMethodExit public static void exit(@Advice.This Object square, @Advice.Origin("#m") String source) {
+            ChunkSquareMutations.mark(square, source);
+        }
     }
 
     public static class ObjectChanged {
-        @Advice.OnMethodExit public static void exit(@Advice.This Object object) { ChunkSquareMutations.markObject(object); }
+        @Advice.OnMethodExit public static void exit(@Advice.This Object object, @Advice.Origin("#m") String source) {
+            ChunkSquareMutations.markObject(object, source);
+        }
     }
 
     public static class Removal {
         @Advice.OnMethodEnter public static Object enter(@Advice.This Object object) { return ChunkSquareMutations.squareOf(object); }
-        @Advice.OnMethodExit public static void exit(@Advice.Enter Object square) { ChunkSquareMutations.mark(square); }
+        @Advice.OnMethodExit public static void exit(@Advice.Enter Object square) {
+            ChunkSquareMutations.mark(square, "removeFromSquare");
+        }
     }
 
     public static class Frame {

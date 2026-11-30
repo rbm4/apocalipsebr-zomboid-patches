@@ -14,7 +14,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 public final class PostgresMigrations {
     private static final List<String> MIGRATIONS = List.of("V1__map_chunks.sql", "V2__chunk_object_mutations.sql",
         "V3__chunk_square_mutations.sql", "V4__chunk_square_baselines.sql", "V5__chunk_download_order.sql",
-        "V6__chunk_datasets.sql");
+        "V6__chunk_datasets.sql", "V7__chunk_dataset_per_server.sql");
 
     private PostgresMigrations() {
     }

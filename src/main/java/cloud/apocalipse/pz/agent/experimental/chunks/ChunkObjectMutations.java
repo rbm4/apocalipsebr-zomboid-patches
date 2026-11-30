@@ -25,8 +25,9 @@ public final class ChunkObjectMutations {
     private static final WeakHashMap<IsoObject, Identity> identities = new WeakHashMap<>();
     private static final LinkedHashMap<UUID, Pending> dirty = new LinkedHashMap<>();
     private static final ByteBuffer buffer = ByteBuffer.allocate(65536);
-    private static ChunkObjectMutationWriter writer;
+    private static volatile ChunkObjectMutationWriter writer;
     private static long revision;
+    private static volatile long marks, coalesced;
     private static boolean capturing;
     private static boolean stopped;
 
@@ -41,6 +42,12 @@ public final class ChunkObjectMutations {
         writer = new ChunkObjectMutationWriter(dataset);
         PostgresRuntime.beforeShutdown(writer::close);
         writer.start();
+    }
+
+    static String workerFields() {
+        var current = writer;
+        return current == null ? "" : "; chunkObjectMarks=" + marks + "; chunkObjectCoalesced=" + coalesced
+            + current.workerFields();
     }
 
     private static boolean onOwner() {
@@ -101,11 +108,12 @@ public final class ChunkObjectMutations {
     }
 
     private static void enqueue(UUID id, Pending pending) {
+        marks++;
         if (dirty.size() >= MAX_DIRTY && !dirty.containsKey(id)) {
             writer.recordGap();
             return;
         }
-        dirty.put(id, pending);
+        if (dirty.put(id, pending) != null) coalesced++;
     }
 
     public static void captureFrame() {

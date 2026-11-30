@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$StreamingRun,
     [Parameter(Mandatory)][string]$PostgresBin,
     [switch]$VerifyEngineMigration,
-    [string]$ManagerMigration
+    [string[]]$ManagerMigration
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,7 +12,7 @@ $run = (Resolve-Path -LiteralPath $StreamingRun).Path
 $bin = (Resolve-Path -LiteralPath $PostgresBin).Path
 if ($ManagerMigration) {
     if (!$VerifyEngineMigration) { throw '-ManagerMigration requires -VerifyEngineMigration' }
-    $ManagerMigration = (Resolve-Path -LiteralPath $ManagerMigration).Path
+    $ManagerMigration = @((Resolve-Path -LiteralPath $ManagerMigration).Path)
 }
 if (!(Test-Path -LiteralPath (Join-Path $run 'streaming-complete') -PathType Leaf)) {
     throw "Expected a completed streaming integration run: $run"
@@ -65,8 +65,9 @@ CREATE SCHEMA player_rel;
 CREATE TABLE player_rel.server (id integer PRIMARY KEY, server_key text NOT NULL UNIQUE);
 INSERT INTO player_rel.server VALUES (42, 'integration'), (43, 'other-integration');
 '@
+            $managerFiles = foreach ($migration in $ManagerMigration) { '-f'; $migration }
             & $psql -X -h 127.0.0.1 -p $port -U $owner -d chunk_migration -v ON_ERROR_STOP=1 `
-                --single-transaction -c $registry -f $ManagerMigration
+                --single-transaction -c $registry @managerFiles
             if ($LASTEXITCODE -ne 0) { throw 'Isolated manager chunk migration failed' }
         }
         $previousJavaHome = $env:JAVA_HOME

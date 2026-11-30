@@ -59,6 +59,12 @@ public final class PostgresConnections implements AutoCloseable {
         return borrow(false, ForegroundDatabase.active(), transactionIsolation);
     }
 
+    /** Chunk SQL uses schema-qualified names and needs no search_path setup. */
+    Connection borrowQualifiedRead(int transactionIsolation) throws SQLException {
+        Integer isolation = transactionIsolation == Connection.TRANSACTION_NONE ? null : transactionIsolation;
+        return borrow(false, false, isolation, false);
+    }
+
     /** LISTEN owns a physical session outside the bounded query pool, including poolSize=1. */
     Connection openDictionaryListener() throws SQLException {
         if (closed) throw new SQLException("PostgreSQL pool is closed", "08003");
@@ -87,6 +93,11 @@ public final class PostgresConnections implements AutoCloseable {
     }
 
     private Connection borrow(boolean autoCommit, boolean foreground, Integer transactionIsolation) throws SQLException {
+        return borrow(autoCommit, foreground, transactionIsolation, true);
+    }
+
+    private Connection borrow(boolean autoCommit, boolean foreground, Integer transactionIsolation, boolean setPublicSchema)
+            throws SQLException {
         if (closed) throw new SQLException("PostgreSQL pool is closed", "08003");
         Connection connection = null;
         try {
@@ -97,7 +108,7 @@ public final class PostgresConnections implements AutoCloseable {
             if (foreground) connection = ForegroundDatabase.wrap(connection);
             connection.setAutoCommit(autoCommit);
             if (transactionIsolation != null) connection.setTransactionIsolation(transactionIsolation);
-            connection.setSchema("public");
+            if (setPublicSchema) connection.setSchema("public");
             return connection;
         } catch (SQLException failure) {
             if (connection != null) try { connection.close(); } catch (SQLException ignored) { }

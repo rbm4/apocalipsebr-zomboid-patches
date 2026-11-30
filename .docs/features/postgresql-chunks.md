@@ -6,8 +6,8 @@ the native serialized map payload, with one row per dataset and chunk coordinate
 
 ## Configure the shared game-runtime database
 
-Apply the manager's game-runtime Flyway migration
-`V63__Create_Chunk_Persistence.sql` as `apocalipsebr` before enabling the
+Apply the manager's game-runtime Flyway migrations through
+`V64__Bind_One_Chunk_Dataset_Per_Server.sql` as `apocalipsebr` before enabling the
 feature. It uses the same database and existing server registry as other
 PostgreSQL engine features. The engine connects as `pz_server_01` with the
 grants in that migration.
@@ -17,12 +17,13 @@ grants in that migration.
 | `APOCBR_POSTGRES_URL` | Engine JDBC URL, for example `jdbc:postgresql://127.0.0.1:5432/game_runtime?user=pz_server_01` with the site's configured authentication |
 | `-Dapocbr.postgres.enabled=true` | Enable shared PostgreSQL runtime support |
 | `-Dapocbr.postgres.serverId=<id>` | Positive ID already registered in `player_rel.server` |
-| `-Dapocbr.experimental.postgresChunks.enabled=true` | Install the dedicated-server chunk hooks |
-| `-Dapocbr.experimental.postgresChunks.dataset=<save-key>` | Stable key of 1 to 128 characters for a save within that server |
+| `-Dapocbr.experimental.postgresChunks.enabled=true` | Enable chunk persistence, square and object capture, and database-backed downloads |
 
-On first startup the engine registers the binding in
-`apocbr_world.chunk_datasets`. Later startups resolve the existing binding.
-Two server IDs can use the same save key and receive different storage keys.
+On startup the engine queries `apocbr_world.chunk_datasets` by server ID and
+creates a UUID binding if the server has no dataset. Existing bindings keep
+their dataset keys across restarts and changes to the local save name.
+The V64 upgrade requires reconciling any server with
+multiple prior dataset bindings before it can apply.
 All chunk, square, and object operations use the resolved key for the lifetime
 of the process. Start only one writer for a given server and save.
 
@@ -48,7 +49,7 @@ schema stays under the migration owner. Manager V63 creates a fresh chunk
 schema. A database with prior engine-created chunk tables needs a schema
 handoff or export/import before applying V63. For an engine-managed V5
 upgrade, V6 keeps existing rows. Before reusing them, insert an explicit
-`(dataset, server_id, save_key)` binding for each existing dataset, then
+`(dataset, server_id)` binding for each existing dataset, then
 validate the three dataset foreign keys. The binding keeps the original
 storage key and requires no rewrite of the chunk rows.
 
@@ -58,6 +59,12 @@ storage key and requires no rewrite of the chunk rows.
   PostgreSQL. A missing row goes through the original file-existence check,
   disk decode or new-chunk generation. A database hit uses the native buffer
   decoder after validating the payload header and CRC.
+- The native loader borrows a single connection from the shared pool on the
+  first database read for a cell. It reuses the session for that cell and
+  returns it before taking the next job or exiting. Reads use qualified
+  names, and the loader configures repeatable-read isolation once per lease.
+  The read transaction ends between chunks so each chunk gets its own
+  snapshot. Download workers use qualified reads on separate pooled leases.
 - Both loaded and unloaded native save tasks still serialize the chunk. The
   save worker replaces their shared file writer with a synchronous upsert
   and commits before native completion. The first save imports the chunk even
@@ -66,6 +73,55 @@ storage key and requires no rewrite of the chunk rows.
 - The native map-download worker accepts a database hit through its existing
   buffer branch when an in-memory request buffer is absent. Misses continue
   through the original fallback. Connected-client validation is still open.
+
+### PostgreSQL journal heartbeat
+
+The `[Player-Journal]` heartbeat appends `chunk*` fields when PostgreSQL
+chunks are enabled. With player persistence disabled, the square writer
+emits the same heartbeat with `state=CHUNK_WORKERS`. Queue depths and active
+coordinates are point-in-time samples. Counts, elapsed milliseconds, and
+maxima are cumulative since startup. The load queue counts cells and the
+save queue counts native tasks. Neither includes the task already taken by
+its worker.
+
+`chunkLoadRead*` includes pool acquisition, SQL, and assembly.
+`chunkLoadDecode*` includes native decoding, disk fallback, and generation.
+`chunkPendingLookup*` covers native pending-save lookup and copying.
+`chunkSaveSerialize*` covers normal native save serialization and span
+capture. `chunkSaveWrite*` includes connection acquisition, the chunk upsert,
+baseline writes, and commit. `chunkSaveCommit*` isolates the commit call.
+`chunkBaselineRowsWritten` counts square records after commit. Square and
+object mutation workers also expose queue depth, in-flight entries,
+committed entries, and retries. `chunkDownloadDbHits` counts square-backed
+array requests served from PostgreSQL, including native-payload fallback
+from the database.
+
+The load and download paths report `Borrow`, `MetadataQuery`,
+`RecordsQuery`, `Assembly`, and `FallbackQuery` separately. `Borrow`
+includes connection setup. The loader reports one borrow and return per
+cell with database reads, and a transaction reset per chunk. Query time is
+measured at the JDBC call and includes transport and result receipt.
+`Assembly` covers consuming the square result and rebuilding bytes. The
+load total also includes statement cleanup and the transaction reset.
+`chunkLoadLeaseReturn*` measures pool return separately. Saves split out the chunk
+upsert, savepoint operations, revision lookup, baseline advance or rebuild,
+and commit. Compare counts and time deltas between consecutive heartbeats.
+To separate database execution and waits from client-side time, sample
+`pg_stat_activity` for `application_name = 'ApocBR-game-persistence'`
+during the same interval and inspect `state`, `wait_event_type`, and
+`wait_event`.
+
+For mutation activity, compare `chunkSquareMarkedFrames` to
+`chunkSquareFrames`, then look at mark sources, coalesced marks, captured
+entries, and frames that end with a dirty backlog. The square and object
+writers distinguish committed entries from JDBC-reported changed rows,
+skips, and unknown update counts. An upsert can change only the capture order.
+The square writer therefore samples roughly one in sixteen coordinate keys
+after confirmed writes and compares the CRC and length against the last
+sample for the same coordinate in a bounded 1,024-slot table.
+`chunkSquarePayloadFingerprintMatches` relative to
+`chunkSquarePayloadComparable` estimates repeat payloads. The sample retains
+fingerprints and coordinates and leaves write decisions unchanged.
 
 A database error or corrupted database header surfaces as an I/O failure.
 Only a successful query with zero rows enables file fallback. The experiment
@@ -96,9 +152,8 @@ Five PostgreSQL reloads each decoded 256 chunks, and the server exited cleanly.
 
 ## Experimental square mutation capture
 
-Enable only in the isolated experiment with
-`-Dapocbr.experimental.chunkSquareMutations.enabled=true` and the PostgreSQL
-chunk feature. The migration runner applies `V3__chunk_square_mutations.sql`
+Square capture starts with the PostgreSQL chunk feature.
+The engine migration runner applies `V3__chunk_square_mutations.sql`
 and verifies engine-role access. The primary key starts with
 `(dataset, wx, wy)` for future chunk reads, followed by the individual
 square coordinates. PostgreSQL derives chunk coordinates from the world
@@ -155,17 +210,10 @@ pending layouts. The JDBC writer streams slices from the existing detached
 save payload and limits each insert batch to 64 records. There is no retained
 chunk payload cache in the JVM. The derived path is capped at 8 MiB per chunk.
 
-With the download switch off, the V3 mutation rows remain observations. They are not merged into the V4
-published revision. The full native serialization at unload still runs and
-client downloads use their existing source-selection path.
-
 ## PostgreSQL-backed player downloads
 
-The production agent registers this experimental path. Enable it with
-`-Dapocbr.experimental.postgresChunkDownloads.enabled=true` alongside the
-PostgreSQL chunk and square mutation switches. The download switch defaults
-off. Provision the database outside the game and use the existing separate
-migration-owner and engine connection settings.
+PostgreSQL chunk persistence also enables this download path. Provision the
+database outside the game and use the existing engine connection settings.
 
 A loaded chunk with a published square baseline bypasses the vanilla
 `SaveLoadedChunk()` call in `PlayerDownloadServer.update()`. The existing

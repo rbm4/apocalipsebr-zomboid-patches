@@ -250,14 +250,6 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Experimental map chunk persistence switch: -Dapocbr.experimental.postgresChunks.enabled=true. */
     public static final String POSTGRES_CHUNKS_ENABLED_PROPERTY = "apocbr.experimental.postgresChunks.enabled";
-    /** Direct capture of ordinary map-object changes: -Dapocbr.experimental.chunkObjectMutations.enabled=true. */
-    public static final String CHUNK_OBJECT_MUTATIONS_PROPERTY = "apocbr.experimental.chunkObjectMutations.enabled";
-    /** Experimental square capture: -Dapocbr.experimental.chunkSquareMutations.enabled=true. */
-    public static final String CHUNK_SQUARE_MUTATIONS_PROPERTY = "apocbr.experimental.chunkSquareMutations.enabled";
-    /** PostgreSQL chunk downloads: -Dapocbr.experimental.postgresChunkDownloads.enabled=true. */
-    public static final String POSTGRES_CHUNK_DOWNLOADS_PROPERTY = "apocbr.experimental.postgresChunkDownloads.enabled";
-    /** Experimental map save key within a registered server: -Dapocbr.experimental.postgresChunks.dataset=<save-key>. */
-    public static final String POSTGRES_CHUNK_DATASET_PROPERTY = "apocbr.experimental.postgresChunks.dataset";
     /** Agent schema owner connection: -Dapocbr.postgres.migrationUrl=<jdbc-url>. */
     public static final String POSTGRES_MIGRATION_URL_PROPERTY = "apocbr.postgres.migrationUrl";
     /** Agent schema owner connection environment override. */
@@ -265,22 +257,6 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     public static boolean postgresChunksEnabled() {
         return Boolean.parseBoolean(systemProperty(POSTGRES_CHUNKS_ENABLED_PROPERTY, "false"));
-    }
-
-    public static boolean chunkObjectMutationsEnabled() {
-        return Boolean.parseBoolean(systemProperty(CHUNK_OBJECT_MUTATIONS_PROPERTY, "false"));
-    }
-
-    public static boolean chunkSquareMutationsEnabled() {
-        return Boolean.parseBoolean(systemProperty(CHUNK_SQUARE_MUTATIONS_PROPERTY, "false"));
-    }
-
-    public static boolean postgresChunkDownloadsEnabled() {
-        return Boolean.parseBoolean(systemProperty(POSTGRES_CHUNK_DOWNLOADS_PROPERTY, "false"));
-    }
-
-    public static String postgresChunkSaveKey() {
-        return systemProperty(POSTGRES_CHUNK_DATASET_PROPERTY, "").strip();
     }
 
     public static int postgresServerId() {

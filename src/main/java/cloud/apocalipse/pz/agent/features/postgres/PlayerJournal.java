@@ -1,5 +1,7 @@
 package cloud.apocalipse.pz.agent.features.postgres;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.agent.experimental.chunks.ChunkPersistenceMetrics;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.sql.*;
@@ -16,6 +18,8 @@ public final class PlayerJournal {
     private static final ThreadLocal<UUID> OPERATION = new ThreadLocal<>();
     private static final long REPORT_INTERVAL_NANOS = 30_000_000_000L;
     private static volatile PlayerJournal instance;
+    // Used only by the square writer when player persistence is disabled.
+    private static long lastChunkReport = System.nanoTime();
     private final PersistenceJournal journal;
     private final Thread worker;
     private final Supplier<String> databaseMetrics;
@@ -124,7 +128,16 @@ public final class PlayerJournal {
         String operation = entry == null ? "" : "; operation=" + entry.id() + "; kind=" + entry.operation().kind();
         log("state=" + state + "; playerReadsReady=" + reachable + "; issue=" + issue + operation
             + "; replayed=" + replayed + "; quarantined=" + quarantined + "; failedAttempts=" + failedAttempts
-            + backlog(journal.status()) + connectionMetrics());
+            + backlog(journal.status()) + connectionMetrics() + ChunkPersistenceMetrics.journalFields());
+    }
+
+    public static void reportChunksWithoutPlayerJournal() {
+        long now = System.nanoTime();
+        if (now - lastChunkReport < REPORT_INTERVAL_NANOS) return;
+        lastChunkReport = now;
+        if (!AgentConfiguration.playerEnabled()) {
+            log("state=CHUNK_WORKERS" + PostgresRuntime.poolMetrics() + ChunkPersistenceMetrics.journalFields());
+        }
     }
 
     private String connectionMetrics() {

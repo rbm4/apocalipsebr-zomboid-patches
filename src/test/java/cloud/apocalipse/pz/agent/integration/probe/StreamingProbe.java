@@ -158,8 +158,8 @@ public final class StreamingProbe {
         builder = UnloadBreakdownProbe.configure(builder);
         builder = UnloadSamplingProbe.configure(builder);
         builder = BucketUnloadProbe.configure(builder);
-        if (AgentConfiguration.chunkSquareMutationsEnabled()) builder = ChunkSquareLoadProbe.configure(builder);
-        if (Boolean.getBoolean(ChunkDownloadBurst.PROPERTY) || AgentConfiguration.postgresChunkDownloadsEnabled()) {
+        if (AgentConfiguration.postgresChunksEnabled()) builder = ChunkSquareLoadProbe.configure(builder);
+        if (Boolean.getBoolean(ChunkDownloadBurst.PROPERTY) || AgentConfiguration.postgresChunksEnabled()) {
             builder = builder.type(named(CHUNK)).transform((dynamic, type, loader, module, domain) -> dynamic
                 .visit(Advice.to(ChunkDownloadBurst.SerializationTiming.class).on(named("SaveLoadedChunk")
                     .and(hasDescriptor("(Lzombie/network/ClientChunkRequest$Chunk;Ljava/util/zip/CRC32;)V")))));
@@ -509,7 +509,7 @@ public final class StreamingProbe {
                     }
                 }
                 require(chunks == cycle.chunks, "Chunk coverage changed while holding relevance");
-                if (cycle.index == 0 && AgentConfiguration.chunkObjectMutationsEnabled()) {
+                if (cycle.index == 0 && storageArm == null && AgentConfiguration.postgresChunksEnabled()) {
                     if (cycle.holdFrames == 0) {
                         ChunkObjectMutationProbe.add(groundSquare(map, cycle.cells.getFirst()),
                             groundSquare(map, cycle.cells.get(1)));
@@ -517,11 +517,11 @@ public final class StreamingProbe {
                         ChunkObjectMutationProbe.changeAndRemove(directory);
                     }
                 }
-                if (cycle.index == 0 && AgentConfiguration.chunkSquareMutationsEnabled()) {
+                if (cycle.index == 0 && storageArm == null && AgentConfiguration.postgresChunksEnabled()) {
                     if (cycle.holdFrames == 0) squareMutationProbe = new ChunkSquareMutationProbe(map, cycle.cells.getLast());
                     if (squareMutationProbe != null && squareMutationProbe.sample(directory)) squareMutationProbe = null;
                 }
-                if (cycle.index == 1 && AgentConfiguration.postgresChunkDownloadsEnabled()) {
+                if (cycle.index == 1 && storageArm == null && AgentConfiguration.postgresChunksEnabled()) {
                     if (cycle.holdFrames == 0) databaseDownloadProbe = new ChunkDatabaseDownloadProbe(cycle.cells.getFirst());
                     if (databaseDownloadProbe != null && databaseDownloadProbe.sample(map, directory)) {
                         databaseDownloadProbe.close();
@@ -637,7 +637,7 @@ public final class StreamingProbe {
                     WorldSimulation.write(directory);
                     WorldSimulation.stop();
                 }
-                if (AgentConfiguration.chunkSquareMutationsEnabled()) {
+                if (AgentConfiguration.postgresChunksEnabled()) {
                     ChunkSquareLoadProbe.write(directory);
                     var stats = cloud.apocalipse.pz.agent.experimental.chunks.PostgresChunkSquares.stats();
                     Files.writeString(directory.resolve("chunk-square-loads.csv"), """

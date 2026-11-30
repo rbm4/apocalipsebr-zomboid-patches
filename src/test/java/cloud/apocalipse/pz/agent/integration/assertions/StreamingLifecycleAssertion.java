@@ -55,7 +55,9 @@ public final class StreamingLifecycleAssertion implements ServerAssertion {
             ChunkMigrationFixture.verify(directory);
             ChunkMigrationFixture.verifyObjectMutations(server);
             ChunkMigrationFixture.verifySquareMutations(server);
-            for (var hook : PostgresChunksModule.hookChecks(true)) {
+            int cells = workload.cells().size() * workload.cycles();
+            ChunkMigrationFixture.verifyWorkerJournal(server, cells, cells * 64);
+            for (var hook : new PostgresChunksModule().hookChecks()) {
                 server.assertHook(hook.targetClass(), hook.method(), hook.helperClass(), hook.helperMethod());
             }
             return;

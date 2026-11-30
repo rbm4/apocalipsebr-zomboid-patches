@@ -7,6 +7,7 @@ import cloud.apocalipse.pz.agent.integration.probe.ChunkStorageArm;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
@@ -21,10 +22,9 @@ public final class ChunkMigrationFixture {
     static final String PORT = "pz.it.chunkMigrationPort";
     static final String BENCHMARK_SEED = "pz.it.chunkStorageBenchmarkSeed";
     static final String BENCHMARK_DATABASE = "pz.it.chunkStorageBenchmarkDatabase";
-    private static final String SAVE_KEY = "integration-map";
     private static final int SERVER_ID = 42;
-    private static final String DATASET = SERVER_ID + ":" + SAVE_KEY;
-    private static final String OTHER_DATASET = "43:" + SAVE_KEY;
+    private static final String EXISTING_DATASET = "existing-integration-map";
+    private static final String OTHER_DATASET = "other-integration-map";
     private static final String MAP = "cache/Saves/Multiplayer/agent-integration/map";
 
     private ChunkMigrationFixture() {
@@ -32,6 +32,35 @@ public final class ChunkMigrationFixture {
 
     public static boolean enabled() {
         return System.getProperty(SEED) != null;
+    }
+
+    public static void verifyWorkerJournal(ServerTestContext server, int expectedCells, int expectedReads) throws Exception {
+        var report = java.util.regex.Pattern.compile(
+            ".*\\[Player-Journal\\] state=CHUNK_WORKERS.*chunkLoadQueuedCells=\\d+.*chunkSaveQueuedTasks=\\d+"
+                + ".*chunkLoadReadCount=[1-9]\\d*.*chunkSaveCommitted=[1-9]\\d*"
+                + ".*chunkBaselineRowsWritten=[1-9]\\d*.*chunkSquareMarkedFrames=[1-9]\\d*"
+                + ".*chunkSquareColorMarks=[1-9]\\d*.*chunkSquareCoalesced=[1-9]\\d*"
+                + ".*chunkSquareDbRowsChanged=[1-9]\\d*.*chunkObjectMarks=[1-9]\\d*"
+                + ".*chunkDownloadDbHits=[1-9]\\d*.*chunkLoadBorrowCount=[1-9]\\d*"
+                + ".*chunkLoadMetadataQueryCount=[1-9]\\d*.*chunkLoadRecordsQueryCount=[1-9]\\d*"
+                + ".*chunkLoadAssemblyCount=[1-9]\\d*.*chunkSaveUpsertCount=[1-9]\\d*"
+                + ".*chunkSaveBaselineAdvanceCount=[1-9]\\d*.*chunkSaveBaselineBatchCount=[1-9]\\d*.*");
+        server.await("PostgreSQL chunk worker journal with completed work", Duration.ofSeconds(35), () -> {
+            try {
+                return server.console().lines().anyMatch(line -> report.matcher(line).matches()
+                    && metric(line, "chunkLoadReadCount") == expectedReads
+                    && metric(line, "chunkLoadTransactionResetCount") == expectedReads
+                    && metric(line, "chunkLoadBorrowCount") == expectedCells
+                    && metric(line, "chunkLoadLeaseReturnCount") == expectedCells);
+            } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+            }
+        });
+    }
+
+    private static long metric(String line, String key) {
+        var match = java.util.regex.Pattern.compile("; " + key + "=(\\d+)(?:;|$)").matcher(line);
+        return match.find() ? Long.parseLong(match.group(1)) : -1;
     }
 
     static void configure(Properties runner, Map<String, String> child, boolean streaming, boolean configured) {
@@ -50,9 +79,6 @@ public final class ChunkMigrationFixture {
             throw new IllegalArgumentException("Chunk migration requires the isolated smoke streaming fixture");
         }
         configurePostgres(runner, child);
-        child.put(AgentConfiguration.CHUNK_OBJECT_MUTATIONS_PROPERTY, "true");
-        child.put(AgentConfiguration.CHUNK_SQUARE_MUTATIONS_PROPERTY, "true");
-        child.put(AgentConfiguration.POSTGRES_CHUNK_DOWNLOADS_PROPERTY, "true");
     }
 
     private static void configurePostgres(Properties runner, Map<String, String> child) {
@@ -61,7 +87,6 @@ public final class ChunkMigrationFixture {
         child.put(AgentConfiguration.DICTIONARY_ENABLED_PROPERTY, "false");
         child.put(AgentConfiguration.PLAYER_ENABLED_PROPERTY, "false");
         child.put(AgentConfiguration.POSTGRES_CHUNKS_ENABLED_PROPERTY, "true");
-        child.put(AgentConfiguration.POSTGRES_CHUNK_DATASET_PROPERTY, SAVE_KEY);
         child.put(AgentConfiguration.APOCBR_POSTGRES_SERVER_ID_PROPERTY, Integer.toString(SERVER_ID));
         child.put(AgentConfiguration.POSTGRES_URL_PROPERTY, engineUrl(runner));
         if (!usesManagerSchema(runner)) {
@@ -107,15 +132,16 @@ public final class ChunkMigrationFixture {
         if (usesManagerSchema(runner)) {
             try (var connection = DriverManager.getConnection(engineUrl(runner));
                  var binding = connection.prepareStatement("""
-                    INSERT INTO apocbr_world.chunk_datasets (dataset, server_id, save_key) VALUES (?, 43, ?)
+                    INSERT INTO apocbr_world.chunk_datasets (dataset, server_id) VALUES (?, ?), (?, 43)
                     """);
                  var chunk = connection.prepareStatement("""
                     INSERT INTO apocbr_world.map_chunks (dataset, wx, wy, payload)
                     VALUES (?, ?, ?, decode(repeat('ab', 17), 'hex'))
                     """)) {
                 connection.setAutoCommit(false);
-                binding.setString(1, OTHER_DATASET);
-                binding.setString(2, SAVE_KEY);
+                binding.setString(1, EXISTING_DATASET);
+                binding.setInt(2, SERVER_ID);
+                binding.setString(3, OTHER_DATASET);
                 binding.executeUpdate();
                 bindChunk(chunk, OTHER_DATASET, files.getFirst());
                 chunk.executeUpdate();
@@ -154,7 +180,7 @@ public final class ChunkMigrationFixture {
                  WHERE dataset = ? AND x = ? AND y = ? AND z = ? AND object_index = ?
                  """)) {
             for (int index = 0; index < 2; index++) {
-                query.setString(1, DATASET);
+                query.setString(1, dataset(connection));
                 String[] key = expected.get(index).split(",");
                 for (int field = 0; field < key.length; field++) {
                     query.setInt(field + 2, Integer.parseInt(key[field]));
@@ -193,7 +219,7 @@ public final class ChunkMigrationFixture {
              var query = connection.prepareStatement("""
                  SELECT payload FROM apocbr_world.chunk_square_mutations WHERE dataset = ? AND x = ? AND y = ? AND z = ?
                  """)) {
-            query.setString(1, DATASET);
+            query.setString(1, dataset(connection));
             for (String line : expected) {
                 String[] fields = line.split(",");
                 for (int index = 0; index < 3; index++) query.setInt(index + 2, Integer.parseInt(fields[index]));
@@ -230,7 +256,10 @@ public final class ChunkMigrationFixture {
              var query = connection.prepareStatement("""
                  SELECT wx, wy, octet_length(payload) FROM apocbr_world.map_chunks WHERE dataset = ?
                  """)) {
-            query.setString(1, DATASET);
+            String dataset = dataset(connection);
+            if (usesManagerSchema(settings)) assertEquals(EXISTING_DATASET, dataset);
+            else assertEquals(dataset, java.util.UUID.fromString(dataset).toString());
+            query.setString(1, dataset);
             try (var rows = query.executeQuery()) {
                 while (rows.next()) {
                     Path chunk = Path.of(Integer.toString(rows.getInt(1)), rows.getInt(2) + ".bin");
@@ -239,17 +268,6 @@ public final class ChunkMigrationFixture {
                 }
             }
             assertTrue(expected.isEmpty(), "Missing PostgreSQL chunks: " + expected);
-            try (var binding = connection.prepareStatement("""
-                    SELECT dataset FROM apocbr_world.chunk_datasets WHERE server_id = ? AND save_key = ?
-                    """)) {
-                binding.setInt(1, SERVER_ID);
-                binding.setString(2, SAVE_KEY);
-                try (var rows = binding.executeQuery()) {
-                    assertTrue(rows.next(), "Engine did not provision its dataset");
-                    assertEquals(DATASET, rows.getString(1));
-                    assertFalse(rows.next());
-                }
-            }
             if (usesManagerSchema(settings)) {
                 try (var queryCatalog = connection.createStatement();
                      var rows = queryCatalog.executeQuery("""
@@ -298,11 +316,29 @@ public final class ChunkMigrationFixture {
             assertEquals(6, rows.getInt(1));
             assertEquals("V6__chunk_datasets.sql", rows.getString(2));
             assertEquals(64, rows.getInt(3));
+            assertTrue(rows.next());
+            assertEquals(7, rows.getInt(1));
+            assertEquals("V7__chunk_dataset_per_server.sql", rows.getString(2));
+            assertEquals(64, rows.getInt(3));
             assertFalse(rows.next());
         }
     }
 
     static Path map(Path run) { return run.resolve(MAP); }
+
+    private static String dataset(java.sql.Connection connection) throws java.sql.SQLException {
+        try (var binding = connection.prepareStatement("""
+                SELECT dataset FROM apocbr_world.chunk_datasets WHERE server_id = ?
+                """)) {
+            binding.setInt(1, SERVER_ID);
+            try (var rows = binding.executeQuery()) {
+                assertTrue(rows.next(), "Engine did not provision its dataset");
+                String dataset = rows.getString(1);
+                assertFalse(rows.next(), "Server has multiple chunk datasets");
+                return dataset;
+            }
+        }
+    }
 
     private static void bindChunk(java.sql.PreparedStatement statement, String dataset, Path path) throws java.sql.SQLException {
         statement.setString(1, dataset);

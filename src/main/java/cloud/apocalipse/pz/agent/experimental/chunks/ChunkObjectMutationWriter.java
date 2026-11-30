@@ -1,6 +1,6 @@
 package cloud.apocalipse.pz.agent.experimental.chunks;
 
-import cloud.apocalipse.pz.agent.features.postgres.PostgresRuntime;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,7 +35,11 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
     private final Thread worker;
     private volatile boolean closing;
     private volatile int inFlight;
-    private long committed;
+    private volatile long accepted, committed, retries;
+    private final ChunkPersistenceMetrics.Timing borrow = new ChunkPersistenceMetrics.Timing();
+    private final ChunkPersistenceMetrics.Timing batchSql = new ChunkPersistenceMetrics.Timing();
+    private final ChunkPersistenceMetrics.Timing commit = new ChunkPersistenceMetrics.Timing();
+    private final ChunkPersistenceMetrics.BatchChanges dbChanges = new ChunkPersistenceMetrics.BatchChanges();
 
     ChunkObjectMutationWriter(String dataset) {
         this.dataset = dataset;
@@ -48,10 +52,20 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
 
     void offer(Change change) {
         if (closing || !queue.offer(change)) dropped.incrementAndGet();
+        else accepted++;
     }
 
     void recordGap() {
         dropped.incrementAndGet();
+    }
+
+    String workerFields() {
+        return "; chunkObjectQueued=" + queue.size() + "; chunkObjectInFlight=" + inFlight
+            + "; chunkObjectCaptured=" + accepted
+            + "; chunkObjectCommitted=" + committed + "; chunkObjectDropped=" + dropped.get()
+            + "; chunkObjectRetries=" + retries
+            + borrow.fields("chunkObjectBorrow") + batchSql.fields("chunkObjectBatchSql")
+            + commit.fields("chunkObjectCommit") + dbChanges.fields("chunkObject");
     }
 
     private void run() {
@@ -80,6 +94,7 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
                     batch.clear();
                     inFlight = 0;
                 } catch (SQLException | RuntimeException failure) {
+                    retries++;
                     long now = System.nanoTime();
                     if (nextFailureLog == 0 || now - nextFailureLog >= 0) {
                         String state = failure instanceof SQLException sql ? sql.getSQLState() : null;
@@ -99,7 +114,7 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
     }
 
     private void write(List<Change> batch) throws SQLException {
-        try (var connection = PostgresRuntime.borrowBackground();
+        try (var connection = borrow.borrow(Connection.TRANSACTION_NONE);
              var query = connection.prepareStatement(UPSERT)) {
             for (Change change : batch) {
                 Location location = change.location();
@@ -115,8 +130,10 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
                 query.setBytes(10, change.payload());
                 query.addBatch();
             }
-            query.executeBatch();
-            connection.commit();
+            int[] results = batchSql.batch(query);
+            long committing = System.nanoTime();
+            try { connection.commit(); } finally { commit.finish(committing); }
+            dbChanges.committed(results);
         }
     }
 

@@ -205,6 +205,23 @@ class DatabaseInfrastructureTest {
     }
 
     @Test
+    void qualifiedChunkReadSkipsSchemaSetupAndKeepsRequestedIsolation() throws Exception {
+        Jdbc jdbc = new Jdbc();
+        try (var pool = jdbc.pool()) {
+            try (var connection = pool.borrowQualifiedRead(Connection.TRANSACTION_REPEATABLE_READ)) {
+                assertEquals(List.of("autoCommit:false", "isolation:" + Connection.TRANSACTION_REPEATABLE_READ),
+                    jdbc.setupCalls);
+                assertFalse(jdbc.transactionStarted);
+            }
+            jdbc.setupCalls.clear();
+            try (var connection = pool.borrowQualifiedRead(Connection.TRANSACTION_NONE)) {
+                assertEquals(List.of("autoCommit:false"), jdbc.setupCalls);
+            }
+        }
+        assertEquals(2, jdbc.returned);
+    }
+
+    @Test
     void foregroundBorrowWithoutScopeFailsBeforeTakingALease() throws Exception {
         Jdbc jdbc = new Jdbc();
         try (var pool = jdbc.pool()) {

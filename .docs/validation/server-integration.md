@@ -1067,13 +1067,19 @@ The child shuts down through the regular suite lifecycle. The observer loads the
 lazy map-download worker without initializing it to check the two transformed
 methods. The scenario checks original-JAR origin and helper linkage after
 streaming, including the loader and saver classes that load during the run.
+It also verifies that the shared journal heartbeat reports native worker
+queues, separate JDBC and assembly timings, committed baseline records,
+database downloads, and mutation marks, coalescing, and changed rows with
+player persistence disabled.
+It checks one shared-pool checkout and return per loaded cell, and a fresh
+transaction per database chunk read.
 
-To exercise the manager-owned schema, pass `-ManagerMigration` with the path to
-the manager's `V63__Create_Chunk_Persistence.sql`. The script applies that
-file in the disposable database as `apocalipsebr`. The child then uses
+To exercise the manager-owned schema, pass `-ManagerMigration` with the paths to
+the manager's V63 and V64 SQL files in order. The script applies both files in
+the disposable database as `apocalipsebr`. The child then uses
 `pz_server_01` without a migration URL. The fixture checks that engine schema
-history was never created and that a second registered server's row at the
-same chunk coordinate stays unchanged.
+history was never created, the existing dataset is reused, and a second
+registered server's row at the same chunk coordinate stays unchanged.
 
 The migration fixture also enables the V3 square shadow projection. The owner
 places objects in 48 distinct ground squares and applies four native color

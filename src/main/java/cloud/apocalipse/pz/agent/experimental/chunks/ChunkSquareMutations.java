@@ -1,8 +1,10 @@
 package cloud.apocalipse.pz.agent.experimental.chunks;
 
+import cloud.apocalipse.pz.agent.features.postgres.PlayerJournal;
 import cloud.apocalipse.pz.agent.features.postgres.PostgresRuntime;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -34,13 +36,22 @@ public final class ChunkSquareMutations {
     private static final LinkedHashMap<IsoGridSquare, Short> DIRTY = new LinkedHashMap<>();
     private static final ByteBuffer BUFFER = ByteBuffer.allocate(MAX_PAYLOAD);
     private static final ArrayBlockingQueue<Change> QUEUE = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
+    private static final ChunkPersistenceMetrics.Timing BORROW = new ChunkPersistenceMetrics.Timing();
+    private static final ChunkPersistenceMetrics.Timing BATCH = new ChunkPersistenceMetrics.Timing();
+    private static final ChunkPersistenceMetrics.Timing COMMIT = new ChunkPersistenceMetrics.Timing();
+    private static final ChunkPersistenceMetrics.BatchChanges DB_CHANGES = new ChunkPersistenceMetrics.BatchChanges();
+    private static final SquarePayloadSample PAYLOAD_SAMPLE = new SquarePayloadSample();
 
     private static String dataset;
     private static Thread worker;
     private static boolean capturing;
     private static volatile boolean closing;
-    private static long marks, captured, captureNanos, maxCaptureNanos, bytes, gaps;
-    private static volatile long committed, batches, commitNanos, maxCommitLagNanos;
+    private static volatile long marks, captured, captureNanos, maxCaptureNanos, bytes, gaps, coalesced, tombstones;
+    private static volatile long placementMarks, squareHotSaveMarks, objectHotSaveMarks, spriteMarks, colorMarks, removalMarks;
+    private static long previousFrameMarks;
+    private static volatile long frames, markedFrames, dirtyFrames, backlogFrames, maxMarksPerFrame, maxCapturedPerFrame;
+    private static volatile int dirtyAfterFrame, maxDirtyAtFrameStart;
+    private static volatile long committed, batches, commitNanos, maxCommitLagNanos, retries;
     private static volatile int inFlight;
 
     private ChunkSquareMutations() { }
@@ -56,6 +67,29 @@ public final class ChunkSquareMutations {
             committed, batches, commitNanos, maxCommitLagNanos, DIRTY.size(), QUEUE.size());
     }
 
+    static String workerFields() {
+        return "; chunkSquareQueued=" + QUEUE.size() + "; chunkSquareInFlight=" + inFlight
+            + "; chunkSquareCommitted=" + committed + "; chunkSquareBatches=" + batches
+            + "; chunkSquareRetries=" + retries
+            + "; chunkSquareWriteMs=" + TimeUnit.NANOSECONDS.toMillis(commitNanos)
+            + "; chunkSquareMaxCommitLagMs=" + TimeUnit.NANOSECONDS.toMillis(maxCommitLagNanos)
+            + "; chunkSquareFrames=" + frames + "; chunkSquareMarkedFrames=" + markedFrames
+            + "; chunkSquareDirtyFrames=" + dirtyFrames + "; chunkSquareBacklogFrames=" + backlogFrames
+            + "; chunkSquareMarks=" + marks + "; chunkSquareMaxMarksPerFrame=" + maxMarksPerFrame
+            + "; chunkSquarePlacementMarks=" + placementMarks + "; chunkSquareHotSaveMarks=" + squareHotSaveMarks
+            + "; chunkSquareObjectHotSaveMarks=" + objectHotSaveMarks + "; chunkSquareSpriteMarks=" + spriteMarks
+            + "; chunkSquareColorMarks=" + colorMarks + "; chunkSquareRemovalMarks=" + removalMarks
+            + "; chunkSquareCoalesced=" + coalesced + "; chunkSquareCaptured=" + captured
+            + "; chunkSquareMaxCapturedPerFrame=" + maxCapturedPerFrame
+            + "; chunkSquareCaptureMs=" + TimeUnit.NANOSECONDS.toMillis(captureNanos)
+            + "; chunkSquareCaptureMaxUs=" + TimeUnit.NANOSECONDS.toMicros(maxCaptureNanos)
+            + "; chunkSquareCaptureBytes=" + bytes + "; chunkSquareTombstones=" + tombstones
+            + "; chunkSquareGaps=" + gaps + "; chunkSquareDirtyAfterFrame=" + dirtyAfterFrame
+            + "; chunkSquareMaxDirtyAtFrameStart=" + maxDirtyAtFrameStart
+            + BORROW.fields("chunkSquareBorrow") + BATCH.fields("chunkSquareBatchSql")
+            + COMMIT.fields("chunkSquareCommit") + DB_CHANGES.fields("chunkSquare") + PAYLOAD_SAMPLE.fields();
+    }
+
     static void initialize(String configuredDataset) {
         dataset = configuredDataset;
         worker = Thread.ofPlatform().daemon().name("ApocBR-chunk-square-writes").unstarted(ChunkSquareMutations::writeLoop);
@@ -67,25 +101,57 @@ public final class ChunkSquareMutations {
         return ((IsoObject) object).getSquare();
     }
 
-    public static void markObject(Object object) {
-        mark(squareOf(object));
+    public static void markObject(Object object, String source) {
+        mark(squareOf(object), "flagForHotSave".equals(source) ? "objectHotSave" : source);
     }
 
-    public static void mark(Object changed) {
+    public static void mark(Object changed, String source) {
         if (changed == null || capturing || closing || !GameServer.server
                 || Thread.currentThread() != GameServer.mainThread) return;
         var square = (IsoGridSquare) changed;
         var chunk = square.getChunk();
         if (chunk == null || !chunk.loaded || chunk.preventHotSave) return;
         marks++;
+        switch (source) {
+            case "AddTileObject", "AddSpecialObject" -> placementMarks++;
+            case "flagForHotSave" -> squareHotSaveMarks++;
+            case "objectHotSave" -> objectHotSaveMarks++;
+            case "setSprite" -> spriteMarks++;
+            case "setCustomColor" -> colorMarks++;
+            case "removeFromSquare" -> removalMarks++;
+        }
         short loadId = chunk.getLoadID();
         Short pending = DIRTY.get(square);
-        if (pending != null && pending == loadId) return;
+        if (pending != null && pending == loadId) {
+            coalesced++;
+            return;
+        }
         if (pending != null || DIRTY.size() < MAX_DIRTY) DIRTY.put(square, loadId);
         else gaps++;
     }
 
     public static void captureFrame() {
+        if (closing) return;
+        frames++;
+        long frameMarks = marks - previousFrameMarks;
+        previousFrameMarks = marks;
+        if (frameMarks > 0) {
+            markedFrames++;
+            if (frameMarks > maxMarksPerFrame) maxMarksPerFrame = frameMarks;
+        }
+        int depth = DIRTY.size();
+        if (depth == 0) return;
+        dirtyFrames++;
+        if (depth > maxDirtyAtFrameStart) maxDirtyAtFrameStart = depth;
+        long before = captured;
+        captureDirty();
+        long frameCaptures = captured - before;
+        if (frameCaptures > maxCapturedPerFrame) maxCapturedPerFrame = frameCaptures;
+        dirtyAfterFrame = DIRTY.size();
+        if (dirtyAfterFrame > 0) backlogFrames++;
+    }
+
+    private static void captureDirty() {
         if (DIRTY.isEmpty() || closing) return;
         long started = System.nanoTime();
         capturing = true;
@@ -106,9 +172,10 @@ public final class ChunkSquareMutations {
     }
 
     public static void finishCapture() {
-        captureFrame();
+        captureDirty();
         gaps += DIRTY.size();
         DIRTY.clear();
+        dirtyAfterFrame = 0;
     }
 
     private static void capture(IsoGridSquare square, short loadId) {
@@ -127,7 +194,10 @@ public final class ChunkSquareMutations {
                 payload = Arrays.copyOf(BUFFER.array(), BUFFER.position());
                 bytes += payload.length;
             }
-            if (QUEUE.offer(new Change(x, y, z, payload, System.nanoTime(), ChunkCaptureOrder.next()))) captured++;
+            if (QUEUE.offer(new Change(x, y, z, payload, System.nanoTime(), ChunkCaptureOrder.next()))) {
+                captured++;
+                if (payload == null) tombstones++;
+            }
             else gaps++;
         } catch (IOException | RuntimeException failure) {
             gaps++;
@@ -138,6 +208,7 @@ public final class ChunkSquareMutations {
         List<Change> batch = new ArrayList<>(BATCH_SIZE);
         try {
             while (!closing || !QUEUE.isEmpty() || !batch.isEmpty()) {
+                PlayerJournal.reportChunksWithoutPlayerJournal();
                 if (batch.isEmpty()) {
                     Change first = QUEUE.poll(100, TimeUnit.MILLISECONDS);
                     if (first == null) continue;
@@ -158,6 +229,7 @@ public final class ChunkSquareMutations {
                     batch.clear();
                     inFlight = 0;
                 } catch (SQLException | RuntimeException failure) {
+                    retries++;
                     Thread.sleep(250);
                 }
             }
@@ -169,7 +241,7 @@ public final class ChunkSquareMutations {
     }
 
     private static void write(List<Change> batch) throws SQLException {
-        try (var connection = PostgresRuntime.borrowBackground(); var query = connection.prepareStatement(UPSERT)) {
+        try (var connection = BORROW.borrow(Connection.TRANSACTION_NONE); var query = connection.prepareStatement(UPSERT)) {
             for (Change change : batch) {
                 query.setString(1, dataset);
                 query.setInt(2, change.x());
@@ -179,8 +251,15 @@ public final class ChunkSquareMutations {
                 query.setLong(6, change.order());
                 query.addBatch();
             }
-            query.executeBatch();
-            connection.commit();
+            int[] results = BATCH.batch(query);
+            long committing = System.nanoTime();
+            try { connection.commit(); } finally { COMMIT.finish(committing); }
+            DB_CHANGES.committed(results);
+            for (int i = 0; i < Math.min(results.length, batch.size()); i++) {
+                if (results[i] <= 0) continue;
+                Change change = batch.get(i);
+                PAYLOAD_SAMPLE.record(change.x(), change.y(), change.z(), change.payload());
+            }
         }
     }
 
