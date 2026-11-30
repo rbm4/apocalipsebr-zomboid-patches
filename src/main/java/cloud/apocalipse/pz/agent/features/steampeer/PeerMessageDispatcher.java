@@ -54,8 +54,8 @@ public final class PeerMessageDispatcher {
             try {
                 var callback = MethodHandles.publicLookup().unreflect(method).bindTo(listener)
                     .asType(MethodType.methodType(void.class, Object.class));
-                if (local) localHandlers.add(new Handler(event, callback));
-                else handlers.add(new Handler(annotation.command(), callback));
+                if (local) localHandlers.add(new Handler(event, callback, false));
+                else handlers.add(new Handler(annotation.command(), callback, annotation.allowReordering()));
             } catch (IllegalAccessException failure) {
                 throw new IllegalArgumentException("Peer listener must be a public class: " + method, failure);
             }
@@ -74,6 +74,13 @@ public final class PeerMessageDispatcher {
 
     static boolean hasLocalUpdateHandlers() {
         return !LOCAL_UPDATES.isEmpty();
+    }
+
+    static boolean allowsReordering(String command) {
+        for (var handler : HANDLERS) {
+            if (handler.active && handler.allowReordering && handler.command.equals(command)) return true;
+        }
+        return false;
     }
 
     // The game thread is the sole publisher. Keep one waiting sample on the shared worker.
@@ -104,7 +111,8 @@ public final class PeerMessageDispatcher {
         if (HANDLERS.isEmpty()) return;
         String command = delivery.frame().command();
         var message = new PeerMessage(command, delivery.frame().body(), Long.toUnsignedString(delivery.route().steamId()),
-            delivery.route().onlineId(), delivery.frame().sequence(), delivery.receivedAt(), delivery.frame().binaryBody());
+            delivery.route().onlineId(), delivery.frame().sequence(), delivery.receivedAt(), delivery.frame().binaryBody(),
+            delivery.route().binaryRouteId());
         var position = RemotePlayerPrediction.COMMAND.equals(command) ? new PositionDelivery(message, source, delivery) : null;
         publish(message, () -> source.isCurrent(delivery), position);
     }
@@ -141,11 +149,13 @@ public final class PeerMessageDispatcher {
     private static final class Handler {
         final String command;
         final MethodHandle callback;
+        final boolean allowReordering;
         volatile boolean active = true;
 
-        Handler(String command, MethodHandle callback) {
+        Handler(String command, MethodHandle callback, boolean allowReordering) {
             this.command = command;
             this.callback = callback;
+            this.allowReordering = allowReordering;
         }
 
         void invoke(Object message) {

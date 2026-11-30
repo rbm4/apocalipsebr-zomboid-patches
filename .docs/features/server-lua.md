@@ -116,7 +116,7 @@ connection flow.
 All native members retain their original structure. Helpers, advice and the
 bounded invocation visitors are agent-owned; there are no complete-class native replacements.
 
-## RCON command for server Lua
+## Server command for Lua
 
 Send `servercommand {"action":"event start"}` over the existing authenticated
 RCON connection. The dedicated-server console accepts the same command.
@@ -135,14 +135,15 @@ usage. `Server command dispatched.` acknowledges event dispatch. Lua callback
 return values do not become RCON responses.
 
 Vanilla RCON hands work to the server thread through its existing queue, so
-dispatch requires no online players. In-game connections cannot execute this
-command. The native capability check uses `DisplayServerMessage`, as
-`servermsg` does. Setting `-Dapocbr.lua.enabled=false` disables the command
+dispatch requires no online players. In-game callers can run `/servercommand`
+with the `DisplayServerMessage` capability, which `servermsg` also uses.
+Setting `-Dapocbr.lua.enabled=false` disables the command
 and event along with the other server Lua hooks.
 
 The packaged Lua smoke fixture uses the original 42.22.2 JAR and exercises
-`GameServer.rcon` through native command lookup and a real Lua listener. It
-checks help discovery, payload preservation, rejected calls, and vanilla
+`GameServer.rcon` and the command handler with an admin connection through
+native command lookup and a real Lua listener. It checks help discovery,
+payload preservation, rejected calls, and vanilla
 `servermsg` registration. Live dedicated-server RCON socket acceptance remains
 pending.
 

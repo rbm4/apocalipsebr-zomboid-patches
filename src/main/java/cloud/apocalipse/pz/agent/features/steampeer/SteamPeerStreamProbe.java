@@ -1,7 +1,9 @@
 package cloud.apocalipse.pz.agent.features.steampeer;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.api.peer.ZombieSyncBatch;
 import java.security.SecureRandom;
+import java.util.BitSet;
 import se.krka.kahlua.vm.KahluaTable;
 import zombie.Lua.LuaManager;
 import zombie.characters.IsoPlayer;
@@ -16,6 +18,7 @@ public final class SteamPeerStreamProbe {
     static final String INVITE = "streamProbeV1";
     private static final String READY = "probe.readyV1";
     private static final String ARM = "probe.armV1";
+    private static final String ZOMBIE_BATCHES = "zombieBatches";
     private static final byte[] EMPTY = new byte[0];
     private static final int CONTROL_CHANNEL = 0x41505034;
     private static final long SECOND = 1_000_000_000L;
@@ -30,6 +33,7 @@ public final class SteamPeerStreamProbe {
     private static long inviteUntil;
     private static long nextReady;
     private static long clientUntil;
+    private static boolean clientZombieBatches;
     private static String clientSendError;
     private static final String NO_CONSOLE_REPLY = "";
     private static final ThreadLocal<String> consoleResult = new ThreadLocal<>();
@@ -85,6 +89,7 @@ public final class SteamPeerStreamProbe {
                 KahluaTable invite = LuaManager.platform.newTable();
                 invite.rawset("steamId", Long.toUnsignedString(localId));
                 invite.rawset("token", Long.toString(server.token));
+                invite.rawset(ZOMBIE_BATCHES, true);
                 GameServer.sendServerCommand(player, SteamPeerRendezvous.MODULE, INVITE, invite);
                 respond("Steam stream armed for " + player.getUsername() + " (server Steam ID "
                         + Long.toUnsignedString(localId) + ")");
@@ -112,14 +117,14 @@ public final class SteamPeerStreamProbe {
             stopServer();
             return;
         }
-        if (run.received == 0) {
+        if (!run.receiving) {
             try {
                 if (!run.ready) {
                     run.control.accept(run.peer);
                     if (receiveControl(run.control, run.peer, run.token, READY)) {
                         run.ready = true;
                         run.deadline = now + WINDOW;
-                        run.worker.authorize(run.peer, run.player.getOnlineID(), run.deadline);
+                        run.authorize();
                         log("Steam stream invitation confirmed by " + run.player.getUsername());
                     }
                 }
@@ -133,15 +138,12 @@ public final class SteamPeerStreamProbe {
                 run.lastError = failure.toString();
             }
         }
+        if (run.zombies.hasBatches()) run.startReceiving(now);
         for (int i = 0; i < 16; i++) {
             var delivery = run.worker.poll();
             if (delivery == null) break;
-            if (run.received++ == 0) {
-                run.deadline = now + WINDOW;
-                run.worker.authorize(run.peer, run.player.getOnlineID(), run.deadline);
-                log("Steam-only sync stream received; listening for 10 seconds");
-            }
-            if (run.received <= LOG_LIMIT) {
+            run.startReceiving(now);
+            if (++run.received <= LOG_LIMIT) {
                 var frame = delivery.frame();
                 log("Steam stream " + run.player.getUsername() + " " + frame.command() + " #"
                         + frame.sequence() + " " + frame.body().replaceAll("\\p{Cntrl}", " "));
@@ -170,6 +172,7 @@ public final class SteamPeerStreamProbe {
             clientControl = new SteamPeerTransport(false, CONTROL_CHANNEL);
             serverId = peer;
             clientToken = ticket;
+            clientZombieBatches = Boolean.TRUE.equals(table.rawget(ZOMBIE_BATCHES));
             inviteUntil = System.nanoTime() + WINDOW;
             log("Steam stream invitation accepted from server " + id);
         } catch (VirtualMachineError fatal) {
@@ -210,9 +213,9 @@ public final class SteamPeerStreamProbe {
             }
             if (receiveControl(clientControl, serverId, clientToken, ARM)) {
                 clientUntil = now + WINDOW;
-                SteamPeerProbe.beginServerPayload(serverId, clientUntil);
+                SteamPeerProbe.beginServerPayload(serverId, clientUntil, clientZombieBatches ? clientToken : 0);
                 SteamPeerProbe.emitLua("serverStreamReady", serverId);
-                log("Steam-only sync stream armed for 10 seconds");
+                log("Steam-only sync stream armed for 10 seconds" + (clientZombieBatches ? " with zombie batches" : ""));
             }
         } catch (VirtualMachineError fatal) {
             throw fatal;
@@ -246,6 +249,7 @@ public final class SteamPeerStreamProbe {
         clientControl = null;
         gameConnection = null;
         serverId = clientToken = inviteUntil = nextPoll = nextReady = 0;
+        clientZombieBatches = false;
         clientSendError = null;
     }
 
@@ -257,7 +261,8 @@ public final class SteamPeerStreamProbe {
         close(run.control, run.peer);
         log("Steam stream ended: " + run.received + " decoded payload(s)"
                 + (run.ready ? "" : "; no Steam invitation confirmation")
-                + (run.received == 0 && run.lastError != null ? "; last control error: " + run.lastError : ""));
+                + (!run.receiving && run.lastError != null ? "; last control error: " + run.lastError : ""));
+        log("Steam zombie stream " + run.player.getUsername() + ": " + run.zombies.summary());
     }
 
     private static void close(SteamPeerTransport control, long peer) {
@@ -277,9 +282,11 @@ public final class SteamPeerStreamProbe {
         final long token = new SecureRandom().nextLong(1, Long.MAX_VALUE);
         final SteamPeerTransport control;
         final SteamPeerPayloadWorker worker;
+        final ZombieStreamStats zombies = new ZombieStreamStats();
         long deadline = System.nanoTime() + WINDOW;
         long nextArm;
         boolean ready;
+        boolean receiving;
         int received;
         String lastError;
 
@@ -287,7 +294,49 @@ public final class SteamPeerStreamProbe {
             this.player = player;
             peer = player.getSteamID();
             control = new SteamPeerTransport(true, CONTROL_CHANNEL);
-            worker = new SteamPeerPayloadWorker(true);
+            worker = new SteamPeerPayloadWorker(true, zombies::record);
+        }
+
+        void authorize() {
+            worker.authorizeDiagnostic(peer, player.getOnlineID(), deadline, token);
+        }
+
+        void startReceiving(long now) {
+            if (receiving) return;
+            receiving = true;
+            deadline = now + WINDOW;
+            authorize();
+            log("Steam-only sync stream received; listening for 10 seconds");
+        }
+    }
+
+    static final class ZombieStreamStats {
+        private final BitSet ids = new BitSet(1 << Short.SIZE);
+        private int batches;
+        private int records;
+        private int bytes;
+        private int invalid;
+
+        synchronized void record(SteamPeerPayloadWorker.Delivery delivery) {
+            byte[] body = delivery.frame().binaryBody();
+            var snapshots = ZombieSyncBatch.decode(body);
+            if (snapshots.isEmpty()) {
+                invalid++;
+                return;
+            }
+            if (batches++ == 0) log("Steam " + ZombieSyncBatch.COMMAND + " received; first batch has " + snapshots.size() + " record(s)");
+            records += snapshots.size();
+            bytes += body.length;
+            for (var snapshot : snapshots) ids.set(Short.toUnsignedInt(snapshot.onlineId()));
+        }
+
+        synchronized boolean hasBatches() {
+            return batches != 0;
+        }
+
+        synchronized String summary() {
+            return batches + " batches, " + records + " records, " + ids.cardinality() + " unique zombies, "
+                + bytes + " payload bytes, " + invalid + " invalid batches";
         }
     }
 
