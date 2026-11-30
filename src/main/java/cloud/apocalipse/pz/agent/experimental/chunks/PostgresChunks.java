@@ -60,6 +60,8 @@ public final class PostgresChunks {
         return chunk.bb;
     }
 
+    static String dataset() { return java.util.Objects.requireNonNull(dataset, "Chunk dataset has not been initialized"); }
+
     static boolean squareDownloadsEnabled() { return squareDownloads; }
 
     private static ByteBuffer read(int wx, int wy) throws IOException {

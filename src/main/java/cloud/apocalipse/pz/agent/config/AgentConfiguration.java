@@ -256,7 +256,7 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     public static final String CHUNK_SQUARE_MUTATIONS_PROPERTY = "apocbr.experimental.chunkSquareMutations.enabled";
     /** PostgreSQL chunk downloads: -Dapocbr.experimental.postgresChunkDownloads.enabled=true. */
     public static final String POSTGRES_CHUNK_DOWNLOADS_PROPERTY = "apocbr.experimental.postgresChunkDownloads.enabled";
-    /** Experimental map save identity: -Dapocbr.experimental.postgresChunks.dataset=<unique-save-id>. */
+    /** Experimental map save key within a registered server: -Dapocbr.experimental.postgresChunks.dataset=<save-key>. */
     public static final String POSTGRES_CHUNK_DATASET_PROPERTY = "apocbr.experimental.postgresChunks.dataset";
     /** Agent schema owner connection: -Dapocbr.postgres.migrationUrl=<jdbc-url>. */
     public static final String POSTGRES_MIGRATION_URL_PROPERTY = "apocbr.postgres.migrationUrl";
@@ -279,8 +279,12 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
         return Boolean.parseBoolean(systemProperty(POSTGRES_CHUNK_DOWNLOADS_PROPERTY, "false"));
     }
 
-    public static String postgresChunkDataset() {
+    public static String postgresChunkSaveKey() {
         return systemProperty(POSTGRES_CHUNK_DATASET_PROPERTY, "").strip();
+    }
+
+    public static int postgresServerId() {
+        return integerProperty(System.getProperties(), APOCBR_POSTGRES_SERVER_ID_PROPERTY, 0);
     }
 
     public static String postgresMigrationUrl() {

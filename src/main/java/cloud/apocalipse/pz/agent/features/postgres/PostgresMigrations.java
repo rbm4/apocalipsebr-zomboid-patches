@@ -13,7 +13,8 @@ import org.postgresql.ds.PGSimpleDataSource;
 /** Owns the version history for the agent-managed schema. Existing application schemas are independent. */
 public final class PostgresMigrations {
     private static final List<String> MIGRATIONS = List.of("V1__map_chunks.sql", "V2__chunk_object_mutations.sql",
-        "V3__chunk_square_mutations.sql", "V4__chunk_square_baselines.sql", "V5__chunk_download_order.sql");
+        "V3__chunk_square_mutations.sql", "V4__chunk_square_baselines.sql", "V5__chunk_download_order.sql",
+        "V6__chunk_datasets.sql");
 
     private PostgresMigrations() {
     }

@@ -1054,7 +1054,9 @@ mvn verify -Pserver-integration "-Dpz.it.streaming=true"
 
 This keeps one original-JAR child per Maven invocation. In the second pass
 the script creates a separate database and distinct migration-owner and
-engine roles inside its disposable PostgreSQL cluster. The fixture copies
+engine roles inside its disposable PostgreSQL cluster. The fixture creates
+a minimal `player_rel.server` registry before startup and checks that the
+engine provisions its dataset under the configured server ID. The fixture copies
 255 of the baseline's 256 files into the new run directory. It requires the
 first cycle to read the disk seed and generate the one absent chunk, then
 requires five reload cycles to decode every chunk from a buffer after save
@@ -1065,6 +1067,13 @@ The child shuts down through the regular suite lifecycle. The observer loads the
 lazy map-download worker without initializing it to check the two transformed
 methods. The scenario checks original-JAR origin and helper linkage after
 streaming, including the loader and saver classes that load during the run.
+
+To exercise the manager-owned schema, pass `-ManagerMigration` with the path to
+the manager's `V63__Create_Chunk_Persistence.sql`. The script applies that
+file in the disposable database as `apocalipsebr`. The child then uses
+`pz_server_01` without a migration URL. The fixture checks that engine schema
+history was never created and that a second registered server's row at the
+same chunk coordinate stays unchanged.
 
 The migration fixture also enables the V3 square shadow projection. The owner
 places objects in 48 distinct ground squares and applies four native color

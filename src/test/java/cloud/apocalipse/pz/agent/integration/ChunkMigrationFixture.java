@@ -17,10 +17,14 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Uses the loopback roles created by Test-ChunkStorageReplay.ps1. */
 public final class ChunkMigrationFixture {
     private static final String SEED = "pz.it.chunkMigrationSeed";
+    private static final String MANAGER_SCHEMA = "pz.it.chunkManagerSchema";
     static final String PORT = "pz.it.chunkMigrationPort";
     static final String BENCHMARK_SEED = "pz.it.chunkStorageBenchmarkSeed";
     static final String BENCHMARK_DATABASE = "pz.it.chunkStorageBenchmarkDatabase";
-    private static final String DATASET = "integration-map";
+    private static final String SAVE_KEY = "integration-map";
+    private static final int SERVER_ID = 42;
+    private static final String DATASET = SERVER_ID + ":" + SAVE_KEY;
+    private static final String OTHER_DATASET = "43:" + SAVE_KEY;
     private static final String MAP = "cache/Saves/Multiplayer/agent-integration/map";
 
     private ChunkMigrationFixture() {
@@ -57,13 +61,30 @@ public final class ChunkMigrationFixture {
         child.put(AgentConfiguration.DICTIONARY_ENABLED_PROPERTY, "false");
         child.put(AgentConfiguration.PLAYER_ENABLED_PROPERTY, "false");
         child.put(AgentConfiguration.POSTGRES_CHUNKS_ENABLED_PROPERTY, "true");
-        child.put(AgentConfiguration.POSTGRES_CHUNK_DATASET_PROPERTY, DATASET);
-        child.put(AgentConfiguration.POSTGRES_URL_PROPERTY, url(runner, "chunk_engine"));
-        child.put(AgentConfiguration.POSTGRES_MIGRATION_URL_PROPERTY, url(runner, "chunk_migrator"));
+        child.put(AgentConfiguration.POSTGRES_CHUNK_DATASET_PROPERTY, SAVE_KEY);
+        child.put(AgentConfiguration.APOCBR_POSTGRES_SERVER_ID_PROPERTY, Integer.toString(SERVER_ID));
+        child.put(AgentConfiguration.POSTGRES_URL_PROPERTY, engineUrl(runner));
+        if (!usesManagerSchema(runner)) {
+            child.put(AgentConfiguration.POSTGRES_MIGRATION_URL_PROPERTY, url(runner, "chunk_migrator"));
+        }
     }
 
     static void seed(Path run, Properties runner) throws Exception {
         var arm = ChunkStorageArm.parse(runner.getProperty(ChunkStorageArm.PROPERTY));
+        if (!usesManagerSchema(runner) && (runner.getProperty(SEED) != null || arm != null && arm.postgres())) {
+            try (var owner = DriverManager.getConnection(url(runner, "chunk_migrator"));
+                 var ddl = owner.createStatement()) {
+                ddl.execute("""
+                    CREATE SCHEMA IF NOT EXISTS player_rel;
+                    CREATE TABLE IF NOT EXISTS player_rel.server (
+                        id integer PRIMARY KEY CHECK (id > 0),
+                        server_key text NOT NULL UNIQUE
+                    );
+                    INSERT INTO player_rel.server VALUES (42, 'integration'), (43, 'other-integration')
+                    ON CONFLICT (id) DO NOTHING
+                    """);
+            }
+        }
         if (arm != null && arm.seeded()) {
             Path baseline = Path.of(runner.getProperty(BENCHMARK_SEED)).toRealPath();
             assertTrue(Files.isRegularFile(baseline.resolve("streaming-complete")), "Complete disk baseline required");
@@ -83,6 +104,24 @@ public final class ChunkMigrationFixture {
         Path target = run.resolve(MAP);
         List<Path> files = chunkFiles(source);
         assertEquals(256, files.size(), "Expected the four-cell disk fixture");
+        if (usesManagerSchema(runner)) {
+            try (var connection = DriverManager.getConnection(engineUrl(runner));
+                 var binding = connection.prepareStatement("""
+                    INSERT INTO apocbr_world.chunk_datasets (dataset, server_id, save_key) VALUES (?, 43, ?)
+                    """);
+                 var chunk = connection.prepareStatement("""
+                    INSERT INTO apocbr_world.map_chunks (dataset, wx, wy, payload)
+                    VALUES (?, ?, ?, decode(repeat('ab', 17), 'hex'))
+                    """)) {
+                connection.setAutoCommit(false);
+                binding.setString(1, OTHER_DATASET);
+                binding.setString(2, SAVE_KEY);
+                binding.executeUpdate();
+                bindChunk(chunk, OTHER_DATASET, files.getFirst());
+                chunk.executeUpdate();
+                connection.commit();
+            }
+        }
         // Keep one coordinate absent so the same run tests native generation after a DB and disk miss.
         copyFiles(source, target, files.subList(1, files.size()));
     }
@@ -109,7 +148,7 @@ public final class ChunkMigrationFixture {
     public static void verifyObjectMutations(ServerTestContext server) throws Exception {
         List<String> expected = Files.readAllLines(server.directory().resolve("chunk-object-mutation-expected.txt"));
         byte[] payload = Base64.getDecoder().decode(expected.get(2));
-        try (var connection = DriverManager.getConnection(url(System.getProperties(), "chunk_engine"));
+        try (var connection = DriverManager.getConnection(engineUrl(System.getProperties()));
              var query = connection.prepareStatement("""
                  SELECT revision, special_object, payload FROM apocbr_world.chunk_object_mutations
                  WHERE dataset = ? AND x = ? AND y = ? AND z = ? AND object_index = ?
@@ -150,7 +189,7 @@ public final class ChunkMigrationFixture {
         assertTrue(Long.parseLong(metrics.getProperty("marks")) > captures, "Repeated edits must coalesce");
         assertTrue(Long.parseLong(metrics.getProperty("captureNanos")) > 0);
         assertTrue(Long.parseLong(metrics.getProperty("commitNanos")) > 0);
-        try (var connection = DriverManager.getConnection(url(System.getProperties(), "chunk_engine"));
+        try (var connection = DriverManager.getConnection(engineUrl(System.getProperties()));
              var query = connection.prepareStatement("""
                  SELECT payload FROM apocbr_world.chunk_square_mutations WHERE dataset = ? AND x = ? AND y = ? AND z = ?
                  """)) {
@@ -187,7 +226,7 @@ public final class ChunkMigrationFixture {
 
     static void verifyRows(Properties settings, List<Path> files) throws Exception {
         var expected = new HashSet<>(files);
-        try (var connection = DriverManager.getConnection(url(settings, "chunk_engine"));
+        try (var connection = DriverManager.getConnection(engineUrl(settings));
              var query = connection.prepareStatement("""
                  SELECT wx, wy, octet_length(payload) FROM apocbr_world.map_chunks WHERE dataset = ?
                  """)) {
@@ -200,7 +239,38 @@ public final class ChunkMigrationFixture {
                 }
             }
             assertTrue(expected.isEmpty(), "Missing PostgreSQL chunks: " + expected);
+            try (var binding = connection.prepareStatement("""
+                    SELECT dataset FROM apocbr_world.chunk_datasets WHERE server_id = ? AND save_key = ?
+                    """)) {
+                binding.setInt(1, SERVER_ID);
+                binding.setString(2, SAVE_KEY);
+                try (var rows = binding.executeQuery()) {
+                    assertTrue(rows.next(), "Engine did not provision its dataset");
+                    assertEquals(DATASET, rows.getString(1));
+                    assertFalse(rows.next());
+                }
+            }
+            if (usesManagerSchema(settings)) {
+                try (var queryCatalog = connection.createStatement();
+                     var rows = queryCatalog.executeQuery("""
+                        SELECT to_regclass('apocbr_agent.schema_history') IS NULL
+                        """)) {
+                    assertTrue(rows.next());
+                    assertTrue(rows.getBoolean(1), "Manager mode must not run engine migrations");
+                }
+                try (var other = connection.prepareStatement("""
+                       SELECT encode(payload, 'hex') FROM apocbr_world.map_chunks
+                       WHERE dataset = ? AND wx = ? AND wy = ?
+                       """)) {
+                    bindChunk(other, OTHER_DATASET, files.getFirst());
+                    try (var rows = other.executeQuery()) {
+                        assertTrue(rows.next());
+                        assertEquals("ab".repeat(17), rows.getString(1), "Other server's chunk changed");
+                    }
+                }
+            }
         }
+        if (usesManagerSchema(settings)) return;
         try (var migration = DriverManager.getConnection(url(settings, "chunk_migrator"));
              var query = migration.createStatement();
              var rows = query.executeQuery("SELECT version, script, length(checksum) FROM apocbr_agent.schema_history ORDER BY version")) {
@@ -224,11 +294,30 @@ public final class ChunkMigrationFixture {
             assertEquals(5, rows.getInt(1));
             assertEquals("V5__chunk_download_order.sql", rows.getString(2));
             assertEquals(64, rows.getInt(3));
+            assertTrue(rows.next());
+            assertEquals(6, rows.getInt(1));
+            assertEquals("V6__chunk_datasets.sql", rows.getString(2));
+            assertEquals(64, rows.getInt(3));
             assertFalse(rows.next());
         }
     }
 
     static Path map(Path run) { return run.resolve(MAP); }
+
+    private static void bindChunk(java.sql.PreparedStatement statement, String dataset, Path path) throws java.sql.SQLException {
+        statement.setString(1, dataset);
+        statement.setInt(2, Integer.parseInt(path.getName(0).toString()));
+        String filename = path.getFileName().toString();
+        statement.setInt(3, Integer.parseInt(filename.substring(0, filename.length() - 4)));
+    }
+
+    private static boolean usesManagerSchema(Properties settings) {
+        return Boolean.parseBoolean(settings.getProperty(MANAGER_SCHEMA));
+    }
+
+    private static String engineUrl(Properties settings) {
+        return url(settings, usesManagerSchema(settings) ? "pz_server_01" : "chunk_engine");
+    }
 
     static List<Path> chunkFiles(Path directory) throws Exception {
         if (!Files.isDirectory(directory)) return List.of();

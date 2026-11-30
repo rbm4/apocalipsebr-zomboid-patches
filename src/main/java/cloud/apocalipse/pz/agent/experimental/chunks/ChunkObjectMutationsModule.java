@@ -30,7 +30,7 @@ public final class ChunkObjectMutationsModule implements AgentModule {
         }
         HookPreflight.validate(TARGETS, hookChecks(), ChunkObjectMutationsModule::transform);
         PostgresMigrations.verifyChunkObjectSchema();
-        ChunkObjectMutations.initialize(AgentConfiguration.postgresChunkDataset());
+        ChunkObjectMutations.initialize(PostgresChunks.dataset());
     }
 
     @Override public String disabledReason() {

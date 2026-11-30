@@ -4,20 +4,27 @@ The root agent targets the original 42.22.2 dedicated server. The feature defaul
 off and uses the existing shaded PostgreSQL driver and connection pool. It stores
 the native serialized map payload, with one row per dataset and chunk coordinate.
 
-## Start on a local PostgreSQL service
+## Configure the shared game-runtime database
 
-Create the database and two login roles through your PostgreSQL administrator.
-The migration login owns the database or has permission to create and own the
-agent schemas there. The engine login is a separate role, normally
-`pz_server_01`. Supply both JDBC URLs through the service environment.
+Apply the manager's game-runtime Flyway migration
+`V63__Create_Chunk_Persistence.sql` as `apocalipsebr` before enabling the
+feature. It uses the same database and existing server registry as other
+PostgreSQL engine features. The engine connects as `pz_server_01` with the
+grants in that migration.
 
 | Setting | Purpose |
 | --- | --- |
 | `APOCBR_POSTGRES_URL` | Engine JDBC URL, for example `jdbc:postgresql://127.0.0.1:5432/game_runtime?user=pz_server_01` with the site's configured authentication |
-| `APOCBR_POSTGRES_MIGRATION_URL` | JDBC URL for the schema owner of the same database. Set it when starting with a new schema version. |
 | `-Dapocbr.postgres.enabled=true` | Enable shared PostgreSQL runtime support |
+| `-Dapocbr.postgres.serverId=<id>` | Positive ID already registered in `player_rel.server` |
 | `-Dapocbr.experimental.postgresChunks.enabled=true` | Install the dedicated-server chunk hooks |
-| `-Dapocbr.experimental.postgresChunks.dataset=<save-id>` | Stable, unique key for one save. Use one running server per dataset. |
+| `-Dapocbr.experimental.postgresChunks.dataset=<save-key>` | Stable key of 1 to 128 characters for a save within that server |
+
+On first startup the engine registers the binding in
+`apocbr_world.chunk_datasets`. Later startups resolve the existing binding.
+Two server IDs can use the same save key and receive different storage keys.
+All chunk, square, and object operations use the resolved key for the lifetime
+of the process. Start only one writer for a given server and save.
 
 A loopback TCP connection works with the bundled driver on Linux. The migrated
 chunk rows and the rest of the world save form a single logical backup. Keep
@@ -25,16 +32,25 @@ their data and dataset identity together. Disk files behind migrated coordinates
 will age because saves go to PostgreSQL. Returning to file storage requires
 exporting the current database payloads first.
 
-The migration runner applies bundled versioned SQL at startup in a transaction
+The optional engine migration runner remains available for disposable databases.
+Set `APOCBR_POSTGRES_MIGRATION_URL` to a separate owner connection to the same
+database and provision `player_rel.server` first. Leave the migration URL unset
+on manager-managed deployments. The engine verifies its chunk access before
+installing the hooks in both modes.
+
+The engine runner applies bundled versioned SQL at startup in a transaction
 under an advisory lock. It records versions and SHA-256 checksums in
 `apocbr_agent.schema_history` and keeps map rows in `apocbr_world.map_chunks`.
 Updates add new versioned resources and entries to the ordered migration list.
 The migration owner grants the engine usage/create and table/sequence access
 in `apocbr_world`, including default privileges for that owner. The history
-schema stays under the migration owner. Existing manager schemas are outside
-this runner. Once the schema is installed, the startup migration connection
-can be omitted. The engine still verifies its chunk access before installing
-the hooks.
+schema stays under the migration owner. Manager V63 creates a fresh chunk
+schema. A database with prior engine-created chunk tables needs a schema
+handoff or export/import before applying V63. For an engine-managed V5
+upgrade, V6 keeps existing rows. Before reusing them, insert an explicit
+`(dataset, server_id, save_key)` binding for each existing dataset, then
+validate the three dataset foreign keys. The binding keeps the original
+storage key and requires no rewrite of the chunk rows.
 
 ## Native worker flow
 

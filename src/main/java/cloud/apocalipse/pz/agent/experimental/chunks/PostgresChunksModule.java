@@ -5,6 +5,7 @@ import cloud.apocalipse.pz.agent.HookCheck;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.features.lua.HookPreflight;
 import cloud.apocalipse.pz.agent.features.optimization.OptimizationVisitor;
+import cloud.apocalipse.pz.agent.features.postgres.PostgresChunkDatasets;
 import cloud.apocalipse.pz.agent.features.postgres.PostgresMigrations;
 import java.util.List;
 import net.bytebuddy.agent.builder.AgentBuilder;
@@ -40,13 +41,14 @@ public final class PostgresChunksModule implements AgentModule {
         if (!AgentConfiguration.postgresSettings().enabled()) {
             throw new IllegalStateException("Experimental chunk persistence requires PostgreSQL");
         }
-        String dataset = AgentConfiguration.postgresChunkDataset();
-        if (dataset.isBlank() || dataset.length() > 128) {
-            throw new IllegalStateException("Experimental chunk persistence requires a dataset of 1 to 128 characters");
+        String saveKey = AgentConfiguration.postgresChunkSaveKey();
+        int serverId = AgentConfiguration.postgresServerId();
+        if (saveKey.isBlank() || saveKey.length() > 128 || serverId < 1) {
+            throw new IllegalStateException("Experimental chunk persistence requires a registered serverId and a save key of 1 to 128 characters");
         }
         HookPreflight.validate(targets(), hookChecks(), PostgresChunksModule::transform);
         PostgresMigrations.prepareChunkSchema(AgentConfiguration.postgresMigrationUrl());
-        PostgresChunks.initialize(dataset, AgentConfiguration.chunkSquareMutationsEnabled(),
+        PostgresChunks.initialize(PostgresChunkDatasets.resolve(serverId, saveKey), AgentConfiguration.chunkSquareMutationsEnabled(),
             AgentConfiguration.postgresChunkDownloadsEnabled());
     }
 

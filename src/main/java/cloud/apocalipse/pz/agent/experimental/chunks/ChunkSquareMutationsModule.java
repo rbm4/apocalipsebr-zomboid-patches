@@ -36,7 +36,7 @@ public final class ChunkSquareMutationsModule implements AgentModule {
         }
         HookPreflight.validate(TARGETS, hookChecks(), ChunkSquareMutationsModule::transform);
         PostgresMigrations.verifyChunkSquareSchema();
-        ChunkSquareMutations.initialize(AgentConfiguration.postgresChunkDataset());
+        ChunkSquareMutations.initialize(PostgresChunks.dataset());
     }
 
     @Override public String disabledReason() {
