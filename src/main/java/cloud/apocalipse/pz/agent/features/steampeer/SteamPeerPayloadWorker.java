@@ -1,5 +1,7 @@
 package cloud.apocalipse.pz.agent.features.steampeer;
 
+import cloud.apocalipse.pz.api.peer.PeerEvents;
+import cloud.apocalipse.pz.api.peer.ZombieSyncBatch;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -10,6 +12,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 final class SteamPeerPayloadWorker {
     private static final int CHANNEL = 0x41505033;
@@ -18,8 +21,23 @@ final class SteamPeerPayloadWorker {
     private static final long SEND_INTERVAL_NS = 100_000_000L;
     private static final long MAX_AGE_NS = 500_000_000L;
     private static final long COMMAND_RETRY_NS = 750_000_000L;
+    private static final int DIAGNOSTIC_ZOMBIE_ID = 1;
 
-    record Route(long steamId, short onlineId, SteamPeerCommandTable commands) {}
+    record Route(long steamId, short onlineId, SteamPeerCommandTable commands,
+                 SteamPeerCommandTable diagnosticCommands, SteamPeerPayloadWorker owner) implements SteamPeerProbe.ZombieRoute {
+        @Override public boolean test(long now) {
+            return !owner.stopped && owner.valid(this, now);
+        }
+
+        @Override public long binaryRouteId() {
+            var binary = binaryCommands();
+            return binary != null && binary.binaryBodies() ? binary.routeId() : 0;
+        }
+
+        SteamPeerCommandTable binaryCommands() {
+            return diagnosticCommands == null ? commands : diagnosticCommands;
+        }
+    }
     record Delivery(Route route, SteamPeerPayload.Frame frame, long receivedAt) {}
     record RemoteUpdate(Route route, long sequence, long receivedAt, RemotePlayerPrediction.Sample sample) {}
     record CommandRequest(long routeId, String name) {}
@@ -29,9 +47,12 @@ final class SteamPeerPayloadWorker {
     private final Object nativeLock = new Object();
     private final Map<String, Pending> pending = new LinkedHashMap<>();
     private final ArrayBlockingQueue<Delivery> inbox = new ArrayBlockingQueue<>(64);
-    private final Map<String, Long> received = new HashMap<>();
+    private final Map<String, ReceiveWindow> received = new HashMap<>();
+    private final Map<PeerBinarySources.Source, Long> sourceRequests = new HashMap<>();
+    private final Map<PeerBinarySources.Source, Long> sourceDeadlines = new HashMap<>();
     private final ScheduledExecutorService executor;
     private final boolean server;
+    private final Consumer<Delivery> diagnosticReceiver;
     private volatile Route route;
     private volatile RemoteUpdate remotePrediction;
     private volatile RemoteUpdate visualPrediction;
@@ -42,20 +63,30 @@ final class SteamPeerPayloadWorker {
     private long sequence;
     private long nextSend;
     private long nextErrorLog;
+    private int sourceCursor;
 
     SteamPeerPayloadWorker() { this(false); }
 
     SteamPeerPayloadWorker(boolean server) {
+        this(server, (Consumer<Delivery>) null);
+    }
+
+    SteamPeerPayloadWorker(boolean server, Consumer<Delivery> diagnosticReceiver) {
         this(server, Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "ApocBR-SteamPeerPayload");
             thread.setDaemon(true);
             return thread;
-        }));
+        }), diagnosticReceiver);
     }
 
     SteamPeerPayloadWorker(boolean server, ScheduledExecutorService executor) {
+        this(server, executor, null);
+    }
+
+    SteamPeerPayloadWorker(boolean server, ScheduledExecutorService executor, Consumer<Delivery> diagnosticReceiver) {
         this.server = server;
         this.executor = executor;
+        this.diagnosticReceiver = diagnosticReceiver;
         executor.scheduleWithFixedDelay(this::pump, 0, 20, TimeUnit.MILLISECONDS);
     }
 
@@ -64,13 +95,29 @@ final class SteamPeerPayloadWorker {
     }
 
     synchronized Route authorize(long steamId, short onlineId, long expiresAt, SteamPeerCommandTable commands) {
+        return authorize(steamId, onlineId, expiresAt, commands, null);
+    }
+
+    synchronized Route authorizeDiagnostic(long steamId, short onlineId, long expiresAt, long token) {
+        var diagnostic = route == null ? null : route.diagnosticCommands();
+        if (diagnostic == null || diagnostic.routeId() != token) {
+            diagnostic = new SteamPeerCommandTable(token, true);
+            diagnostic.confirm(DIAGNOSTIC_ZOMBIE_ID, ZombieSyncBatch.COMMAND);
+        }
+        return authorize(steamId, onlineId, expiresAt, null, diagnostic);
+    }
+
+    private Route authorize(long steamId, short onlineId, long expiresAt, SteamPeerCommandTable commands,
+                            SteamPeerCommandTable diagnostic) {
         Route current = route;
         leaseUntil = expiresAt;
-        if (current != null && current.steamId() == steamId && current.onlineId() == onlineId && current.commands() == commands) return current;
-        route = new Route(steamId, onlineId, commands);
+        if (current != null && current.steamId() == steamId && current.onlineId() == onlineId
+            && current.commands() == commands && current.diagnosticCommands() == diagnostic) return current;
+        route = new Route(steamId, onlineId, commands, diagnostic, this);
         remotePrediction = null;
         visualPrediction = null;
         pending.clear();
+        sourceRequests.clear();
         inbox.clear();
         return route;
     }
@@ -80,6 +127,7 @@ final class SteamPeerPayloadWorker {
         remotePrediction = null;
         visualPrediction = null;
         pending.clear();
+        sourceRequests.clear();
         inbox.clear();
     }
 
@@ -89,6 +137,12 @@ final class SteamPeerPayloadWorker {
 
     synchronized Route localUpdateRoute(long now) {
         return !server && !stopped && valid(route, now) ? route : null;
+    }
+
+    Route zombieRoute(long now) {
+        var candidate = route;
+        return !server && candidate != null && (candidate.onlineId() != -1 || candidate.diagnosticCommands() != null)
+            && candidate.test(now) ? candidate : null;
     }
 
     synchronized String offer(String command, String text, boolean nearbyOnly) {
@@ -141,6 +195,17 @@ final class SteamPeerPayloadWorker {
                     || item.requestedAt() != 0 && now - item.requestedAt() < COMMAND_RETRY_NS) continue;
             entry.setValue(new Pending(item.body(), item.binary(), item.submittedAt(), now));
             return new CommandRequest(commands.routeId(), entry.getKey());
+        }
+        if (!server && route.onlineId() != -1 && commands.binaryBodies()) {
+            var sources = PeerBinarySources.all();
+            sourceRequests.keySet().retainAll(sources);
+            for (var source : sources) {
+                if (commands.outgoingId(source.command()) != SteamPeerCommandTable.UNKNOWN) continue;
+                Long requested = sourceRequests.get(source);
+                if (requested != null && now - requested < COMMAND_RETRY_NS) continue;
+                sourceRequests.put(source, now);
+                return new CommandRequest(commands.routeId(), source.command());
+            }
         }
         return null;
     }
@@ -227,39 +292,13 @@ final class SteamPeerPayloadWorker {
                 if (opened == null) return;
                 if (nextSend == 0 || now - nextSend >= 0) {
                     nextSend = now + SEND_INTERVAL_NS;
-                    for (var outgoing : takePending(opened, now)) {
-                        if (!valid(opened, System.nanoTime())) break;
-                        try {
-                            byte[] packet = opened.commands() == null
-                                ? SteamPeerPayload.encode(++sequence, outgoing.name(), outgoing.body())
-                                : SteamPeerPayload.encodeCompact(opened.commands().routeId(), ++sequence, outgoing.id(),
-                                    outgoing.body(), outgoing.binary());
-                            transport.sendUnreliable(opened.steamId(), packet);
-                        } catch (IllegalStateException failure) {
-                            logFailure(now, failure);
-                        }
-                    }
+                    send(opened, takePending(opened, now), now);
                 }
+                send(opened, takeSources(opened, now), now);
                 for (int i = 0; i < MAX_RECEIVE && valid(opened, System.nanoTime()); i++) {
                     var packet = transport.receivePayload(opened.steamId());
                     if (packet == null) break;
-                    var frame = opened.commands() == null ? SteamPeerPayload.decode(packet.payload())
-                        : SteamPeerPayload.decodeCompact(packet.payload(), opened.commands());
-                    if (frame == null) continue;
-                    Long previous = received.get(frame.command());
-                    if (previous == null ? opened.commands() == null && received.size() >= MAX_STREAMS
-                            : frame.sequence() <= previous) continue;
-                    received.put(frame.command(), frame.sequence());
-                    var delivery = new Delivery(opened, frame, System.nanoTime());
-                    if (RemotePlayerPrediction.COMMAND_V2.equals(frame.command())) {
-                        receivePositionV2(delivery);
-                        continue;
-                    }
-                    if (!server && opened.onlineId() != -1) PeerMessageDispatcher.publish(this, delivery);
-                    if (frame.binaryBody() == null && !inbox.offer(delivery)) {
-                        inbox.poll();
-                        inbox.offer(delivery);
-                    }
+                    acceptPayload(opened, packet.payload(), System.nanoTime());
                 }
             } catch (VirtualMachineError fatal) {
                 throw fatal;
@@ -267,6 +306,108 @@ final class SteamPeerPayloadWorker {
                 logFailure(System.nanoTime(), failure);
                 closeOpened();
             }
+        }
+    }
+
+    private void send(Route expected, List<Outbound> bodies, long now) throws Throwable {
+        for (var outgoing : bodies) {
+            if (!valid(expected, System.nanoTime())) break;
+            try {
+                transport.sendUnreliable(expected.steamId(), encodePayload(expected, ++sequence, outgoing));
+            } catch (IllegalStateException failure) {
+                logFailure(now, failure);
+            }
+        }
+    }
+
+    static byte[] encodePayload(Route route, long sequence, Outbound outgoing) {
+        var table = outgoing.binary() ? route.binaryCommands() : route.commands();
+        return table == null
+            ? SteamPeerPayload.encode(sequence, outgoing.name(), outgoing.body())
+            : SteamPeerPayload.encodeCompact(table.routeId(), sequence, outgoing.id(), outgoing.body(), outgoing.binary());
+    }
+
+    boolean acceptPayload(Route expected, byte[] payload, long now) {
+        if (!expected.test(now)) return false;
+        var diagnostic = expected.diagnosticCommands();
+        SteamPeerPayload.Frame frame;
+        if (expected.commands() != null) {
+            frame = SteamPeerPayload.decodeCompact(payload, expected.commands());
+        } else {
+            frame = SteamPeerPayload.decode(payload);
+            if (frame != null && diagnostic != null && ZombieSyncBatch.COMMAND.equals(frame.command())) return false;
+            if (frame == null && diagnostic != null && diagnosticReceiver != null) {
+                frame = SteamPeerPayload.decodeCompact(payload, diagnostic);
+                if (frame == null || frame.binaryBody() == null || !acceptSequence(frame, true, true)) return false;
+                diagnosticReceiver.accept(new Delivery(expected, frame, now));
+                return true;
+            }
+        }
+        if (frame == null || !acceptSequence(frame, expected.commands() != null)) return false;
+        var delivery = new Delivery(expected, frame, now);
+        if (RemotePlayerPrediction.COMMAND_V2.equals(frame.command())) return receivePositionV2(delivery);
+        if (!server && expected.onlineId() != -1) PeerMessageDispatcher.publish(this, delivery);
+        if (frame.binaryBody() == null && !inbox.offer(delivery)) {
+            inbox.poll();
+            inbox.offer(delivery);
+        }
+        return true;
+    }
+
+    // Called only by the native pump. Each source gets one opportunity even after a stall.
+    List<Outbound> takeSources(Route expected, long now) {
+        if (server || expected.binaryRouteId() == 0 || !expected.test(now)) return List.of();
+        var sources = PeerBinarySources.all();
+        sourceDeadlines.keySet().retainAll(sources);
+        if (sources.isEmpty()) return List.of();
+        var batch = new ArrayList<Outbound>();
+        int start = sourceCursor % sources.size();
+        sourceCursor = (start + 1) % sources.size();
+        for (int offset = 0; offset < sources.size(); offset++) {
+            int remaining = PeerBinarySources.MAX_BODIES_PER_TICK - batch.size();
+            if (remaining == 0) break;
+            var source = sources.get((start + offset) % sources.size());
+            int id = expected.binaryCommands().outgoingId(source.command());
+            Long deadline = sourceDeadlines.get(source);
+            if (id <= SteamPeerCommandTable.UNKNOWN || deadline != null && now - deadline < 0) continue;
+            sourceDeadlines.put(source, now + source.intervalNanos());
+            var tick = new PeerEvents.SendTick(expected.binaryRouteId(), now, SteamPeerPayload.MAX_BODY, remaining);
+            for (var body : source.produce(tick)) batch.add(new Outbound(source.command(), id, body, true));
+        }
+        return batch;
+    }
+
+    boolean acceptSequence(SteamPeerPayload.Frame frame, boolean compact) {
+        return acceptSequence(frame, compact, compact && frame.binaryBody() != null
+            && PeerMessageDispatcher.allowsReordering(frame.command()));
+    }
+
+    private boolean acceptSequence(SteamPeerPayload.Frame frame, boolean compact, boolean reorder) {
+        var window = received.get(frame.command());
+        if (window == null) {
+            if (!compact && received.size() >= MAX_STREAMS) return false;
+            window = new ReceiveWindow();
+            received.put(frame.command(), window);
+        }
+        return window.accept(frame.sequence(), reorder);
+    }
+
+    private static final class ReceiveWindow {
+        private long newest;
+        private long seen;
+
+        boolean accept(long sequence, boolean reorder) {
+            if (sequence <= 0) return false;
+            if (sequence > newest) {
+                long advance = sequence - newest;
+                seen = advance >= Long.SIZE ? 1L : (seen << advance) | 1L;
+                newest = sequence;
+                return true;
+            }
+            long age = newest - sequence;
+            if (!reorder || age >= Long.SIZE || (seen & (1L << age)) != 0) return false;
+            seen |= 1L << age;
+            return true;
         }
     }
 
@@ -304,6 +445,8 @@ final class SteamPeerPayloadWorker {
         Route previous = opened;
         opened = null;
         received.clear();
+        sourceDeadlines.clear();
+        sourceCursor = 0;
         nextSend = 0;
         if (previous == null || transport == null) return;
         try { transport.close(previous.steamId()); }

@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.steampeer;
 
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.LongPredicate;
 import se.krka.kahlua.vm.JavaFunction;
 import se.krka.kahlua.vm.KahluaTable;
 import zombie.Lua.LuaEventManager;
@@ -68,6 +69,22 @@ public final class SteamPeerProbe {
 
     static SteamPeerPayloadWorker nearbyWorker() {
         return connection != null && connection == GameClient.connection ? payloadWorker : null;
+    }
+
+    /** Returns the confirmed nearby route or the armed zombie stream diagnostic route. */
+    public static ZombieRoute zombieRoute(long now) {
+        var worker = nearbyWorker();
+        return worker == null ? null : worker.zombieRoute(now);
+    }
+
+    public interface ZombieRoute extends LongPredicate {
+        long binaryRouteId();
+    }
+
+    public static boolean isRouteCurrent(long routeId) {
+        var worker = payloadWorker;
+        var route = worker == null ? null : worker.zombieRoute(System.nanoTime());
+        return routeId != 0 && route != null && route.binaryRouteId() == routeId;
     }
 
     public static void tick() {
@@ -266,10 +283,15 @@ public final class SteamPeerProbe {
     }
 
     static void beginServerPayload(long steamId, long deadline) {
+        beginServerPayload(steamId, deadline, 0);
+    }
+
+    static void beginServerPayload(long steamId, long deadline, long zombieToken) {
         serverPayloadActive = true;
         if (payloadWorker == null) payloadWorker = new SteamPeerPayloadWorker();
         payloadWorker.revoke();
-        payloadWorker.authorize(steamId, (short) -1, deadline);
+        if (zombieToken == 0) payloadWorker.authorize(steamId, (short) -1, deadline);
+        else payloadWorker.authorizeDiagnostic(steamId, (short) -1, deadline, zombieToken);
     }
 
     static void endServerPayload() {

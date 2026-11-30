@@ -3,6 +3,13 @@ package cloud.apocalipse.pz.agent.features.steampeer;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
+import cloud.apocalipse.pz.api.peer.OnPeerMessage;
+import cloud.apocalipse.pz.api.peer.PeerEvents;
+import cloud.apocalipse.pz.api.peer.PeerMessage;
+import cloud.apocalipse.pz.api.peer.ZombieSyncBatch;
+import cloud.apocalipse.pz.api.events.LocalZombieUpdate;
+import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -10,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 class SteamPeerCommandIdTest {
     private static final String POSITION = "player.positionV1";
+    private static final String BATCH = "test.batchV1";
 
     @Test void binaryBodiesUseTheExistingCommandIdAndPreserveEveryByte() {
         byte[] body = {0, (byte) 0xff, (byte) 0x80, 10};
@@ -115,5 +123,107 @@ class SteamPeerCommandIdTest {
         } finally {
             worker.shutdown();
         }
+    }
+
+    @Test void pacedSourceWaitsForConfirmationAndDoesNotReplayMissedPumps() {
+        var executor = new ScheduledThreadPoolExecutor(1) {
+            @Override public ScheduledFuture<?> scheduleWithFixedDelay(Runnable task, long initialDelay, long delay, TimeUnit unit) {
+                return super.scheduleWithFixedDelay(task, 1, 1, TimeUnit.DAYS);
+            }
+        };
+        var worker = new SteamPeerPayloadWorker(false, executor);
+        try (var stream = PeerEvents.sendLatestBytes(BATCH, 20, tick -> {
+            assertEquals(42, tick.routeId());
+            assertEquals(384, tick.maxBodyBytes());
+            return List.of(new byte[] {1}, new byte[] {2});
+        }); var listener = PeerEvents.subscribe(new BatchListener())) {
+            long now = System.nanoTime();
+            long ms = TimeUnit.MILLISECONDS.toNanos(1);
+            var commands = new SteamPeerCommandTable(42, true);
+            var route = worker.authorize(8, (short) 15, now + 1_000 * ms, commands);
+            assertTrue(worker.takeSources(route, now).isEmpty());
+            assertEquals(new SteamPeerPayloadWorker.CommandRequest(42, BATCH), worker.nextCommandRequest(now));
+            assertNull(worker.nextCommandRequest(now + 20 * ms));
+            commands.confirm(12, BATCH);
+            var first = worker.takeSources(route, now);
+            assertEquals(2, first.size());
+            assertEquals(12, first.getFirst().id());
+            assertArrayEquals(new byte[] {2}, first.getLast().body());
+            assertTrue(worker.takeSources(route, now + 19 * ms).isEmpty());
+            assertEquals(2, worker.takeSources(route, now + 100 * ms).size());
+            assertTrue(worker.takeSources(route, now + 101 * ms).isEmpty());
+
+            assertTrue(worker.acceptSequence(frame(101, BATCH), true));
+            assertTrue(worker.acceptSequence(frame(99, BATCH), true));
+            assertFalse(worker.acceptSequence(frame(99, BATCH), true));
+            assertFalse(worker.acceptSequence(frame(37, BATCH), true));
+            assertTrue(worker.acceptSequence(frame(101, POSITION), true));
+            assertFalse(worker.acceptSequence(frame(100, POSITION), true));
+            worker.revoke();
+            assertTrue(worker.takeSources(route, now + 200 * ms).isEmpty());
+        } finally {
+            worker.shutdown();
+        }
+    }
+
+    private static SteamPeerPayload.Frame frame(long sequence, String command) {
+        return new SteamPeerPayload.Frame(sequence, command, null, new byte[] {1});
+    }
+
+    @Test void armedDiagnosticCarriesZombieBatchesAndLegacyPlayerTextOnTheSameRoute() {
+        var stats = new SteamPeerStreamProbe.ZombieStreamStats();
+        var sender = new SteamPeerPayloadWorker(false, parked());
+        var receiver = new SteamPeerPayloadWorker(true, parked(), stats::record);
+        var record = ByteBuffer.allocate(ZombieSyncBatch.RECORD_BYTES);
+        ZombieSyncBatch.write(record, new LocalZombieUpdate((short) 42, 0, 1, 2, 0, 0, true, false));
+        try (var zombies = PeerEvents.sendLatestBytes(ZombieSyncBatch.COMMAND, 20, tick -> List.of(record.array()));
+             var other = PeerEvents.sendLatestBytes(BATCH, 20, tick -> List.of(new byte[]{1}))) {
+            long now = System.nanoTime();
+            long expiry = now + TimeUnit.SECONDS.toNanos(10);
+            var route = sender.authorizeDiagnostic(99, (short) -1, expiry, 71);
+            var serverRoute = receiver.authorizeDiagnostic(42, (short) 13, expiry, 71);
+            assertEquals(serverRoute, receiver.authorizeDiagnostic(42, (short) 13, expiry + 1, 71));
+            assertNull(sender.nextCommandRequest(now));
+            var batch = sender.takeSources(route, now);
+            assertEquals(1, batch.size());
+            assertEquals(ZombieSyncBatch.COMMAND, batch.getFirst().name());
+            byte[] packet = SteamPeerPayloadWorker.encodePayload(route, 10, batch.getFirst());
+            assertTrue(receiver.acceptPayload(serverRoute, packet, now));
+            assertFalse(receiver.acceptPayload(serverRoute, packet, now));
+            assertTrue(receiver.acceptPayload(serverRoute, SteamPeerPayloadWorker.encodePayload(route, 9, batch.getFirst()), now));
+
+            var malformed = new SteamPeerPayloadWorker.Outbound(ZombieSyncBatch.COMMAND, batch.getFirst().id(), new byte[]{1}, true);
+            assertTrue(receiver.acceptPayload(serverRoute, SteamPeerPayloadWorker.encodePayload(route, 11, malformed), now));
+            assertFalse(receiver.acceptPayload(serverRoute, SteamPeerPayload.encode(12, ZombieSyncBatch.COMMAND, new byte[]{1}), now));
+            assertNull(receiver.poll());
+            assertEquals("2 batches, 2 records, 1 unique zombies, 52 payload bytes, 1 invalid batches", stats.summary());
+
+            assertEquals("queued", sender.offerLocalUpdate(route, now, POSITION, "legacy text"));
+            var position = sender.takePending(route, System.nanoTime()).getFirst();
+            assertTrue(receiver.acceptPayload(serverRoute, SteamPeerPayloadWorker.encodePayload(route, 12, position), now));
+            assertEquals("legacy text", receiver.poll().frame().body());
+
+            var replacement = receiver.authorizeDiagnostic(42, (short) 13, expiry, 72);
+            assertFalse(receiver.acceptPayload(replacement, packet, now));
+            assertFalse(receiver.acceptPayload(serverRoute, packet, now));
+            sender.revoke();
+            assertTrue(sender.takeSources(route, now + TimeUnit.MILLISECONDS.toNanos(20)).isEmpty());
+        } finally {
+            sender.shutdown();
+            receiver.shutdown();
+        }
+    }
+
+    private static ScheduledThreadPoolExecutor parked() {
+        return new ScheduledThreadPoolExecutor(1) {
+            @Override public ScheduledFuture<?> scheduleWithFixedDelay(Runnable task, long initialDelay, long delay, TimeUnit unit) {
+                return super.scheduleWithFixedDelay(task, 1, 1, TimeUnit.DAYS);
+            }
+        };
+    }
+
+    public static final class BatchListener {
+        @OnPeerMessage(command = BATCH, allowReordering = true)
+        public void receive(PeerMessage message) {}
     }
 }

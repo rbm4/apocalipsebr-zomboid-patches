@@ -117,7 +117,8 @@ public final class LuaOriginalSmokeMain {
     }
 
     private static void verifyServerCommand(Class<?> server, KahluaTable env) throws Exception {
-        Class.forName("zombie.characters.Roles").getMethod("addStatic").invoke(null);
+        Class<?> roles = Class.forName("zombie.characters.Roles");
+        roles.getMethod("addStatic").invoke(null);
         var rcon = server.getMethod("rcon", String.class);
         if (!ServerCommand.USAGE.equals(rcon.invoke(null, "help servercommand"))) {
             throw new AssertionError("Vanilla help did not discover servercommand");
@@ -150,12 +151,15 @@ public final class LuaOriginalSmokeMain {
         Class<?> connectionType = Class.forName("zombie.core.raknet.UdpConnection");
         Object connection = connectionType.getConstructor(Class.forName("zombie.core.raknet.UdpEngine"),
             long.class, int.class).newInstance(null, 1L, 0);
-        connectionType.getField("isCoopHost").setBoolean(connection, true);
+        var getAdminRole = roles.getMethod("getDefaultForAdmin");
+        connectionType.getMethod("setRole", getAdminRole.getReturnType())
+            .invoke(connection, getAdminRole.invoke(null));
         var handle = server.getDeclaredMethod("handleServerCommand", String.class, connectionType);
         handle.setAccessible(true);
-        if (!"servercommand is available through RCON and the server console."
-                .equals(handle.invoke(null, "servercommand from-player", connection))) {
-            throw new AssertionError("Player-originated command was accepted");
+        String playerMetadata = "from-admin";
+        if (!"Server command dispatched.".equals(handle.invoke(null, "servercommand " + playerMetadata, connection))
+                || !playerMetadata.equals(env.rawget("serverCommandMetadata"))) {
+            throw new AssertionError("In-game admin command did not deliver the raw metadata to server Lua");
         }
         try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
             var response = executor.submit(() -> rcon.invoke(null, "servercommand wrong-thread"));
@@ -163,7 +167,7 @@ public final class LuaOriginalSmokeMain {
                 throw new AssertionError("Server command reached Lua from the wrong thread");
             }
         }
-        if (!Double.valueOf(1).equals(env.rawget("serverCommandCalls"))) {
+        if (!Double.valueOf(2).equals(env.rawget("serverCommandCalls"))) {
             throw new AssertionError("Rejected commands must leave the Lua listener untouched");
         }
     }

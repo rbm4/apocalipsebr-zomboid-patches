@@ -506,6 +506,13 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     /** Experimental Steam peer rendezvous and in-game probe, enabled by default. Use -Dapocbr.steamPeer.enabled=false to disable. */
     public static final String STEAM_PEER_ENABLED_PROPERTY = "apocbr.steamPeer.enabled";
 
+    /** Java events: use -Dapocbr.javaEvents.enabled=false to disable native event hooks. */
+    public static final String JAVA_EVENTS_ENABLED_PROPERTY = "apocbr.javaEvents.enabled";
+
+    public static boolean javaEventsEnabled() {
+        return booleanProperty(JAVA_EVENTS_ENABLED_PROPERTY);
+    }
+
     /** Optionally restricts stream invitations to this server. Use -Dapocbr.steamPeer.streamServerId=<SteamID64>. */
     public static final String STEAM_PEER_STREAM_SERVER_ID_PROPERTY = "apocbr.steamPeer.streamServerId";
 

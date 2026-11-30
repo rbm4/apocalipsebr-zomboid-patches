@@ -11,4 +11,6 @@ import java.lang.annotation.Target;
 public @interface OnPeerMessage {
     String command();
     DeliveryThread thread() default DeliveryThread.WORKER;
+    /** Allows distinct binary messages within the recent replay window to arrive out of order. */
+    boolean allowReordering() default false;
 }

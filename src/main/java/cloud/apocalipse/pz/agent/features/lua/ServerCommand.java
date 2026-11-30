@@ -12,7 +12,7 @@ import zombie.commands.CommandName;
 import zombie.commands.RequiredCapability;
 import zombie.core.raknet.UdpConnection;
 
-/** Sends the raw metadata from an RCON or dedicated-console command to server Lua. */
+/** Sends raw command metadata to server Lua. */
 @CommandName(name = ServerCommand.NAME)
 @CommandArgs(varArgs = true)
 @CommandHelp(helpText = ServerCommand.USAGE, shouldTranslated = false)
@@ -34,9 +34,6 @@ public final class ServerCommand extends CommandBase {
 
     @Override
     protected String Command() {
-        if (!isCommandComeFromServerConsole()) {
-            return "servercommand is available through RCON and the server console.";
-        }
         // The vanilla argument parser removes quotes. Keep the raw payload for JSON and other formats.
         String input = getCommand();
         int separator = NAME.length();
