@@ -1126,9 +1126,9 @@ unreachable before it ends. Fixture creation and CSV output sit outside the time
 stages. Projection includes row indexing. Projection and diff are invoked directly
 on the test thread so their samples exclude SQL, worker queueing and JDBC alias
 lookups. The reported bytes are independent of retained heap and serialized size.
-The stress cases can end at a budget guard. The report keeps the attempted charge
-and the metrics collected up to that point. Assertions check that fixtures and
-measurements are present, with no allocation or timing thresholds.
+A budget failure keeps the attempted charge and the metrics collected up to that
+point. The assertion requires the 4,000-item fixture to complete with the default
+32 MiB snapshot ceiling. The measurements have no allocation or timing thresholds.
 
 The same opt-in also runs a separately reported correctness fixture with two
 vanilla apples. It changes one apple's condition and age in separate captures.
@@ -1136,7 +1136,8 @@ Each edit must produce exactly one update to the expected column and stable item
 ID. An unchanged capture and a capture after restoring both values must produce
 zero row changes. The probe projects the detached snapshots after the live item
 has been restored to exercise snapshot isolation. The check writes
-`player-capture-item-delta.txt` and runs outside the measured workloads.
+`player-capture-item-delta.txt` and runs outside the measured workloads. It also
+compares rows before and after a round trip through the snapshot's journal serialization.
 
 ## Automatically discovered hook checks
 

@@ -124,6 +124,13 @@ with that baseline and coalesces pending values by field. Routine dispatch
 respects queue eligibility and retry backoff. The worker groups scalar updates by
 row and projects full graph captures to relational deltas. Native saves and
 shutdown can force pending captures into the journal before the dispatch deadline.
+Base-item and food snapshots store their fixed scalar fields in indexed arrays
+with a shared schema layout. Capture still reads each item's live values, and
+mutable inventory and Lua data are detached through their existing copy paths.
+The snapshot budget charges the array and its references once per item, then
+charges captured scalar content separately. Journal serialization writes the
+existing named-field format. See the [capture measurements](../validation/server-integration.md#player-capture-measurements)
+for the original-JAR inventory and row-delta checks.
 Native mirrors preserve account-side queries, while profile
 loading reconstructs from `player_rel`. The engine issues no schema DDL. Provision
 the existing backend player/dictionary/receipt schema and the engine role grants

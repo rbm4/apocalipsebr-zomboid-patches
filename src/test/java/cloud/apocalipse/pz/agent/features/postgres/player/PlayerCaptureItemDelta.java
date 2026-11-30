@@ -1,6 +1,10 @@
 package cloud.apocalipse.pz.agent.features.postgres.player;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -16,7 +20,7 @@ public final class PlayerCaptureItemDelta {
 
     private PlayerCaptureItemDelta() { }
 
-    public static void run(Path directory) throws IOException {
+    public static void run(Path directory) throws IOException, ClassNotFoundException {
         UUID character = UUID.randomUUID();
         var player = PlayerCaptureMeasurement.createPlayer(character);
         try {
@@ -55,6 +59,8 @@ public final class PlayerCaptureItemDelta {
             expectUpdate(PlayerDelta.diff(conditionRows, ageRows),
                 new PlayerDelta.Key("food_state", List.of(itemId)), "age", INITIAL_AGE, INITIAL_AGE + 0.5f);
             expectNoChanges("restored item state", PlayerDelta.diff(originalRows, restoredRows));
+            var journalRows = PlayerCaptureMeasurement.project(roundTrip(ageChanged), character).rows();
+            expectNoChanges("serialized snapshot round trip", PlayerDelta.diff(ageRows, journalRows));
 
             Files.write(directory.resolve(REPORT), List.of(
                 "nativeItemId=" + target.getID(),
@@ -62,9 +68,19 @@ public final class PlayerCaptureItemDelta {
                 "unchangedCapture=0 changed rows",
                 "item.condition=5 -> 4",
                 "food_state.age=1.0 -> 1.5",
-                "restoredCapture=0 changed rows"));
+                "restoredCapture=0 changed rows",
+                "serializedCapture=0 changed rows"));
         } finally {
             PlayerRuntime.discard(player);
+        }
+    }
+
+    private static PlayerSnapshot.Snapshot roundTrip(PlayerSnapshot.Snapshot snapshot)
+            throws IOException, ClassNotFoundException {
+        var bytes = new ByteArrayOutputStream();
+        try (var output = new ObjectOutputStream(bytes)) { output.writeObject(snapshot); }
+        try (var input = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            return (PlayerSnapshot.Snapshot) input.readObject();
         }
     }
 

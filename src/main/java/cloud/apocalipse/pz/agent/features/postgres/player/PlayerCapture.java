@@ -7,6 +7,7 @@ import cloud.apocalipse.pz.agent.features.postgres.dictionary.*;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -82,6 +83,7 @@ final class PlayerCapture {
     }
 
     private static final Map<String,Map<String,String>> BINDINGS=new HashMap<>();
+    private static final Map<String,Map<String,String>> PATHS;
     static {
         bind("character_state","last_hour_slept=lastHourSleeped","total_xp=xp.totalXp","xp_level=xp.level","xp_last_level=xp.lastlevel","direction=forwardIsoDirection","is_dead=isDead","source_offset_x=offsetX","source_offset_y=offsetY");
         bind("character_descriptor","native_descriptor_id=id","gender=characterGender","profession_key=characterProfession");
@@ -95,6 +97,18 @@ final class PlayerCapture {
         bind("food_state","frozen=isFrozen","fertilized=isFertilized");
         bind("radio_state","mic_muted=micIsMuted","portable=isPortable","television=isTelevision","high_tier=isHighTier","turned_on=isTurnedOn","battery_powered=isBatteryPowered","source_media_index=mediaIndex","recorded_media_id=mediaIndex");
         bind("animal_track","direction=dir");
+        Map<String, Map<String, String>> paths = new HashMap<>();
+        PlayerSchema.TABLES.forEach((table, columns) -> {
+            Map<String, String> bindings = BINDINGS.getOrDefault(table, Map.of());
+            Map<String, String> tablePaths = new HashMap<>();
+            for (var column : columns) {
+                String name = column.name();
+                String bound = bindings.get(name);
+                tablePaths.put(name, bound == null ? camel(name) : bound);
+            }
+            paths.put(table, Map.copyOf(tablePaths));
+        });
+        PATHS = Map.copyOf(paths);
     }
     private static void bind(String table,String... mappings) {
         Map<String,String> map=BINDINGS.computeIfAbsent(table,k->new HashMap<>());
@@ -104,7 +118,8 @@ final class PlayerCapture {
         if(PlayerSchema.TABLES.isEmpty()) throw new IllegalStateException("Missing capture schema");
     }
     static String path(String table,String column) {
-        return BINDINGS.getOrDefault(table,Map.of()).getOrDefault(column,camel(column));
+        String path = PATHS.getOrDefault(table, Map.of()).get(column);
+        return path == null ? camel(column) : path;
     }
     PlayerCapture(UUID character,Map<Integer,UUID> aliases,long budgetNanos) {
         this(character,aliases,budgetNanos,System::nanoTime);
@@ -530,20 +545,18 @@ final class PlayerCapture {
     }
     private void project(String table,Object source,Object... overrides) { projectMap(table,source,pairs(overrides)); }
     private void projectMap(String table,Object source,Map<String,Object> overrides) {
-        Map<String,Object> values=new LinkedHashMap<>(overrides);
-        for(var column:PlayerSchema.TABLES.get(table)) {
-            if(column.name().equals("snapshot_id") || values.containsKey(column.name())) continue;
-            String path=path(table,column.name());
-            values.put(column.name(),get(source,path));
-        }
-        completeRow(table,values);
+        completeRow(table, name -> overrides.containsKey(name) ? overrides.get(name) : get(source, path(table, name)));
     }
     private void row(String table,Object... pairs) { completeRow(table,pairs(pairs)); }
     private void completeRow(String table,Map<String,Object> source) {
-        Map<String,Object> values=new LinkedHashMap<>(); source.put("snapshot_id",snapshot);
+        completeRow(table, source::get);
+    }
+    private void completeRow(String table, Function<String, Object> source) {
+        var columns = PlayerSchema.TABLES.get(table);
+        Map<String, Object> values = LinkedHashMap.newLinkedHashMap(columns.size());
         bytes+=512; // Conservative accounting for row/map/object overhead, not just wire bytes.
-        for(var column:PlayerSchema.TABLES.get(table)) {
-            Object value=source.get(column.name());
+        for(var column:columns) {
+            Object value=column.name().equals("snapshot_id") ? snapshot : source.apply(column.name());
             if(value==null && column.required()) throw new IllegalStateException("Missing required "+table+"."+column.name());
             if(value!=null) value=switch(column.type()) {
                 case "text" -> value instanceof String?value:key(value);

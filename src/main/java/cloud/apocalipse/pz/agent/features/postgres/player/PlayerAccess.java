@@ -11,39 +11,58 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Version-pinned field access, including private native state without a giant player patch.
  * Missing accessors fail capture, never become silent zero/default values. */
 final class PlayerAccess {
-    private record Key(Class<?> type,String name) {}
-    private static final Map<Key,AccessibleObject> CACHE=new ConcurrentHashMap<>();
+    private static final ClassValue<Map<String, AccessibleObject>> ACCESSORS = new ClassValue<>() {
+        @Override protected Map<String, AccessibleObject> computeValue(Class<?> type) {
+            return new ConcurrentHashMap<>();
+        }
+    };
+    private static final ClassValue<List<String>> TYPE_NAMES = new ClassValue<>() {
+        @Override protected List<String> computeValue(Class<?> type) {
+            List<String> names = new ArrayList<>();
+            for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+                names.add(current.getSimpleName());
+            }
+            return List.copyOf(names);
+        }
+    };
     private record CallKey(Class<?> type,String name,List<Class<?>> arguments) {}
     private static final Map<CallKey,Method> METHODS=new ConcurrentHashMap<>();
     static Object get(Object value,String path) {
         if(value instanceof PlayerSnapshot.Node node)return node.get(path);
         if(value instanceof PlayerSnapshot.Table table&&path.equals("isEmpty"))return table.entries().isEmpty();
+        if (path.indexOf('.') < 0) return value == null ? null : read(value, path);
         for (String part:path.split("\\.")) {
             if (value==null) return null;
-            try {
-                Key key=new Key(value.getClass(),part);
-                AccessibleObject accessor=CACHE.get(key);
-                if (accessor==null) {
-                    for (Class<?> type=value.getClass(); type!=null && accessor==null; type=type.getSuperclass()) {
-                        try { accessor=type.getDeclaredField(part); } catch (NoSuchFieldException ignored) { }
-                    }
-                    if (accessor==null) {
-                        String cap=Character.toUpperCase(part.charAt(0))+part.substring(1);
-                        for (String name:new String[]{part,"get"+cap,"is"+cap,"Get"+cap,"Is"+cap}) {
-                            try { accessor=value.getClass().getMethod(name); break; } catch (NoSuchMethodException ignored) { }
-                        }
-                    }
-                    if (accessor==null) throw new IllegalStateException("Missing capture field "+key.type.getName()+"."+part);
-                    if(accessor instanceof Method method) {
-                        accessor=invocable(method,value);
-                        if(accessor==null)throw new IllegalStateException("Inaccessible capture method "+key.type.getName()+"."+part);
-                    } else accessor.setAccessible(true);
-                    CACHE.put(key,accessor);
-                }
-                value=accessor instanceof Field f?f.get(value):((Method)accessor).invoke(value);
-            } catch (ReflectiveOperationException error) { throw new IllegalStateException("Cannot capture "+part,error); }
+            value = read(value, part);
         }
         return value;
+    }
+    private static Object read(Object value, String part) {
+        Class<?> runtimeType = value.getClass();
+        var accessors = ACCESSORS.get(runtimeType);
+        AccessibleObject accessor = accessors.get(part);
+        if (accessor == null) {
+            for (Class<?> type = runtimeType; type != null && accessor == null; type = type.getSuperclass()) {
+                try { accessor = type.getDeclaredField(part); } catch (NoSuchFieldException ignored) { }
+            }
+            if (accessor == null) {
+                String cap = Character.toUpperCase(part.charAt(0)) + part.substring(1);
+                for (String name : new String[]{part, "get" + cap, "is" + cap, "Get" + cap, "Is" + cap}) {
+                    try { accessor = runtimeType.getMethod(name); break; } catch (NoSuchMethodException ignored) { }
+                }
+            }
+            if (accessor == null) throw new IllegalStateException("Missing capture field " + runtimeType.getName() + "." + part);
+            if (accessor instanceof Method method) {
+                accessor = invocable(method, value);
+                if (accessor == null) throw new IllegalStateException("Inaccessible capture method " + runtimeType.getName() + "." + part);
+            } else accessor.setAccessible(true);
+            accessors.put(part, accessor);
+        }
+        try {
+            return accessor instanceof Field field ? field.get(value) : ((Method) accessor).invoke(value);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot capture " + part, error);
+        }
     }
     static Object call(Object object,String name,Object... args) {
         if(object instanceof PlayerSnapshot.Node node&&name.equals("getComponentForIndex"))
@@ -119,8 +138,6 @@ final class PlayerAccess {
     }
     static List<String> typeNames(Object value) {
         if(value instanceof PlayerSnapshot.Node node)return node.types;
-        ArrayList<String> names=new ArrayList<>();
-        for(Class<?> type=value.getClass();type!=null;type=type.getSuperclass())names.add(type.getSimpleName());
-        return names;
+        return TYPE_NAMES.get(value.getClass());
     }
 }

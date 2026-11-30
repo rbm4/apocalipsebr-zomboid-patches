@@ -7,7 +7,6 @@ import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.List;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -37,9 +36,9 @@ public final class PlayerCaptureMeasurementAssertion implements ServerAssertion 
                 "inventory-4000", "player-moddata", "combined")) {
             var rows = samples.stream().filter(row -> scenario.equals(row[0])).toList();
             assertFalse(rows.isEmpty(), "Missing workload " + scenario);
-            var last = rows.getLast();
-            if (Set.of("inventory-4000", "combined").contains(scenario)
-                    && Set.of("SNAPSHOT_SIZE_BUDGET", "CAPTURE_SIZE_BUDGET").contains(last[5])) continue;
+            if ("inventory-4000".equals(scenario)) {
+                assertEquals("33554432", rows.getFirst()[9], "Stress fixture uses the 32 MiB snapshot ceiling");
+            }
             assertEquals(List.of("baselineCapture", "baselineProjection", "capture", "projection", "comparison"),
                 rows.stream().map(row -> row[4]).toList(), scenario);
             assertTrue(rows.stream().allMatch(row -> "OK".equals(row[5])), scenario);

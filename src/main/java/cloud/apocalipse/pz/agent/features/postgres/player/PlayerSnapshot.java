@@ -41,6 +41,7 @@ final class PlayerSnapshot {
     }
     static final class Node implements java.io.Serializable {
         private static final long serialVersionUID=1L;
+        private static final Object MISSING = new Object();
         final String runtimeClass;
         final List<String> types;
         // Optional for old journal compatibility; contains no live engine reference.
@@ -51,19 +52,53 @@ final class PlayerSnapshot {
         // Optional for older journal records; these differ from col RGBA/tint.
         float[] itemRgb;
         private Map<String,Object> fields=new LinkedHashMap<>();
+        private transient ItemLayout itemLayout;
+        private transient Object[] itemFields;
         Node(Object source) {
             runtimeClass=source.getClass().getName();
-            ArrayList<String> names=new ArrayList<>();
-            for(Class<?> type=source.getClass();type!=null;type=type.getSuperclass())names.add(type.getSimpleName());
-            types=List.copyOf(names);
+            types=typeNames(source);
         }
-        private void writeObject(java.io.ObjectOutputStream out)throws java.io.IOException {out.defaultWriteObject();writePayloadMetadata(out,fields);}
+
+        private void writeObject(java.io.ObjectOutputStream out) throws java.io.IOException {
+            if (itemFields == null) {
+                out.defaultWriteObject();
+                writePayloadMetadata(out, fields);
+                return;
+            }
+            // Keep the journal's existing named fields and payload metadata format.
+            Map<String, Object> serialized = new LinkedHashMap<>();
+            itemLayout.slots().forEach((path, slot) -> {
+                if (itemFields[slot] != MISSING) serialized.put(path, itemFields[slot]);
+            });
+            serialized.putAll(fields);
+            var output = out.putFields();
+            output.put("runtimeClass", runtimeClass);
+            output.put("types", types);
+            output.put("persistentItemId", persistentItemId);
+            output.put("itemWeight", itemWeight);
+            output.put("itemRgb", itemRgb);
+            output.put("fields", serialized);
+            out.writeFields();
+            writePayloadMetadata(out, serialized);
+        }
+
         private void readObject(java.io.ObjectInputStream in)throws java.io.IOException,ClassNotFoundException {in.defaultReadObject();readPayloadMetadata(in);}
         Object get(String path) {
-            if(!fields.containsKey(path))throw new IllegalStateException("Missing snapshot field "+path);
-            return fields.get(path);
+            Object value = lookup(path);
+            if (value == MISSING) throw new IllegalStateException("Missing snapshot field " + path);
+            return value;
         }
-        Object optional(String path) { return fields.get(path); }
+        Object optional(String path) {
+            Object value = lookup(path);
+            return value == MISSING ? null : value;
+        }
+        private Object lookup(String path) {
+            int slot = slot(path);
+            return slot < 0 ? fields.getOrDefault(path, MISSING) : itemFields[slot];
+        }
+        private int slot(String path) {
+            return itemLayout == null ? -1 : itemLayout.slots().getOrDefault(path, -1);
+        }
     }
     // Preserve Lua table identity and kind, including shared/cyclic references for codec rejection.
     static final class Table implements java.io.Serializable {
@@ -92,6 +127,28 @@ final class PlayerSnapshot {
     }
     private static final Set<String> GENERATED=Set.of("snapshot_id","id","character_id","item_id",
             "owner_character_id","owner_item_id","position","body_part_key");
+    private record ItemField(String path, int slot, String context) { }
+    private record ItemLayout(Map<String, Integer> slots, List<ItemField> base, List<ItemField> food) {
+        private static ItemLayout forItem(boolean food) {
+            Map<String, Integer> slots = new LinkedHashMap<>();
+            var baseFields = fields(slots, "item", Set.of("runtime_class", "save_type", "recorded_media_id"));
+            var foodFields = food ? fields(slots, "food_state", Set.of()) : List.<ItemField>of();
+            return new ItemLayout(Collections.unmodifiableMap(slots), baseFields, foodFields);
+        }
+
+        private static List<ItemField> fields(Map<String, Integer> slots, String table, Set<String> excluded) {
+            List<ItemField> fields = new ArrayList<>();
+            for (var column : PlayerSchema.TABLES.get(table)) {
+                if (GENERATED.contains(column.name()) || excluded.contains(column.name())) continue;
+                String path = PlayerCapture.path(table, column.name());
+                int slot = slots.computeIfAbsent(path, ignored -> slots.size());
+                fields.add(new ItemField(path, slot, table + "." + column.name()));
+            }
+            return List.copyOf(fields);
+        }
+    }
+    private static final ItemLayout ITEM_LAYOUT = ItemLayout.forItem(false);
+    private static final ItemLayout FOOD_LAYOUT = ItemLayout.forItem(true);
     private final IdentityHashMap<Object,Object> copies=new IdentityHashMap<>();
     private final IdentityHashMap<Object,Reference> references=new IdentityHashMap<>();
     private Object playerSource;
@@ -112,7 +169,16 @@ final class PlayerSnapshot {
         }
         return scalar(key(value));
     }
-    private void put(Node node,String path,Object value){charge(64+path.length()*2);node.fields.put(path,value);}
+    private void put(Node node, String path, Object value) {
+        int slot = node.slot(path);
+        if (slot >= 0) {
+            charge(0); // Slot storage was charged when the item node was created.
+            node.itemFields[slot] = value;
+        } else {
+            charge(64 + path.length() * 2);
+            node.fields.put(path, value);
+        }
+    }
     private void fields(Node node,Object source,String... paths){for(String path:paths)put(node,path,capture("snapshot.field",path,source,()->scalar(get(source,path))));}
     private Node begin(Object source) {
         charge(128);Node node=new Node(source);copies.put(source,node);return node;
@@ -128,6 +194,14 @@ final class PlayerSnapshot {
     private Node projected(Object source,String table,String... excluded) {
         if(source==null)return null;
         Node node=begin(source);project(node,source,table,excluded);return node;
+    }
+
+    private void projectItemFields(Node node, Object source, List<ItemField> fields) {
+        for (ItemField field : fields) {
+            Object value = capture("snapshot.project", field.context(), source, () -> scalar(get(source, field.path())));
+            charge(0);
+            node.itemFields[field.slot()] = value;
+        }
     }
     private Object sequence(Object source,java.util.function.Function<Object,Object> copy) {
         ArrayList<Object> result=new ArrayList<>();
@@ -217,7 +291,13 @@ final class PlayerSnapshot {
         if(source==null)return null;
         if(depth>64)throw new IllegalStateException("SNAPSHOT_DEPTH_BUDGET");
         if(copies.containsKey(source))return copies.get(source);
-        Node node=projected(source,"item","runtime_class","save_type","recorded_media_id");
+        Node node = begin(source);
+        node.itemLayout = node.types.contains("Food") ? FOOD_LAYOUT : ITEM_LAYOUT;
+        int slots = node.itemLayout.slots().size();
+        charge(24 + 8 * slots); // Charge the array and references once, independent of JVM pointer compression.
+        node.itemFields = new Object[slots];
+        Arrays.fill(node.itemFields, Node.MISSING);
+        projectItemFields(node, source, node.itemLayout.base());
         charge(16);node.itemWeight=((Number)get(source,"weight")).floatValue();
         charge(32);node.itemRgb=new float[]{((Number)get(source,"colorRed")).floatValue(),((Number)get(source,"colorGreen")).floatValue(),((Number)get(source,"colorBlue")).floatValue()};
         fields(node,source,"id","recordedMediaIndex","componentSize");
@@ -238,7 +318,8 @@ final class PlayerSnapshot {
             case "InventoryContainer" -> {fields(node,source,"weightReduction");put(node,"container",container(get(source,"container"),depth+1));}
             case "HandWeapon" -> {project(node,source,"weapon_state");put(node,"attachmentList",sequence(get(source,"attachmentList"),v->attachment(v,depth+1)));}
             case "Food" -> {
-                project(node,source,"food_state");put(node,"spices",sequence(get(source,"spices"),this::scalar));
+                projectItemFields(node, source, node.itemLayout.food());
+                put(node,"spices",sequence(get(source,"spices"),this::scalar));
                 put(node,"eggGenome",mapping(get(source,"eggGenome"),v->{Node gene=begin(v);fields(gene,v,"id");for(String allele:new String[]{"allele1","allele2"})put(gene,allele,projected(get(v,allele),"egg_allele","gene_key","allele_index"));return gene;}));
             }
             case "Clothing" -> {project(node,source,"clothing_state");put(node,"patches",mapping(get(source,"patches"),v->projected(v,"clothing_patch")));}
