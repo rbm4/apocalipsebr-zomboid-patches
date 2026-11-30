@@ -27,11 +27,7 @@ public final class PlayerCaptureMeasurement {
     private PlayerCaptureMeasurement() { }
 
     public static void run(Path directory) throws IOException, ReflectiveOperationException {
-        if (!(ManagementFactory.getThreadMXBean() instanceof ThreadMXBean allocations)
-                || !allocations.isThreadAllocatedMemorySupported()) {
-            throw new IllegalStateException("Player capture measurement requires JVM thread allocation counters");
-        }
-        if (!allocations.isThreadAllocatedMemoryEnabled()) allocations.setThreadAllocatedMemoryEnabled(true);
+        ThreadMXBean allocations = allocationCounters();
         Platform platform = (Platform) LuaManager.class.getField("platform").get(null);
         try (var report = Files.newBufferedWriter(directory.resolve(CSV))) {
             report.write(HEADER);
@@ -44,6 +40,15 @@ public final class PlayerCaptureMeasurement {
             scenario(report, allocations, platform, "player-moddata", 0, 1024);
             scenario(report, allocations, platform, "combined", 2000, 1024);
         }
+    }
+
+    static ThreadMXBean allocationCounters() {
+        if (!(ManagementFactory.getThreadMXBean() instanceof ThreadMXBean allocations)
+                || !allocations.isThreadAllocatedMemorySupported()) {
+            throw new IllegalStateException("Player capture measurement requires JVM thread allocation counters");
+        }
+        if (!allocations.isThreadAllocatedMemoryEnabled()) allocations.setThreadAllocatedMemoryEnabled(true);
+        return allocations;
     }
 
     private static void scenario(BufferedWriter report, ThreadMXBean allocations, Platform platform, String name,
@@ -115,7 +120,7 @@ public final class PlayerCaptureMeasurement {
         return chars;
     }
 
-    private static Measurement<PlayerSnapshot.Snapshot> capture(ThreadMXBean allocations, IsoPlayer player,
+    static Measurement<PlayerSnapshot.Snapshot> capture(ThreadMXBean allocations, IsoPlayer player,
             PlayerSnapshot.ItemTracker tracker, UUID character) {
         return measure(allocations, () -> PlayerSnapshot.copyLive(player, tracker, character, Map.of()));
     }
@@ -128,18 +133,28 @@ public final class PlayerCaptureMeasurement {
     }
 
     static Projection project(PlayerSnapshot.Snapshot snapshot, UUID character) {
+        var graph = graph(snapshot, character);
+        return new Projection(graph.bytes(), PlayerDelta.index(graph.rows()));
+    }
+
+    static PlayerCapture.Graph graph(PlayerSnapshot.Snapshot snapshot, UUID character) {
         var graph = new PlayerCapture(character, Map.of(), Long.MAX_VALUE).capture(snapshot, List.of());
         try {
             PlayerCapture.requireComplete(graph, "integration_measurement");
         } catch (SQLException failure) {
             throw new IllegalStateException("Incomplete player capture fixture", failure);
         }
-        return new Projection(graph.bytes(), PlayerDelta.index(graph.rows()));
+        return graph;
     }
 
-    private record Measurement<T>(T value, PlayerLimits.SizeExceeded limit, long nanos, long allocated) { }
+    record Measurement<T>(T value, PlayerLimits.SizeExceeded limit, long nanos, long allocated) {
+        T requireValue() {
+            if (limit != null) throw limit;
+            return value;
+        }
+    }
 
-    private static <T> Measurement<T> measure(ThreadMXBean allocations, Supplier<T> operation) {
+    static <T> Measurement<T> measure(ThreadMXBean allocations, Supplier<T> operation) {
         T value = null;
         PlayerLimits.SizeExceeded limit = null;
         long startBytes = allocations.getCurrentThreadAllocatedBytes();

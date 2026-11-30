@@ -47,7 +47,11 @@ public final class PlayerCaptureMeasurementAssertion implements ServerAssertion 
     }
 
     static void runProbe(ServerTestContext server, String scenario) throws Exception {
-        assumeTrue(Boolean.getBoolean(PlayerCaptureProbe.PROPERTY), "Enable with -D" + PlayerCaptureProbe.PROPERTY);
+        runProbe(server, scenario, PlayerCaptureProbe.PROPERTY);
+    }
+
+    static void runProbe(ServerTestContext server, String scenario, String property) throws Exception {
+        assumeTrue(Boolean.getBoolean(property), "Enable with -D" + property);
         var directory = server.directory();
         var complete = directory.resolve(scenario + "-complete");
         var error = directory.resolve(scenario + "-error.txt");

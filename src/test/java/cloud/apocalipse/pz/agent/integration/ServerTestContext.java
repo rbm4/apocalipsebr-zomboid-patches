@@ -90,6 +90,8 @@ public final class ServerTestContext implements AutoCloseable {
         int udpPort;
         do { udpPort = availablePort(); } while (Math.abs(udpPort - port) < 2);
         String streamingSeed = Boolean.parseBoolean(settings.getProperty("pz.it.streaming")) ? "ApocBRStreamingFixture42" : "";
+        boolean playerAllocation = Boolean.parseBoolean(settings.getProperty(PlayerCaptureProbe.ALLOCATION_PROPERTY));
+        String worldSeed = playerAllocation ? "ApocBRPlayerAllocationFixture42" : streamingSeed;
         Files.writeString(config.resolve("agent-integration.ini"), """
             Public=false
             UPnP=false
@@ -102,7 +104,7 @@ public final class ServerTestContext implements AutoCloseable {
             RCONPassword=
             Map=Muldraugh, KY
             MaxPlayers=2
-            """.formatted(mods) + "DefaultPort=" + port + "\nUDPPort=" + udpPort + "\nSeed=" + streamingSeed + "\n");
+            """.formatted(mods) + "DefaultPort=" + port + "\nUDPPort=" + udpPort + "\nSeed=" + worldSeed + "\n");
 
         if (!streamingSeed.isEmpty() && StreamingWorkload.from(settings).vehicleStress()) {
             Files.writeString(config.resolve("agent-integration_SandboxVars.lua"),
@@ -172,6 +174,12 @@ public final class ServerTestContext implements AutoCloseable {
         manifest.setProperty("server.port", Integer.toString(port));
         manifest.setProperty("server.udpPort", Integer.toString(udpPort));
         manifest.setProperty(HookProbe.VERIFY_STARTUP_HOOKS, childSettings.get(HookProbe.VERIFY_STARTUP_HOOKS));
+        if (playerAllocation) {
+            manifest.setProperty(PlayerCaptureProbe.ALLOCATION_PROPERTY, "true");
+            manifest.setProperty("playerAllocation.heapInitial", "256m");
+            manifest.setProperty("playerAllocation.heapMax", settings.getProperty("pz.it.heap", "2g"));
+            manifest.setProperty("playerAllocation.seed", worldSeed);
+        }
         if (movingLoad) manifest.setProperty(MovingObjectLoad.JFR_PROPERTY,
             settings.getProperty(MovingObjectLoad.JFR_PROPERTY, "false"));
         if (movingLoad && youngHeap != null) manifest.setProperty(MovingObjectLoad.YOUNG_HEAP_PROPERTY, youngHeap);
@@ -240,11 +248,13 @@ public final class ServerTestContext implements AutoCloseable {
         manifest.getMainAttributes().putValue("Premain-Class", PROBE);
         Path jar = directory.resolve("hook-probe.jar");
         try (var out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
-            if (Boolean.parseBoolean(settings.getProperty(PlayerCaptureProbe.PROPERTY))) {
+            boolean allocation = Boolean.parseBoolean(settings.getProperty(PlayerCaptureProbe.ALLOCATION_PROPERTY));
+            if (Boolean.parseBoolean(settings.getProperty(PlayerCaptureProbe.PROPERTY)) || allocation) {
                 Path playerTestClasses = testClasses.resolve("cloud/apocalipse/pz/agent/features/postgres/player");
                 try (var files = Files.list(playerTestClasses)) {
                     for (Path file : files.filter(path -> path.getFileName().toString()
-                            .matches("PlayerCapture(Measurement|ItemDelta)(\\$[^.]+)?\\.class")).toList()) {
+                            .matches("PlayerCapture(Measurement|ItemDelta" + (allocation ? "|Allocation" : "")
+                                + ")(\\$[^.]+)?\\.class")).toList()) {
                         addProbeClass(out, testClasses, file);
                     }
                 }

@@ -84,6 +84,14 @@ final class IntegrationLaunchSettings {
             if (configured) throw new IllegalArgumentException("Player capture measurement requires the isolated server fixture");
             settings.put(PlayerCaptureProbe.PROPERTY, "true");
         }
+        if (Boolean.parseBoolean(runner.getProperty(PlayerCaptureProbe.ALLOCATION_PROPERTY))) {
+            if (configured || streaming || settings.containsKey(PlayerCaptureProbe.PROPERTY)
+                    || Boolean.parseBoolean(runner.getProperty(RoomRegistrationProbe.PROPERTY))
+                    || runner.getProperty("pz.it.steamPeerWorkshop") != null) {
+                throw new IllegalArgumentException("Player allocation requires a dedicated isolated run");
+            }
+            settings.put(PlayerCaptureProbe.ALLOCATION_PROPERTY, "true");
+        }
         if (Boolean.parseBoolean(runner.getProperty(RoomRegistrationProbe.PROPERTY))) {
             if (configured || streaming) throw new IllegalArgumentException("Room registration requires its own isolated run");
             settings.put(RoomRegistrationProbe.PROPERTY, "true");

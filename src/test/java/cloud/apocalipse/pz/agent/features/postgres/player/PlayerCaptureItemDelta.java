@@ -44,7 +44,9 @@ public final class PlayerCaptureItemDelta {
             var restored = PlayerSnapshot.copyLive(player, tracker, character, Map.of());
 
             // Project only after the live item was restored, so any aliased mutable state is exposed.
-            var originalRows = PlayerCaptureMeasurement.project(baseline, character).rows();
+            var originalGraph = PlayerCaptureMeasurement.graph(baseline, character);
+            verifyRows(originalGraph);
+            var originalRows = PlayerDelta.index(originalGraph.rows());
             var unchangedRows = PlayerCaptureMeasurement.project(unchanged, character).rows();
             var conditionRows = PlayerCaptureMeasurement.project(conditionChanged, character).rows();
             var ageRows = PlayerCaptureMeasurement.project(ageChanged, character).rows();
@@ -84,7 +86,29 @@ public final class PlayerCaptureItemDelta {
         }
     }
 
-    private static void expectUpdate(List<PlayerDelta.Change> changes, PlayerDelta.Key key,
+    private static void verifyRows(PlayerCapture.Graph graph) {
+        boolean foundNull = false;
+        for (var row : graph.rows()) {
+            var values = row.values();
+            var schemaOrder = PlayerSchema.TABLES.get(row.table()).stream().map(PlayerSchema.Column::name).toList();
+            if (!schemaOrder.equals(List.copyOf(values.keySet()))) {
+                throw new IllegalStateException("Unexpected column order for " + row.table());
+            }
+            if (!foundNull && values.containsValue(null)) {
+                foundNull = true;
+                var cell = values.entrySet().iterator().next();
+                try {
+                    cell.setValue(cell.getValue());
+                    throw new IllegalStateException("Projected row entry must be immutable");
+                } catch (UnsupportedOperationException expected) {
+                    // Entry views must preserve the row's structural immutability.
+                }
+            }
+        }
+        if (!foundNull) throw new IllegalStateException("Expected projected row with a null column");
+    }
+
+    static void expectUpdate(List<PlayerDelta.Change> changes, PlayerDelta.Key key,
             String column, Object before, Object after) {
         if (changes.size() == 1) {
             var change = changes.getFirst();
@@ -97,7 +121,7 @@ public final class PlayerCaptureItemDelta {
             + before + " to " + after + ", observed " + changes);
     }
 
-    private static void expectNoChanges(String stage, List<PlayerDelta.Change> changes) {
+    static void expectNoChanges(String stage, List<PlayerDelta.Change> changes) {
         if (!changes.isEmpty()) throw new IllegalStateException(stage + " produced changes: " + changes);
     }
 }

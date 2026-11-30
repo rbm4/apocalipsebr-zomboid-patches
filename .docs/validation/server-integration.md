@@ -56,6 +56,7 @@ resources must exist at `pz.it.home/media`.
 | `pz.it.verifyStartupHooks` | `true`; generates the startup inventory checks. Set to `false` for a scenario-only run with strict scenario hook evidence still available. |
 | `pz.it.steamPeerWorkshop` | Optional downloaded peer mod directory (Workshop item `3847446314`). Stages it inside the isolated cache and runs the Steam peer console dispatch assertion. |
 | `pz.it.playerCapture` | `false`. Measures detached player capture, row projection and row diff using synthetic inventory and Lua data in the isolated server. |
+| `pz.it.playerAllocation` | `false`. Profiles paired idle and sustained player capture windows, with JFR and separate server/worker counters. Use a dedicated isolated run. |
 
 These are test-harness settings read only by test code. Production configuration
 continues to belong in `AgentConfiguration`. Do not pass production database or
@@ -1138,6 +1139,59 @@ zero row changes. The probe projects the detached snapshots after the live item
 has been restored to exercise snapshot isolation. The check writes
 `player-capture-item-delta.txt` and runs outside the measured workloads. It also
 compares rows before and after a round trip through the snapshot's journal serialization.
+
+### Sustained player allocation
+
+```powershell
+$fixture = @('-Pserver-integration', '-Dpz.it.playerAllocation=true', '-Dpz.it.verifyStartupHooks=false')
+mvn verify @fixture
+mvn failsafe:integration-test failsafe:verify @fixture '-Dpz.it.reportsDirectory=target/failsafe-player-allocation-repeat'
+```
+
+The second invocation reuses the packaged agent, starts a fresh server and
+retains a separate Failsafe report. Match the JAR, JDK, heap and fixture settings
+when comparing builds. Run the one-shot player capture and exact condition/age
+regression separately with `pz.it.playerCapture`.
+
+The probe uses the same original `ServerMap.preupdate()` entry point. It warms
+one idle and one loaded window, then records three idle/load pairs in a single
+isolated world with a fixed world seed. Each arm targets four seconds. The loaded arm offers a capture
+every 250 ms for a disposable offline player with 2,000 apples. Captures
+alternate between unchanged inventory and one condition edit. The server
+captures live state and a test-owned platform worker projects, indexes and
+compares the detached snapshot. It keeps one capture in flight, skips missed
+slots and leaves one cadence interval for the last job to finish. Actual elapsed
+time includes any remaining drain and the next vanilla tick. Idle windows hold
+the same fixture and baseline without requesting captures. Vanilla ticks
+continue in both arms.
+
+Four additional windows compare 250 plain apples with 250 items in a
+mixed inventory with two nested bags, 250 apples with 1,024 small player and item
+Lua values, and 250 apples with 64 opaque buffers of 4 KiB each. The fixture
+checks projected inventory and Lua counts, opaque bytes and dictionary
+provenance after a live buffer edit, and exact condition-column changes on the
+same stable item ID. Captures and comparisons use packaged production code.
+These windows exclude database calls, the production mutation queue and journal
+I/O, connected clients and server mods.
+
+Each run directory retains the recording, fixture settings, JAR hashes and CSVs.
+
+- `player-allocation-windows.csv` reports process allocation rate, server-thread
+  share, worker bytes, workload counts and allocation per capture, item and projection. GC
+  pause durations are clipped to each window. The last naturally observed
+  post-GC heap value is blank when unavailable.
+- `player-allocation-stages.csv` records per-capture elapsed time and thread
+  allocation for capture, projection, indexing and diff. It also records the
+  snapshot and graph budget estimates and projected and changed row counts.
+- `player-allocation-sites.csv` and `player-allocation-classes.csv` rank JFR
+  allocation samples by estimated bytes, with server, worker and other-thread
+  lanes. Sampling weights and cumulative JVM allocation counters are different
+  measurements. The process and thread counters include fixture and server work
+  within the measurement window.
+- `player-allocation-summary.csv` reports min, median and max across measured
+  windows. The four 250-item shapes each have one window per run. Fixture
+  correctness and evidence presence are asserted. Allocation, GC and timing
+  values are diagnostic.
 
 ## Automatically discovered hook checks
 

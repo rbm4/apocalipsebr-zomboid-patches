@@ -8,6 +8,8 @@ such as `YYYY-MM-DD-<feature>-validation.md`.
 
 [Scoped room commit A/B](2026-11-27-scoped-room-commit-validation.md) points to the workflow results for the dedicated-server Lua path with global and affected-cell ID passes.
 
+[Player capture allocation session](2026-11-30-player-capture-allocation-session.md) records the original-JAR baseline, compact snapshot changes, and validation evidence. The [next JVM allocation test plan](2026-11-30-player-jvm-allocation-test-plan.md) covers allocation attribution and sustained load.
+
 ## Historical references
 
 Pre-port audit: [2026-11-21 bot engine vanilla dependency map](2026-11-21-npc-dependency-map.md), with a hashed source/API inventory, original-JAR compile probe and required native hook contracts. Report only; no NPC port implemented.

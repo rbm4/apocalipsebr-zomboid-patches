@@ -22,8 +22,32 @@ final class PlayerCapture {
     static long skippedDuplicateItems(){return duplicateItemsSkipped.get();}
     private static final AtomicLong externalRefsSkipped=new AtomicLong();
     static long skippedExternalReferences(){return externalRefsSkipped.get();}
-    record Row(String table,Map<String,Object> values) {
-        Row { values=Collections.unmodifiableMap(new LinkedHashMap<>(values)); }
+    static final class Row {
+        private final String table;
+        private final Map<String,Object> values;
+
+        Row(String table, Map<String,Object> values) {
+            this(table, values, true);
+        }
+
+        private Row(String table, Map<String,Object> values, boolean copy) {
+            this.table = table;
+            this.values = Collections.unmodifiableMap(copy ? new LinkedHashMap<>(values) : values);
+        }
+
+        /** The capture builder relinquishes its fresh map when it publishes the row. */
+        private static Row takeOwnership(String table, LinkedHashMap<String,Object> values) {
+            return new Row(table, values, false);
+        }
+
+        public String table() { return table; }
+        public Map<String,Object> values() { return values; }
+
+        @Override public boolean equals(Object other) {
+            return other instanceof Row row && Objects.equals(table, row.table) && values.equals(row.values);
+        }
+        @Override public int hashCode() { return 31 * Objects.hashCode(table) + values.hashCode(); }
+        @Override public String toString() { return "Row[table=" + table + ", values=" + values + "]"; }
     }
     record ItemFailure(String code,String fullType,int nativeId,String detail) {}
     record Graph(UUID snapshot,UUID character,Instant capturedAt,List<Row> rows,List<String> issues,List<ItemFailure> itemFailures,
@@ -179,9 +203,9 @@ final class PlayerCapture {
         for(var reference:references) {
             UUID target=itemIds.get(reference.target());
             if(target==null)target=ownedIds.get(reference.target());
-            Row row=rows.get(reference.row());Map<String,Object> values=new LinkedHashMap<>(row.values());
+            Row row=rows.get(reference.row());var values=new LinkedHashMap<>(row.values());
             if(target==null){values.put("value_kind","null");externalRefsSkipped.incrementAndGet();}
-            values.put("reference_object_id",target);rows.set(reference.row(),new Row(row.table(),values));
+            values.put("reference_object_id",target);rows.set(reference.row(),Row.takeOwnership(row.table(),values));
         }
         check();
         return new Graph(snapshot,character,captured,rows,issues,itemFailures,bytes,objects,itemIds.size(),containers,edges);
@@ -553,7 +577,7 @@ final class PlayerCapture {
     }
     private void completeRow(String table, Function<String, Object> source) {
         var columns = PlayerSchema.TABLES.get(table);
-        Map<String, Object> values = LinkedHashMap.newLinkedHashMap(columns.size());
+        var values = LinkedHashMap.<String,Object>newLinkedHashMap(columns.size());
         bytes+=512; // Conservative accounting for row/map/object overhead, not just wire bytes.
         for(var column:columns) {
             Object value=column.name().equals("snapshot_id") ? snapshot : source.apply(column.name());
@@ -570,6 +594,6 @@ final class PlayerCapture {
             bytes+=64+(value instanceof String text?text.length()*2:value instanceof byte[] array?array.length:0);
             values.put(column.name(),value);
         }
-        rows.add(new Row(table,values)); check();
+        rows.add(Row.takeOwnership(table,values)); check();
     }
 }
