@@ -8,12 +8,17 @@ import cloud.apocalipse.pz.api.peer.PeerEvents;
 import cloud.apocalipse.pz.api.peer.PeerMessage;
 import cloud.apocalipse.pz.api.peer.ZombieSyncBatch;
 import cloud.apocalipse.pz.api.events.LocalZombieUpdate;
+import java.io.File;
+import java.net.JarURLConnection;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class SteamPeerCommandIdTest {
     private static final String POSITION = "player.positionV1";
@@ -170,12 +175,39 @@ class SteamPeerCommandIdTest {
         return new SteamPeerPayload.Frame(sequence, command, null, new byte[] {1});
     }
 
-    @Test void armedDiagnosticCarriesZombieBatchesAndLegacyPlayerTextOnTheSameRoute() {
+    @Test void armedDiagnosticCarriesZombieBatchesAndLegacyPlayerTextOnTheSameRoute(@TempDir Path directory)
+            throws Exception {
+        var zombieState = getClass().getClassLoader().getResource("zombie/network/NetworkVariables$ZombieState.class");
+        assertNotNull(zombieState);
+        var archive = assertInstanceOf(JarURLConnection.class, zombieState.openConnection());
+        Path originalJar = Path.of(archive.getJarFileURL().toURI());
+        // Put the signed game classes ahead of the unsigned zombie.network test doubles.
+        String classpath = originalJar + File.pathSeparator
+            + System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        Path log = directory.resolve("armed-diagnostic.log");
+        var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            "-cp", classpath, ArmedDiagnosticFixture.class.getName())
+            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertTrue(child.waitFor(20, TimeUnit.SECONDS), () -> "Armed diagnostic timed out: " + log);
+            assertEquals(0, child.exitValue(), Files.readString(log));
+        } finally {
+            if (child.isAlive()) child.destroyForcibly();
+        }
+    }
+
+    public static final class ArmedDiagnosticFixture {
+        public static void main(String[] args) {
+            verifyArmedDiagnostic();
+        }
+    }
+
+    private static void verifyArmedDiagnostic() {
+        var record = ByteBuffer.allocate(ZombieSyncBatch.RECORD_BYTES);
+        ZombieSyncBatch.write(record, new LocalZombieUpdate((short) 42, 0, 1, 2, 0, 0, true, false));
         var stats = new SteamPeerStreamProbe.ZombieStreamStats();
         var sender = new SteamPeerPayloadWorker(false, parked());
         var receiver = new SteamPeerPayloadWorker(true, parked(), stats::record);
-        var record = ByteBuffer.allocate(ZombieSyncBatch.RECORD_BYTES);
-        ZombieSyncBatch.write(record, new LocalZombieUpdate((short) 42, 0, 1, 2, 0, 0, true, false));
         try (var zombies = PeerEvents.sendLatestBytes(ZombieSyncBatch.COMMAND, 20, tick -> List.of(record.array()));
              var other = PeerEvents.sendLatestBytes(BATCH, 20, tick -> List.of(new byte[]{1}))) {
             long now = System.nanoTime();
