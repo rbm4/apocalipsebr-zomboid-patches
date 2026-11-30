@@ -35,12 +35,18 @@ public final class ChunkDownloadBurst {
     private final ConcurrentLinkedQueue<Fragment> received = new ConcurrentLinkedQueue<>();
     private final Map<Integer, Expected> pending = new HashMap<>();
     private final Map<Integer, Assembly> assembling = new HashMap<>();
-    private final StringBuilder csv = new StringBuilder("request,lane,wx,wy,bytes,fragments,update_ns,delivery_ns,serialize_ns\n");
+    private final StringBuilder csv = new StringBuilder("request,lane,wx,wy,bytes,fragments,update_ns,delivery_ns,serialize_ns,serialize_calls\n");
     private final String report;
+    private final boolean checkCommittedSquare;
     private final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
 
     ChunkDownloadBurst(String report) {
+        this(report, false);
+    }
+
+    ChunkDownloadBurst(String report, boolean checkCommittedSquare) {
         this.report = report;
+        this.checkCommittedSquare = checkCommittedSquare;
     }
 
     void start(ServerMap map, List<StreamingWorkload.Position> positions) throws IOException {
@@ -58,10 +64,17 @@ public final class ChunkDownloadBurst {
                 int wy = location.chunkY();
                 var chunk = map.getChunk(wx, wy);
                 require(chunk != null && chunk.loaded, "Missing loaded probe chunk " + wx + "," + wy);
-                var oracle = new ClientChunkRequest.Chunk();
-                oracle.bb = ByteBuffer.allocate(65_536);
-                chunk.SaveLoadedChunk(oracle, new CRC32());
-                byte[] bytes = Arrays.copyOf(oracle.bb.array(), oracle.bb.position());
+                ByteBuffer expected;
+                if (checkCommittedSquare) {
+                    expected = ByteBuffer.allocate(262_144);
+                    chunk.getGridSquare(0, 0, 0).save(expected, null, false);
+                } else {
+                    var oracle = new ClientChunkRequest.Chunk();
+                    oracle.bb = ByteBuffer.allocate(65_536);
+                    chunk.SaveLoadedChunk(oracle, new CRC32());
+                    expected = oracle.bb;
+                }
+                byte[] bytes = Arrays.copyOf(expected.array(), expected.position());
 
                 var request = batch.getChunk();
                 request.wx = wx;
@@ -114,11 +127,11 @@ public final class ChunkDownloadBurst {
             packet.get(assembly.bytes, offset, count);
             assembly.seen[index] = true;
             if (++assembly.count == parts) {
-                verifyChunk(assembly.bytes, expected.bytes, request);
+                int decodedBytes = verifyChunk(assembly.bytes, expected.bytes, request);
                 csv.append(request).append(',').append(expected.lane).append(',').append(expected.wx).append(',')
-                    .append(expected.wy).append(',').append(expected.bytes.length).append(',').append(parts).append(',')
+                    .append(expected.wy).append(',').append(decodedBytes).append(',').append(parts).append(',')
                     .append(expected.updateNanos).append(',').append(fragment.sentAt() - expected.started).append(',')
-                    .append(expected.serializeNanos).append('\n');
+                    .append(expected.serializeNanos).append(',').append(expected.serializeCalls).append('\n');
                 assembling.remove(request);
                 pending.remove(request);
             }
@@ -144,7 +157,9 @@ public final class ChunkDownloadBurst {
 
     public static void finishSerializationSample(int request, long started) {
         if (started != 0) {
-            MEASURED_BURST.get().pending.get(request).serializeNanos += System.nanoTime() - started;
+            var expected = MEASURED_BURST.get().pending.get(request);
+            expected.serializeNanos += System.nanoTime() - started;
+            expected.serializeCalls++;
         }
     }
 
@@ -158,21 +173,44 @@ public final class ChunkDownloadBurst {
         }
     }
 
-    private static void verifyChunk(byte[] compressed, byte[] expected, int request) throws Exception {
-        byte[] bytes = new byte[expected.length + 1];
+    private int verifyChunk(byte[] compressed, byte[] expected, int request) throws Exception {
+        byte[] bytes;
+        int length;
         try (var inflater = new Inflater()) {
             inflater.setInput(compressed);
-            int size = inflater.inflate(bytes);
-            require(inflater.finished() && inflater.getRemaining() == 0 && size == expected.length,
+            byte[] envelope = new byte[HEADER_SIZE];
+            require(inflater.inflate(envelope) == HEADER_SIZE, "Missing chunk envelope for " + request);
+            length = ByteBuffer.wrap(envelope).getInt(5);
+            require(length >= HEADER_SIZE && length <= 8 * 1024 * 1024, "Invalid chunk size for " + request);
+            bytes = Arrays.copyOf(envelope, length + 1);
+            int offset = HEADER_SIZE;
+            while (!inflater.finished() && offset < bytes.length) {
+                int size = inflater.inflate(bytes, offset, bytes.length - offset);
+                if (size == 0) break;
+                offset += size;
+            }
+            require(inflater.finished() && inflater.getRemaining() == 0 && offset == length,
                 "Chunk length or deflate stream changed for " + request);
         }
         var header = ByteBuffer.wrap(bytes);
         var crc = new CRC32();
-        crc.update(bytes, HEADER_SIZE, expected.length - HEADER_SIZE);
-        require(header.get() == 0 && header.getInt() == 251 && header.getInt() == expected.length
+        crc.update(bytes, HEADER_SIZE, length - HEADER_SIZE);
+        require(header.get() == 0 && header.getInt() == 251 && header.getInt() == length
             && header.getLong() == crc.getValue(), "Invalid vanilla chunk envelope for " + request);
-        require(Arrays.equals(bytes, 0, expected.length, expected, 0, expected.length),
-            "Payload differs from the original owner-thread serializer for request " + request);
+        if (checkCommittedSquare) {
+            boolean found = false;
+            for (int offset = HEADER_SIZE; offset + expected.length <= length; offset++) {
+                if (Arrays.equals(bytes, offset, offset + expected.length, expected, 0, expected.length)) {
+                    found = true;
+                    break;
+                }
+            }
+            require(found, "Download is missing the committed native square record for request " + request);
+        } else {
+            require(length == expected.length && Arrays.equals(bytes, 0, length, expected, 0, expected.length),
+                "Payload differs from the original owner-thread serializer for request " + request);
+        }
+        return length;
     }
 
     private static void require(boolean condition, String message) {
@@ -190,6 +228,7 @@ public final class ChunkDownloadBurst {
         long started;
         long updateNanos;
         long serializeNanos;
+        int serializeCalls;
 
         Expected(int lane, int wx, int wy, byte[] bytes, Thread worker) {
             this.lane = lane;

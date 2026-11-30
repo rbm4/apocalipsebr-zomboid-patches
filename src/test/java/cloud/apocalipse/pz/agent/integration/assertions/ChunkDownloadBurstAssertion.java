@@ -36,7 +36,7 @@ public final class ChunkDownloadBurstAssertion implements ServerAssertion {
         boolean fragmented = false;
         for (String row : rows.subList(1, rows.size())) {
             var fields = row.split(",");
-            assertEquals(9, fields.length);
+            assertEquals(10, fields.length);
             int request = Integer.parseInt(fields[0]);
             assertTrue(request >= 0 && request < rows.size() - 1, row);
             assertEquals(request / ChunkDownloadBurst.CHUNKS_PER_LANE, Integer.parseInt(fields[1]), row);
@@ -45,6 +45,7 @@ public final class ChunkDownloadBurstAssertion implements ServerAssertion {
             fragmented |= Integer.parseInt(fields[5]) > 1;
             assertTrue(Long.parseLong(fields[6]) > 0 && Long.parseLong(fields[7]) > 0
                 && Long.parseLong(fields[8]) > 0, row);
+            assertEquals(1, Integer.parseInt(fields[9]), row);
             var position = new StreamingWorkload.Position(Integer.parseInt(fields[2]), Integer.parseInt(fields[3]));
             assertNull(requests.put(request, new Sample(position, bytes)), row);
         }

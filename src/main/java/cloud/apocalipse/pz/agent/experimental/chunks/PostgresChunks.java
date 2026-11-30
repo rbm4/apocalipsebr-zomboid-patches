@@ -11,18 +11,25 @@ import zombie.network.ClientChunkRequest;
 public final class PostgresChunks {
     private static String dataset;
     private static boolean squareBackedReads;
+    private static boolean squareDownloads;
 
     private PostgresChunks() {
     }
 
-    static void initialize(String configuredDataset, boolean readSquares) {
+    static void initialize(String configuredDataset, boolean readSquares, boolean downloadSquares) {
         dataset = configuredDataset;
         squareBackedReads = readSquares;
+        squareDownloads = downloadSquares;
+        if (readSquares) ChunkCaptureOrder.initialize();
     }
 
     public static boolean loadChunk(IsoChunk chunk, int wx, int wy, ByteBuffer pending) throws IOException {
-        if (pending != null) return chunk.LoadChunk(wx, wy, pending);
-        if (squareBackedReads) return PostgresChunkSquares.load(dataset, chunk, wx, wy);
+        if (pending != null) {
+            boolean loaded = chunk.LoadChunk(wx, wy, pending);
+            if (loaded && squareDownloads) PostgresChunkDownloads.loaded(chunk, false);
+            return loaded;
+        }
+        if (squareBackedReads) return PostgresChunkSquares.load(dataset, chunk, wx, wy, squareDownloads);
         return chunk.LoadChunk(wx, wy, read(wx, wy));
     }
 
@@ -36,6 +43,24 @@ public final class PostgresChunks {
         }
         return chunk.bb;
     }
+
+    public static ByteBuffer downloadSquares(ClientChunkRequest.Chunk chunk) {
+        PostgresChunkDownloads.beginRequest();
+        if (chunk.bb != null) return chunk.bb;
+        try {
+            ByteBuffer payload = PostgresChunkSquares.download(dataset, chunk.wx, chunk.wy);
+            if (payload == null) PostgresChunkDownloads.retry(chunk.wx, chunk.wy);
+            else {
+                chunk.bb = payload.position(payload.limit());
+                PostgresChunkDownloads.ownBuffer(payload);
+            }
+        } catch (IOException failure) {
+            PostgresChunkDownloads.retry(chunk.wx, chunk.wy);
+        }
+        return chunk.bb;
+    }
+
+    static boolean squareDownloadsEnabled() { return squareDownloads; }
 
     private static ByteBuffer read(int wx, int wy) throws IOException {
         try (var connection = PostgresRuntime.borrowBackground();
@@ -75,9 +100,9 @@ public final class PostgresChunks {
             write.setInt(3, chunk.wy);
             write.setBytes(4, payload);
             write.executeUpdate();
-            boolean published = squareBackedReads && PostgresChunkSquares.publish(connection, dataset, chunk, payload);
+            var publication = squareBackedReads ? PostgresChunkSquares.publish(connection, dataset, chunk, payload) : null;
             connection.commit();
-            if (published) PostgresChunkSquares.recordPublication();
+            if (publication != null) publication.committed();
         } catch (SQLException failure) {
             throw unavailable("write", chunk.wx, chunk.wy, failure);
         }

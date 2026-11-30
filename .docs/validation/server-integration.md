@@ -1098,6 +1098,32 @@ disk/generation cycle and is not a matched PostgreSQL blob comparison.
 The square read fixture has no live clients and does not measure the
 potential savings from changing unload serialization.
 
+### PostgreSQL download burst
+
+The isolated migration scenario enables the default-off PostgreSQL download
+switch for its second streaming cycle. A recorded-peer fixture changes one
+square in each of eight already published chunks and calls the native square
+hot-save notification. It waits for the incremental writer to commit before
+starting 30 connections with eight requests each. There is no native
+checkpoint between those edits and the burst.
+
+The fixture reassembles each native `SentChunk` stream, validates its
+version, length and CRC, and checks that it contains the exact modified
+native square bytes. Unrelated live square state can differ from the
+committed checkpoint. Only `PlayerDownloadServer.update()` is included in
+the main-thread serialization count. The JDBC-backed packets must make
+zero `SaveLoadedChunk()` calls there. The fixture also checks that returning
+the payloads does not grow the vanilla request-buffer pool.
+
+On Windows with Java 25, original 42.22.2 and PostgreSQL 17.6,
+`run-13381230682919971878` delivered all 240 payloads with zero
+server-thread `SaveLoadedChunk()` calls and no pool growth. The 30 server
+updates totaled 1.31 ms. Delivery p95 was 99.65 ms and the maximum was
+103.48 ms, including worker queueing, database work and packet assembly in
+the recording-peer fixture. The run also passed all 1,280 square-backed
+map reloads and graceful shutdown. This is a hot-coordinate burst across
+eight chunks, with no connected vanilla client or forced database failure.
+
 ## Live chunk storage A/B benchmark
 
 One Failsafe test drives the same native streaming fixture with the shaded

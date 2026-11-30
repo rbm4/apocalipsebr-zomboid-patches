@@ -24,10 +24,11 @@ public final class ChunkSquareMutations {
     private static final int QUEUE_CAPACITY = 128;
     private static final int BATCH_SIZE = 32;
     private static final String UPSERT = """
-        INSERT INTO apocbr_world.chunk_square_mutations AS previous (dataset, x, y, z, payload)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (dataset, wx, wy, x, y, z) DO UPDATE SET payload = EXCLUDED.payload
-        WHERE previous.payload IS DISTINCT FROM EXCLUDED.payload
+        INSERT INTO apocbr_world.chunk_square_mutations AS previous (dataset, x, y, z, payload, captured_order)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (dataset, wx, wy, x, y, z) DO UPDATE SET
+            payload = EXCLUDED.payload, captured_order = EXCLUDED.captured_order
+        WHERE previous.captured_order < EXCLUDED.captured_order
         """;
 
     private static final LinkedHashMap<IsoGridSquare, Short> DIRTY = new LinkedHashMap<>();
@@ -44,7 +45,7 @@ public final class ChunkSquareMutations {
 
     private ChunkSquareMutations() { }
 
-    private record Change(int x, int y, int z, byte[] payload, long capturedAt) { }
+    private record Change(int x, int y, int z, byte[] payload, long capturedAt, long order) { }
 
     /** Owner-side counters are sampled by the isolated fixture on the owner thread. */
     public record Stats(long marks, long captured, long captureNanos, long maxCaptureNanos, long bytes, long gaps,
@@ -126,7 +127,7 @@ public final class ChunkSquareMutations {
                 payload = Arrays.copyOf(BUFFER.array(), BUFFER.position());
                 bytes += payload.length;
             }
-            if (QUEUE.offer(new Change(x, y, z, payload, System.nanoTime()))) captured++;
+            if (QUEUE.offer(new Change(x, y, z, payload, System.nanoTime(), ChunkCaptureOrder.next()))) captured++;
             else gaps++;
         } catch (IOException | RuntimeException failure) {
             gaps++;
@@ -175,6 +176,7 @@ public final class ChunkSquareMutations {
                 query.setInt(3, change.y());
                 query.setInt(4, change.z());
                 query.setBytes(5, change.payload());
+                query.setLong(6, change.order());
                 query.addBatch();
             }
             query.executeBatch();

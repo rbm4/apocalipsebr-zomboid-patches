@@ -81,6 +81,7 @@ public final class StreamingProbe {
     private static ChunkDownloadBurst downloadBurst;
     private static ChunkDownloadModData downloadModData;
     private static ChunkSquareMutationProbe squareMutationProbe;
+    private static ChunkDatabaseDownloadProbe databaseDownloadProbe;
     private static boolean compareVehicleCadence;
     private static boolean profileChunkLifecycle;
     private static long nextRequestPoll;
@@ -158,7 +159,7 @@ public final class StreamingProbe {
         builder = UnloadSamplingProbe.configure(builder);
         builder = BucketUnloadProbe.configure(builder);
         if (AgentConfiguration.chunkSquareMutationsEnabled()) builder = ChunkSquareLoadProbe.configure(builder);
-        if (Boolean.getBoolean(ChunkDownloadBurst.PROPERTY)) {
+        if (Boolean.getBoolean(ChunkDownloadBurst.PROPERTY) || AgentConfiguration.postgresChunkDownloadsEnabled()) {
             builder = builder.type(named(CHUNK)).transform((dynamic, type, loader, module, domain) -> dynamic
                 .visit(Advice.to(ChunkDownloadBurst.SerializationTiming.class).on(named("SaveLoadedChunk")
                     .and(hasDescriptor("(Lzombie/network/ClientChunkRequest$Chunk;Ljava/util/zip/CRC32;)V")))));
@@ -466,7 +467,7 @@ public final class StreamingProbe {
             boolean waitForMovingLoad = movingLoad != null && !movingLoad.finished();
             if (waitForMovingLoad && cycle.loaded != 0) movingLoad.drive();
             if (cycle.holdFrames < workload.holdFrames() || waitForTelemetry || waitForMovingLoad || downloadBurst != null
-                    || squareMutationProbe != null) {
+                    || squareMutationProbe != null || databaseDownloadProbe != null) {
                 // Native relevance is cleared by preupdate. Renew before postupdate can cancel loading.
                 renewRelevance(map, cycle.cells);
             } else {
@@ -519,6 +520,13 @@ public final class StreamingProbe {
                 if (cycle.index == 0 && AgentConfiguration.chunkSquareMutationsEnabled()) {
                     if (cycle.holdFrames == 0) squareMutationProbe = new ChunkSquareMutationProbe(map, cycle.cells.getLast());
                     if (squareMutationProbe != null && squareMutationProbe.sample(directory)) squareMutationProbe = null;
+                }
+                if (cycle.index == 1 && AgentConfiguration.postgresChunkDownloadsEnabled()) {
+                    if (cycle.holdFrames == 0) databaseDownloadProbe = new ChunkDatabaseDownloadProbe(cycle.cells.getFirst());
+                    if (databaseDownloadProbe != null && databaseDownloadProbe.sample(map, directory)) {
+                        databaseDownloadProbe.close();
+                        databaseDownloadProbe = null;
+                    }
                 }
                 if (cycle.index == 0 && Boolean.getBoolean(ChunkDownloadBurst.PROPERTY)) {
                     if (cycle.holdFrames == 0) {
@@ -720,6 +728,10 @@ public final class StreamingProbe {
     }
 
     private static void failed(Exception failure) {
+        if (databaseDownloadProbe != null) {
+            databaseDownloadProbe.close();
+            databaseDownloadProbe = null;
+        }
         if (downloadModData != null) {
             downloadModData.close();
             downloadModData = null;

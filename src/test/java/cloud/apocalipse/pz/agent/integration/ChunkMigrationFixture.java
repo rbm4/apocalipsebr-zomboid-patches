@@ -48,6 +48,7 @@ public final class ChunkMigrationFixture {
         configurePostgres(runner, child);
         child.put(AgentConfiguration.CHUNK_OBJECT_MUTATIONS_PROPERTY, "true");
         child.put(AgentConfiguration.CHUNK_SQUARE_MUTATIONS_PROPERTY, "true");
+        child.put(AgentConfiguration.POSTGRES_CHUNK_DOWNLOADS_PROPERTY, "true");
     }
 
     private static void configurePostgres(Properties runner, Map<String, String> child) {
@@ -163,6 +164,14 @@ public final class ChunkMigrationFixture {
                 }
             }
         }
+        var downloaded = Files.readAllLines(server.directory().resolve("chunk-database-download.csv"));
+        assertEquals(241, downloaded.size());
+        var requestIds = new HashSet<Integer>();
+        for (String row : downloaded.subList(1, downloaded.size())) {
+            String[] fields = row.split(",");
+            assertTrue(requestIds.add(Integer.parseInt(fields[0])), row);
+            assertEquals(0, Integer.parseInt(fields[9]), "PostgreSQL hit serialized on the server thread: " + row);
+        }
         var loads = Files.readAllLines(server.directory().resolve("chunk-square-loads.csv")).getLast().split(",");
         long nativeLoads = Long.parseLong(loads[0]);
         long squareLoads = Long.parseLong(loads[1]);
@@ -210,6 +219,10 @@ public final class ChunkMigrationFixture {
             assertTrue(rows.next());
             assertEquals(4, rows.getInt(1));
             assertEquals("V4__chunk_square_baselines.sql", rows.getString(2));
+            assertEquals(64, rows.getInt(3));
+            assertTrue(rows.next());
+            assertEquals(5, rows.getInt(1));
+            assertEquals("V5__chunk_download_order.sql", rows.getString(2));
             assertEquals(64, rows.getInt(3));
             assertFalse(rows.next());
         }

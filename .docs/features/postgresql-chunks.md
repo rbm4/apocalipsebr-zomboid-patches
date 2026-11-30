@@ -139,6 +139,38 @@ pending layouts. The JDBC writer streams slices from the existing detached
 save payload and limits each insert batch to 64 records. There is no retained
 chunk payload cache in the JVM. The derived path is capped at 8 MiB per chunk.
 
-The V3 mutation rows remain observations. They are not merged into the V4
+With the download switch off, the V3 mutation rows remain observations. They are not merged into the V4
 published revision. The full native serialization at unload still runs and
 client downloads use their existing source-selection path.
+
+## PostgreSQL-backed player downloads
+
+The production agent registers this experimental path. Enable it with
+`-Dapocbr.experimental.postgresChunkDownloads.enabled=true` alongside the
+PostgreSQL chunk and square mutation switches. The download switch defaults
+off. Provision the database outside the game and use the existing separate
+migration-owner and engine connection settings.
+
+A loaded chunk with a published square baseline bypasses the vanilla
+`SaveLoadedChunk()` call in `PlayerDownloadServer.update()`. The existing
+per-connection worker acquires the committed baseline and newer captured
+square records in one repeatable-read transaction, assembles native
+251-format bytes, updates level masks, length and CRC, and uses the
+existing CRC comparison, compression and packet transport. Workers have
+no reference to the live world and retain no chunk payload cache.
+The server thread keeps only weak per-incarnation publication markers.
+
+V5 adds one ordering domain for native checkpoints and incremental square
+records. A PostgreSQL sequence reserves a process epoch at startup. Square
+overlays are eligible only if their order follows the checkpoint, and a
+successful checkpoint also advances that boundary when the full blob bytes
+are identical. The enabled map loader uses the same committed view.
+A pending native save takes priority during map reload.
+
+An initial loaded chunk without a usable published baseline can still use
+the native snapshot path. A worker database miss or I/O failure requeues
+through the native pending path and requests a native snapshot on retry.
+The full blob is a compatibility fallback for a missing or invalid derived
+baseline. Mutation coverage is still limited to the installed hooks, so a
+committed view may lag live state. The current rollout keeps the full native
+save path as the reconciliation checkpoint.
