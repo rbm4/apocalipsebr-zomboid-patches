@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.integration;
 
 import cloud.apocalipse.pz.agent.integration.probe.HookProbe;
+import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
 
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
 import cloud.apocalipse.pz.agent.integration.probe.MovingObjectLoad;
@@ -239,18 +240,31 @@ public final class ServerTestContext implements AutoCloseable {
         manifest.getMainAttributes().putValue("Premain-Class", PROBE);
         Path jar = directory.resolve("hook-probe.jar");
         try (var out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
+            if (Boolean.parseBoolean(settings.getProperty(PlayerCaptureProbe.PROPERTY))) {
+                Path playerTestClasses = testClasses.resolve("cloud/apocalipse/pz/agent/features/postgres/player");
+                try (var files = Files.list(playerTestClasses)) {
+                    for (Path file : files.filter(path -> path.getFileName().toString()
+                            .matches("PlayerCapture(Measurement|ItemDelta)(\\$[^.]+)?\\.class")).toList()) {
+                        addProbeClass(out, testClasses, file);
+                    }
+                }
+            }
             for (Path directory : packages) {
                 try (var files = Files.walk(directory)) {
                     for (Path file : files.filter(path -> path.toString().endsWith(".class")
                             && !path.getFileName().toString().endsWith("Assertion.class")).toList()) {
-                        out.putNextEntry(new JarEntry(testClasses.relativize(file).toString().replace('\\', '/')));
-                        Files.copy(file, out);
-                        out.closeEntry();
+                        addProbeClass(out, testClasses, file);
                     }
                 }
             }
         }
         return jar;
+    }
+
+    private static void addProbeClass(JarOutputStream out, Path testClasses, Path file) throws IOException {
+        out.putNextEntry(new JarEntry(testClasses.relativize(file).toString().replace('\\', '/')));
+        Files.copy(file, out);
+        out.closeEntry();
     }
 
     /** No destructive cleanup: cache/world/logs stay under target for diagnosis. */

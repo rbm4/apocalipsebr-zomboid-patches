@@ -1,0 +1,87 @@
+package cloud.apocalipse.pz.agent.features.postgres.player;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+/** Exercises the packaged capture and row diff using two identical native items. */
+public final class PlayerCaptureItemDelta {
+    public static final String REPORT = "player-capture-item-delta.txt";
+    private static final int INITIAL_CONDITION = 5;
+    private static final float INITIAL_AGE = 1.0f;
+
+    private PlayerCaptureItemDelta() { }
+
+    public static void run(Path directory) throws IOException {
+        UUID character = UUID.randomUUID();
+        var player = PlayerCaptureMeasurement.createPlayer(character);
+        try {
+            var target = PlayerCaptureMeasurement.addApple(player, 1);
+            var sibling = PlayerCaptureMeasurement.addApple(player, 2);
+            for (var item : List.of(target, sibling)) {
+                item.setCondition(INITIAL_CONDITION, false);
+                item.setAge(INITIAL_AGE);
+            }
+
+            var tracker = new PlayerSnapshot.ItemTracker(player);
+            var baseline = PlayerSnapshot.copyLive(player, tracker, character, Map.of());
+            var unchanged = PlayerSnapshot.copyLive(player, tracker, character, Map.of());
+
+            target.setCondition(INITIAL_CONDITION - 1, false);
+            var conditionChanged = PlayerSnapshot.copyLive(player, tracker, character, Map.of());
+            target.setAge(INITIAL_AGE + 0.5f);
+            var ageChanged = PlayerSnapshot.copyLive(player, tracker, character, Map.of());
+            target.setCondition(INITIAL_CONDITION, false);
+            target.setAge(INITIAL_AGE);
+            var restored = PlayerSnapshot.copyLive(player, tracker, character, Map.of());
+
+            // Project only after the live item was restored, so any aliased mutable state is exposed.
+            var originalRows = PlayerCaptureMeasurement.project(baseline, character).rows();
+            var unchangedRows = PlayerCaptureMeasurement.project(unchanged, character).rows();
+            var conditionRows = PlayerCaptureMeasurement.project(conditionChanged, character).rows();
+            var ageRows = PlayerCaptureMeasurement.project(ageChanged, character).rows();
+            var restoredRows = PlayerCaptureMeasurement.project(restored, character).rows();
+            expectNoChanges("unchanged capture", PlayerDelta.diff(originalRows, unchangedRows));
+
+            Object itemId = originalRows.values().stream()
+                .filter(row -> Objects.equals(row.get("native_id"), target.getID()))
+                .map(row -> row.get("id")).findFirst().orElseThrow();
+            expectUpdate(PlayerDelta.diff(originalRows, conditionRows),
+                new PlayerDelta.Key("item", List.of(itemId)), "condition", INITIAL_CONDITION, INITIAL_CONDITION - 1);
+            expectUpdate(PlayerDelta.diff(conditionRows, ageRows),
+                new PlayerDelta.Key("food_state", List.of(itemId)), "age", INITIAL_AGE, INITIAL_AGE + 0.5f);
+            expectNoChanges("restored item state", PlayerDelta.diff(originalRows, restoredRows));
+
+            Files.write(directory.resolve(REPORT), List.of(
+                "nativeItemId=" + target.getID(),
+                "itemId=" + itemId,
+                "unchangedCapture=0 changed rows",
+                "item.condition=5 -> 4",
+                "food_state.age=1.0 -> 1.5",
+                "restoredCapture=0 changed rows"));
+        } finally {
+            PlayerRuntime.discard(player);
+        }
+    }
+
+    private static void expectUpdate(List<PlayerDelta.Change> changes, PlayerDelta.Key key,
+            String column, Object before, Object after) {
+        if (changes.size() == 1) {
+            var change = changes.getFirst();
+            if (key.equals(change.key()) && !change.replace() && change.columns().equals(List.of(column))
+                    && change.before() != null && change.after() != null
+                    && Objects.equals(before, change.before().get(column))
+                    && Objects.equals(after, change.after().get(column))) return;
+        }
+        throw new IllegalStateException("Expected one update to " + key + "." + column + " from "
+            + before + " to " + after + ", observed " + changes);
+    }
+
+    private static void expectNoChanges(String stage, List<PlayerDelta.Change> changes) {
+        if (!changes.isEmpty()) throw new IllegalStateException(stage + " produced changes: " + changes);
+    }
+}

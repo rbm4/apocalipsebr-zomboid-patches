@@ -3,6 +3,7 @@ package cloud.apocalipse.pz.agent.integration;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.experimental.worldsimulation.WorldSimulation;
 import cloud.apocalipse.pz.agent.integration.probe.RoomRegistrationProbe;
+import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
 import cloud.apocalipse.pz.agent.integration.probe.HookProbe;
 import cloud.apocalipse.pz.agent.integration.probe.MovingObjectLoad;
@@ -79,6 +80,10 @@ final class IntegrationLaunchSettings {
             throw new IllegalArgumentException("The moving-object scenario requires -Dpz.it.streaming=true");
         }
         boolean configured = Boolean.parseBoolean(runner.getProperty(TASK_CONFIGURATION, "false"));
+        if (Boolean.parseBoolean(runner.getProperty(PlayerCaptureProbe.PROPERTY))) {
+            if (configured) throw new IllegalArgumentException("Player capture measurement requires the isolated server fixture");
+            settings.put(PlayerCaptureProbe.PROPERTY, "true");
+        }
         if (Boolean.parseBoolean(runner.getProperty(RoomRegistrationProbe.PROPERTY))) {
             if (configured || streaming) throw new IllegalArgumentException("Room registration requires its own isolated run");
             settings.put(RoomRegistrationProbe.PROPERTY, "true");

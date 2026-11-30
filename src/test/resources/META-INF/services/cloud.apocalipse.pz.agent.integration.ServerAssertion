@@ -2,5 +2,7 @@ cloud.apocalipse.pz.agent.integration.assertions.StreamingLifecycleAssertion
 cloud.apocalipse.pz.agent.experimental.worldsimulation.WorldSimulationAssertion
 cloud.apocalipse.pz.agent.integration.assertions.MovingObjectLoadAssertion
 cloud.apocalipse.pz.agent.integration.assertions.RoomRegistrationAssertion
+cloud.apocalipse.pz.agent.integration.assertions.PlayerCaptureMeasurementAssertion
+cloud.apocalipse.pz.agent.integration.assertions.PlayerCaptureItemDeltaAssertion
 
 cloud.apocalipse.pz.agent.integration.assertions.SteamPeerWorkshopAssertion

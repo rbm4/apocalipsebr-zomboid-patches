@@ -55,6 +55,7 @@ resources must exist at `pz.it.home/media`.
 | `pz.it.useTaskConfiguration` | `false`; when `true`, forwards explicit runner `apocbr.*` properties and recognized service environment settings to the child |
 | `pz.it.verifyStartupHooks` | `true`; generates the startup inventory checks. Set to `false` for a scenario-only run with strict scenario hook evidence still available. |
 | `pz.it.steamPeerWorkshop` | Optional downloaded peer mod directory (Workshop item `3847446314`). Stages it inside the isolated cache and runs the Steam peer console dispatch assertion. |
+| `pz.it.playerCapture` | `false`. Measures detached player capture, row projection and row diff using synthetic inventory and Lua data in the isolated server. |
 
 These are test-harness settings read only by test code. Production configuration
 continues to belong in `AgentConfiguration`. Do not pass production database or
@@ -1100,6 +1101,42 @@ assertion requires the original three global validations and final global
 rebuild on direct calls in all arms. Scoped Lua growth must run zero global
 passes. The assertion also verifies the transformed original-JAR call sites.
 There is no wall-clock pass threshold.
+
+## Player capture measurements
+
+```powershell
+mvn verify -Pserver-integration "-Dpz.it.playerCapture=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+The test probe runs after readiness from the original `ServerMap.preupdate()` on
+the server thread. It reconstructs disposable offline players and uses the
+packaged live snapshot, item tracker, relational projection and row diff.
+The fixture uses vanilla `Base.Apple` items and nested player Lua modData with
+distinct text values. The CSV includes an empty baseline, inventory-only cases
+with 250, 2,000 and 4,000 items, a modData-only case with 1,024 text values, and
+a combined case. The warmup is recorded separately. Each case compares a baseline
+with a fresh capture after adding a synthetic player modData marker. Temporary
+players are discarded before the probe finishes. No login, mods, Steam, Workshop,
+or PostgreSQL services are needed. The scenario uses the isolated fixture.
+
+`player-capture.csv` reports elapsed nanoseconds, JVM thread-allocated bytes,
+snapshot and graph budget estimates, and row counts where applicable. The JVM
+counter is cumulative allocation during each stage, including objects that become
+unreachable before it ends. Fixture creation and CSV output sit outside the timed
+stages. Projection includes row indexing. Projection and diff are invoked directly
+on the test thread so their samples exclude SQL, worker queueing and JDBC alias
+lookups. The reported bytes are independent of retained heap and serialized size.
+The stress cases can end at a budget guard. The report keeps the attempted charge
+and the metrics collected up to that point. Assertions check that fixtures and
+measurements are present, with no allocation or timing thresholds.
+
+The same opt-in also runs a separately reported correctness fixture with two
+vanilla apples. It changes one apple's condition and age in separate captures.
+Each edit must produce exactly one update to the expected column and stable item
+ID. An unchanged capture and a capture after restoring both values must produce
+zero row changes. The probe projects the detached snapshots after the live item
+has been restored to exercise snapshot isolation. The check writes
+`player-capture-item-delta.txt` and runs outside the measured workloads.
 
 ## Automatically discovered hook checks
 

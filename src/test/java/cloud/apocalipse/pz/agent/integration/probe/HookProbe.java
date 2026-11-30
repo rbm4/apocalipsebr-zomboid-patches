@@ -60,6 +60,7 @@ public final class HookProbe {
             }
         });
         if (Boolean.getBoolean(RoomRegistrationProbe.PROPERTY)) RoomRegistrationProbe.install(directory.getParent(), instrumentation);
+        if (Boolean.getBoolean(PlayerCaptureProbe.PROPERTY)) PlayerCaptureProbe.install(directory.getParent(), instrumentation);
         if (Boolean.getBoolean("pz.it.streaming")) StreamingProbe.install(directory.getParent(), instrumentation);
     }
 
