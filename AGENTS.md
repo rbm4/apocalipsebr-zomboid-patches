@@ -85,8 +85,9 @@ These rules take precedence over the historical version-directory workflows and 
   JVM counters for explicitly bounded windows, and JFR allocation samples to
   identify types and call stacks. Record the workload, cadence, thread
   boundaries, JDK, heap, collector, and original game and agent builds.
-  Compare warmed runs and report bytes per operation alongside rates.
-  Label JFR allocation weights as estimates.
+  Compare warmed steady-state runs and measure cold startup separately when
+  it is in scope. Report bytes per operation alongside rates and label JFR
+  allocation weights as estimates.
   Separate allocation volume and rate, snapshot budget estimates, retained
   heap, native memory, and GC pauses. Include tick or worker latency if the
   change is intended to improve it.
@@ -199,18 +200,20 @@ classes, or the patched archive in the child classpath.
 
 ## Repository model
 
-Top-level version directories are legacy snapshots, such as:
+The working tree retains these legacy snapshots.
 
 ```text
-42.19.0/
-42.20.0/
-42.20.1/
-42.20.3/
-42.21.0/
-42.22.0/
+42.19.0-client/
+42.22.2/
+42.22.2-client/
 ```
 
 Some legacy directories have a suffix such as `-client`; those snapshots are distinct from their unsuffixed counterparts. Consult the matching snapshot when tracing old behavior, but do not infer that the active agent has separate versioned source trees.
+
+For older snapshots removed from the working tree, use
+`git show 87e5f3ac:<path>` to inspect the last revision before the cleanup.
+Use the original archive for the selected build when checking runtime
+signatures and behavior.
 
 Legacy version directories may contain:
 
@@ -509,8 +512,10 @@ and inherited cleanup/concurrency/reconstruction gaps remain open. The older
 The user explicitly authorized exact carry-over of the 50 replacements with
 byte-identical vanilla baselines and 200 ApocalipseBR-only support files after
 the source audit. Those 250 files were initially copied unchanged; review38 has since adapted eight support sources.
-Follow the [subsystem tracker](42.22.0/docs/features/2026-10-27-subsystem-port-tracker.md)
-and its per-class copy receipt. Copied does not mean compiled or ported.
+The historical subsystem tracker and per-class copy receipt were indexed under
+`42.22.0/docs/`. Read the tracker with
+`git show 87e5f3ac:42.22.0/docs/features/2026-10-27-subsystem-port-tracker.md`.
+The receipt records copying. Compilation and port completion have separate evidence.
 
 The user requested discussion of **each merge individually before applying it**.
 The numbered queue contains all 48 changed replacements, including clean text
@@ -1009,10 +1014,9 @@ For each Byte Buddy port, report:
 
 ## NPC engine object-oriented architecture
 
-All NPC bot engine features, including extensions to existing behavior, must
-follow the [legacy NPC engine architecture contract](42.21.0/docs/features/2026-10-20-npc-engine-architecture.md)
-as a source of design constraints until its current-agent counterpart is
-documented under `.docs/`.
+Use the [active NPC engine guide](.docs/features/npc-engine.md) for runtime
+ownership, native hooks, and persistence. For historical design context, see
+`git show 87e5f3ac:42.21.0/docs/features/2026-10-20-npc-engine-architecture.md`.
 Keep lifecycle/composition, behavioral policy, content providers, immutable
 commands, execution state, engine capabilities and transport/authority separate.
 Use composition and injected ports for role-specific behavior. Do not add NPC
@@ -1025,9 +1029,10 @@ semantics and production-code regression tests, and compile against the target
 build. This rule applies to all NPC features, not only speech.
 
 
-NPC profile/lifecycle changes must also respect the legacy
-[profile and persistence-boundary contract](42.21.0/docs/features/2026-10-20-npc-profiles-lifecycle.md)
-until its current-agent counterpart is documented under `.docs/`.
+Use the [active NPC persistence guide](.docs/features/npc-engine.md#npc-persistence)
+for the current persistence boundary. The historical profile contract is
+available with
+`git show 87e5f3ac:42.21.0/docs/features/2026-10-20-npc-profiles-lifecycle.md`.
 Select behavior by registered `profileId`, never logical actor key or display
 name. Register immutable versioned profile data separately from allowlisted
 factories; create fresh behavior/controller state per NPC. Shared interaction
@@ -1074,8 +1079,9 @@ important when preserving or porting its behavior, but do not assume the active
 agent has the same worker, lifecycle, or thread model; verify root agent code for
 each new task.
 
-**42.22.1 update (2026-11-05):** the current target replaces the live-world worker
-with [detached planning and server-owned native authority](42.22.1/docs/features/2026-11-05-npc-async-authority.md).
+On 2026-11-05, the legacy 42.22.1 target replaced the live-world worker with
+detached planning and server-owned native authority. See
+`git show 87e5f3ac:42.22.1/docs/features/2026-11-05-npc-async-authority.md`.
 `ServerHumanFactory.tick()` and native services now execute only on the server
 thread. `apocbr.npc.async=true` runs sealed value-only selection/navigation jobs on
 the worker; it does not authorize worker access to the factory, actors or Lua.
@@ -1102,7 +1108,8 @@ standalone stores retain their construction-thread owner. Factory locks can make
 server callbacks wait for an NPC tick, and returning an actor reference from a
 guarded lookup does not lock that actor for the rest of the callback.
 
-New features and changes must account for asynchronous execution from the start:
+For maintenance of the historical asynchronous worker, preserve its thread
+and lifecycle contracts.
 
 - Identify every entry thread and mutable owner, including server packet/Lua
   callbacks, NPC ticks, zombie interaction callbacks and persistence workers.
@@ -1126,8 +1133,7 @@ New features and changes must account for asynchronous execution from the start:
   production-code fixtures plus exact-JAR compilation; runtime streaming, Lua,
   network and slow-tick tests are still required for concurrency claims.
 
-Document each new capability's thread ownership and cross-thread inputs/results
-in its dated feature guide, update `docs/README.md`, and link any measured report
-or unresolved issue. Use the NPC worker guide and access inventory from the index
-as the starting points for threading work. Do not confuse this live-world NPC
-worker with the separate immutable asynchronous zombie-packet sending pipeline.
+Document new agent capabilities, thread ownership, and cross-thread inputs and
+results under `.docs/`. Link measurements or unresolved issues from the active
+guide. For maintenance of a legacy snapshot, use its matching documentation
+index and worker records.
