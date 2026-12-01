@@ -9,7 +9,7 @@ import zombie.network.fields.hit.Hit;
 /** Authored server NPC roll, serialized as native Hit; clients decode an ordinary Hit. */
 final class ServerHumanCommittedHit extends Hit {
     ServerHumanCommittedHit(float damage,float force,float dx,float dy){
-        set(force,dx,dy,new CombatManager.HitData((byte)0,false,false,false,true),false,damage);
+        set(force,dx,dy,new CombatManager.HitData((byte)0,false,false,false,true,false),false,damage);
     }
     // Do not reroll the authored attack through native client lighting / critical paths.
     @Override public boolean roll(IsoGameCharacter actor,IsoGameCharacter target,HandWeapon weapon){return true;}

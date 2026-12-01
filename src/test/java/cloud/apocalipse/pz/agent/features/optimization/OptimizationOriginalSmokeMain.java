@@ -47,7 +47,6 @@ import zombie.core.raknet.UdpConnection;
 import zombie.core.raknet.UdpEngine;
 import zombie.core.network.ByteBufferWriter;
 import zombie.core.random.RandAbstract;
-import zombie.core.random.RandLua;
 import zombie.core.random.RandStandard;
 import zombie.core.skinnedmodel.animation.debug.AnimationPlayerRecorder;
 import zombie.core.skinnedmodel.BaseGrappleable;
@@ -93,8 +92,6 @@ public final class OptimizationOriginalSmokeMain {
 
         field(SERVER, "mainThread").set(null, Thread.currentThread());
         server(true);
-        RandStandard.INSTANCE.init();
-        RandLua.INSTANCE.init();
         ZomboidFileSystem.instance.setCacheDir(arguments[2]);
         ZomboidFileSystem.instance.init();
         gameClass("zombie.Lua.LuaManager").getMethod("init").invoke(null);

@@ -26,7 +26,6 @@ import zombie.characters.IsoZombie;
 import zombie.characters.component.NetworkZombieComponent;
 import zombie.characters.ecs.ECSComponent;
 import zombie.core.raknet.UdpConnection;
-import zombie.core.random.RandStandard;
 import zombie.iso.IsoObject;
 import zombie.iso.Vector2;
 import zombie.network.GameClient;
@@ -98,7 +97,6 @@ public final class LocalZombieUpdateHookTest {
         private static boolean fail;
 
         public static void main(String[] args) throws Exception {
-            RandStandard.INSTANCE.init();
             assertEquals(Path.of(args[0]).toRealPath(),
                 Path.of(IsoZombie.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath());
             var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");

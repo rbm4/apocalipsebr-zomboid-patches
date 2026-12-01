@@ -66,9 +66,9 @@ public final class NetworkDiagnosticsModule implements AgentModule {
             @Override public void visitMethodInsn(int opcode, String owner, String name, String descriptor,
                                                   boolean isInterface) {
                 if (opcode == INVOKEVIRTUAL && owner.equals(PACKET_TYPE) && name.equals("onServerPacket")
-                        && descriptor.equals("(" + READER + UDP_CONNECTION + ")V")) {
+                        && descriptor.equals("(" + READER + UDP_CONNECTION + "J)V")) {
                     super.visitMethodInsn(INVOKESTATIC, HOOKS, "receive",
-                        "(L" + PACKET_TYPE + ";" + READER + UDP_CONNECTION + ")V", false);
+                        "(L" + PACKET_TYPE + ";" + READER + UDP_CONNECTION + "J)V", false);
                 } else {
                     super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
                 }

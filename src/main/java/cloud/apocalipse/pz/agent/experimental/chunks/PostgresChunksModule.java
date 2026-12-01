@@ -44,7 +44,7 @@ public final class PostgresChunksModule implements AgentModule {
         if (serverId < 1) {
             throw new IllegalStateException("Experimental chunk persistence requires a registered serverId");
         }
-        HookPreflight.validate(TARGETS, hookChecks(), PostgresChunksModule::transform);
+        validateHooks();
         PostgresMigrations.prepareChunkSchema(AgentConfiguration.postgresMigrationUrl());
         PostgresChunks.initialize(PostgresChunkDatasets.resolve(serverId));
         ChunkPersistenceMetrics.enable();
@@ -52,6 +52,10 @@ public final class PostgresChunksModule implements AgentModule {
 
     @Override public String disabledReason() {
         return enabled ? null : "Experimental PostgreSQL chunk persistence disabled by configuration";
+    }
+
+    void validateHooks() {
+        HookPreflight.validate(TARGETS, hookChecks(), PostgresChunksModule::transform);
     }
 
     @Override public List<HookCheck> hookChecks() {

@@ -33,7 +33,7 @@ public final class DictionaryRuntime {
         if(!enabled())return;
         int server=settings.serverId();
         if(server<1)throw new IllegalArgumentException("Set apocbr.postgres.serverId to a registered positive player_rel.server.id");
-        String save=key(settings.saveKey()==null?Core.gameSaveWorld:settings.saveKey());
+        String save=key(settings.saveKey()==null?Core.gameSaveWorld():settings.saveKey());
         UUID namespace=settings.namespace()==null?UUID.nameUUIDFromBytes(("vanilla-dictionary:server-id:"+server+":"+save).getBytes(StandardCharsets.UTF_8)):settings.namespace();
         // Namespace name is independent of mutable display/server labels; the repository checks ownership.
         var origin=new DictionaryDatabase.Origin(namespace,"vanilla:"+namespace,server,save);

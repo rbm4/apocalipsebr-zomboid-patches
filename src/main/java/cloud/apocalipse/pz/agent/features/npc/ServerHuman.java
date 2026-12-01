@@ -5,6 +5,7 @@ import java.util.IdentityHashMap;
 import java.util.Set;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActivityController;
 import cloud.apocalipse.pz.agent.features.npc.profiles.HumanProfile;
+import zombie.characters.CheatType;
 import zombie.characters.IsoPlayer;
 import zombie.characters.SurvivorDesc;
 import zombie.core.raknet.UdpConnection;
@@ -107,11 +108,12 @@ final class ServerHuman {
         // The factory reserves this presentation name for the lifetime of the process.
         this.player.setUsername(definition.displayName());
         this.player.setDisplayName(definition.displayName());
-        this.player.setGodMod(profile.cheats().godMode(), true);
+        // The server initializes this actor's flags without a player's self-toggle permissions.
+        if (!this.player.isDead()) this.player.getCheats().set(CheatType.GOD_MODE, profile.cheats().godMode());
         // Native ghost mode aliases invisibility in 42.22.2 and would hide the
         // actor from ordinary clients. Zombie immunity is owned independently
         // by ServerHumanZombieVictims using the profile's ghostMode flag.
-        this.player.setInvisible(profile.cheats().invisible(), true);
+        this.player.getCheats().set(CheatType.INVISIBLE, profile.cheats().invisible());
         this.player.setX(definition.x());
         this.player.setY(definition.y());
         this.player.setZ(definition.z());

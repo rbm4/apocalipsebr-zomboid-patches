@@ -53,44 +53,16 @@ class NpcPersistenceTest {
     }
 
     @Test void actualLegacySaleRecordAndOlderBundleFreeRecordRemainReadable()throws Exception {
-        for(boolean older:List.of(false,true)){
-            Path root=directory.resolve(older?"older":"legacy");java.nio.file.Files.createDirectories(root);
-            Path classes=root.resolve("classes");java.nio.file.Files.createDirectories(classes);
-            Path sale=root.resolve("ApocBRHumanSales.java"),writer=root.resolve("SaleWriter.java");
-            String actual=java.nio.file.Files.readString(Path.of("42.22.2/src/zombie/savefile/ApocBRHumanSales.java"));
-            actual=actual.substring(0,actual.indexOf("    public static boolean available()"))+"}";
-            if(older)actual="""
-                package zombie.savefile;
-                import java.util.*;
-                public final class ApocBRHumanSales {
-                    public record Sale(UUID id,int serverId,String world,String username,String steamId,int playerIndex,
-                        String npcKey,long soldAtMillis,List<Integer> itemIds) implements ApocBRPersistenceJournal.Operation {
-                        public String kind(){return "human-sale-v1";}public long estimatedBytes(){return 2048;}
-                    }
-                }
-                """;
-            java.nio.file.Files.writeString(sale,actual);
-            java.nio.file.Files.writeString(writer,"""
-                package zombie.savefile;
-                import java.nio.file.Path;import java.util.*;
-                public final class SaleWriter {
-                    public static String write(Path path,UUID sale)throws Exception{
-                        try(var journal=new ApocBRPersistenceJournal(path,4096,s->{})){
-                            return journal.submitDurable(new ApocBRHumanSales.Sale(sale,1,"fixture-world","user",null,0,"guide",1,List.of(10))).toString();
-                        }
-                    }
-                }
-                """);
-            assertEquals(0,javax.tools.ToolProvider.getSystemJavaCompiler().run(null,null,null,"-proc:none","-d",classes.toString(),
-                "42.22.2/src/zombie/savefile/ApocBRPersistenceJournal.java",sale.toString(),writer.toString()));
-            Path records=root.resolve("journal");UUID saleId=UUID.randomUUID(),entry;
-            try(var loader=new java.net.URLClassLoader(new java.net.URL[]{classes.toUri().toURL()},ClassLoader.getPlatformClassLoader())){
-                entry=UUID.fromString((String)loader.loadClass("zombie.savefile.SaleWriter").getMethod("write",Path.class,UUID.class).invoke(null,records,saleId));
-            }
-            try(var journal=new PersistenceJournal(records,4096,s->{})){
-                assertEquals(entry,journal.head().id());
-                var restored=assertInstanceOf(ApocBRHumanSales.Sale.class,journal.head().operation());
-                assertEquals(saleId,restored.id());assertEquals(List.of(10),restored.itemIds());assertTrue(restored.bundleItemIds().isEmpty());
+        for (String name : List.of("sale", "sale-before-bundles")) {
+            Path records = directory.resolve(name);
+            var fixture = LegacyJournalFixture.restore(name, records);
+            boolean bundled = name.equals("sale");
+            try (var journal = new PersistenceJournal(records, 4096, s -> {})) {
+                assertEquals(fixture.entry(), journal.head().id());
+                var restored = assertInstanceOf(ApocBRHumanSales.Sale.class, journal.head().operation());
+                assertEquals(fixture.sale(), restored.id());
+                assertEquals(bundled ? List.of(10, 11) : List.of(10), restored.itemIds());
+                assertEquals(bundled ? List.of(11) : List.of(), restored.bundleItemIds());
             }
         }
     }

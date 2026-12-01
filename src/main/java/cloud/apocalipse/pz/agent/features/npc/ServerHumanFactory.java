@@ -180,7 +180,7 @@ public final class ServerHumanFactory {
             if(cloud.apocalipse.pz.agent.features.npc.persistence.ApocBRNpcStore.enabled()) {
                 if(store==null)try {
                     store=cloud.apocalipse.pz.agent.features.npc.persistence.ApocBRNpcStore.start(AgentConfiguration.systemProperty(AgentConfiguration.NPC_ARG_APOCBR_NPC_SERVERKEY,GameServer.serverName),
-                        zombie.core.Core.gameSaveWorld,ServerHumanDefinition.configuredGuide());
+                        zombie.core.Core.gameSaveWorld(),ServerHumanDefinition.configuredGuide());
                 } catch(RuntimeException failure) {
                     configurationRejected=true;
                     DebugLog.log("[ApocBR][ServerHumans] NPC persistence configuration rejected: "+failure.getClass().getSimpleName());return;

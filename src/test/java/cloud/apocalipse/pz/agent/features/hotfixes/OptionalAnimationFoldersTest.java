@@ -17,7 +17,6 @@ import net.bytebuddy.dynamic.loading.ByteArrayClassLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import zombie.core.skinnedmodel.advancedanimation.AdvancedAnimator;
-import zombie.core.random.RandStandard;
 import zombie.debug.DebugLog;
 import zombie.debug.DebugType;
 import zombie.debug.LogSeverity;
@@ -62,7 +61,6 @@ class OptionalAnimationFoldersTest {
         String target = OptionalAnimationFoldersModule.TARGET;
         String visitor = target + "$1";
 
-        RandStandard.INSTANCE.init();
         var log = DebugLog.getInstance();
         var output = new ByteArrayOutputStream();
         DebugType.General.setLogSeverity(LogSeverity.General);

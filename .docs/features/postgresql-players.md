@@ -124,6 +124,14 @@ with that baseline and coalesces pending values by field. Routine dispatch
 respects queue eligibility and retry backoff. The worker groups scalar updates by
 row and projects full graph captures to relational deltas. Native saves and
 shutdown can force pending captures into the journal before the dispatch deadline.
+
+On 42.23, graph reconciliation snapshots both `PlayerCheats` sets. The
+existing `character_cheat` table uses `set.<CheatType>` for character flags
+and `extra.set.<CheatType>` for extra-info flags. A cleared flag removes its
+row. Reconstruction still reads the older `legacy.*` and `extra.*` rows,
+including the old ghost-mode alias for invisibility. The game derives the
+admin tag from its current player state.
+
 Base-item and food snapshots store their fixed scalar fields in indexed arrays
 with a shared schema layout. Capture still reads each item's live values, and
 mutable inventory and Lua data are detached through their existing copy paths.

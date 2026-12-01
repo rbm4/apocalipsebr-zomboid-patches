@@ -17,6 +17,7 @@ import net.bytebuddy.implementation.bytecode.assign.Assigner;
 import net.bytebuddy.jar.asm.MethodVisitor;
 import zombie.core.raknet.UdpConnection;
 import zombie.network.PacketTypes.PacketType;
+import zombie.network.packets.NotRequiredInZipPacket.Result;
 
 import static net.bytebuddy.jar.asm.Opcodes.*;
 import static net.bytebuddy.matcher.ElementMatchers.*;
@@ -101,7 +102,8 @@ public final class ChunkAsyncSendModule implements AgentModule {
                 .visit(Advice.to(Register.class).on(isConstructor().and(hasDescriptor("(" + SERVER_TYPE + ")V"))))
                 .visit(Advice.to(WorkerExit.class).on(named("run").and(hasDescriptor("()V"))))
                 .visit(Advice.to(BeforePayload.class).on(named("putCommand").and(hasDescriptor(COMMAND))))
-                .visit(Advice.to(NotRequired.class).on(named("sendNotRequired").and(hasDescriptor("(IZ)V"))))
+                .visit(Advice.to(NotRequired.class).on(named("sendNotRequired")
+                    .and(hasDescriptor("(ILzombie/network/packets/NotRequiredInZipPacket$Result;)V"))))
                 .visit(calls("runInner", "()V", 1, new Call(QUEUE, "take", "()Ljava/lang/Object;", "takeCommand",
                     "(L" + QUEUE + ";)Ljava/lang/Object;")));
             case ENGINE -> builder
@@ -193,8 +195,8 @@ public final class ChunkAsyncSendModule implements AgentModule {
 
     public static class NotRequired {
         @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
-        public static boolean enter(@Advice.Argument(0) int request, @Advice.Argument(1) boolean same) {
-            return ChunkDownloadReplies.notRequired(request, same);
+        public static boolean enter(@Advice.Argument(0) int request, @Advice.Argument(1) Result result) {
+            return ChunkDownloadReplies.notRequired(request, result);
         }
     }
 

@@ -26,7 +26,7 @@ If only infrastructure or part of the wiring is implemented, report it as **part
 
 ## Original game JAR
 
-Use JDK 25 and the original Project Zomboid **42.22.2** archive pinned in
+Use JDK 25 and the original Project Zomboid **42.23.0-RC1** archive selected in
 [`pom.xml`](pom.xml), unless the task selects another target. The original
 archive defines the game API used for compilation, transformation validation,
 and launch. Keep game dependencies external to the shaded agent.

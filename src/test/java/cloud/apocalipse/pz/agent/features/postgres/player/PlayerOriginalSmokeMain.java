@@ -47,10 +47,11 @@ public final class PlayerOriginalSmokeMain {
     public static void nativeQuit() throws Exception {
         try(var connection=PostgresRuntime.borrowBackground()){check(!poolClosed,"pool closed before native quit SQL");connection.rollback();nativeQuitQueried=true;}
     }
-    public static void nativeAcceptance(Object input, Object transport, String username) {
+    public static boolean nativeAcceptance(Object input, Object transport, String username) {
         var connection = (zombie.network.IConnection) transport; int slot = ((zombie.core.network.ByteBufferReader) input).getByte();
         var player = zombie.savefile.ServerPlayerDB.getInstance().serverLoadNetworkCharacter(slot, connection.getUserName());
         check(player != null, "prepared player did not reach native acceptance"); connection.setPlayerAt(slot, player); acceptance.add("accept");
+        return true;
     }
     public static void nativeWorld(Object connection) { check(((zombie.network.IConnection) connection).getPlayerAt(0) != null, "world state preceded acceptance"); acceptance.add("world"); }
     public static boolean metadata(Object type) {
@@ -64,7 +65,7 @@ public final class PlayerOriginalSmokeMain {
     public static class ConnectionFixture extends UdpConnection {
         int sent, denied;
         final ByteBufferWriter output = new ByteBufferWriter(java.nio.ByteBuffer.allocate(1024 * 1024));
-        public ConnectionFixture() { super(null, 71L, 0); setUserName("fixture"); setIDStr("fixture"); }
+        public ConnectionFixture() { super(null, 71L, 0); setUserName("fixture"); setIDStr("fixture"); checksumState = ChecksumState.Done; }
         @Override public String getDescription() { return "fixture"; }
         @Override public java.net.InetSocketAddress getInetSocketAddress() { return new java.net.InetSocketAddress("127.0.0.1", 12345); }
         @Override public ByteBufferWriter startPacket() { output.bb.clear(); return output; }
@@ -144,14 +145,14 @@ public final class PlayerOriginalSmokeMain {
                 new net.bytebuddy.jar.asm.ClassReader(bytes).accept(new net.bytebuddy.jar.asm.ClassVisitor(net.bytebuddy.jar.asm.Opcodes.ASM9,writer){
                     @Override public net.bytebuddy.jar.asm.MethodVisitor visitMethod(int access,String method,String descriptor,String signature,String[] exceptions){
                         var target=super.visitMethod(access,method,descriptor,signature,exceptions);
-                        boolean connect=method.equals("receivePlayerConnect")&&descriptor.equals("(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;Ljava/lang/String;)V");
+                        boolean connect=method.equals("receivePlayerConnect")&&descriptor.equals("(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;Ljava/lang/String;)Z");
                         boolean world=method.equals("sendInitialWorldState")&&descriptor.equals("(Lzombie/network/IConnection;)V");
                         boolean quit=method.equals("QueuedQuit")&&descriptor.equals("()V");
                         if(!connect&&!world&&!quit)return target;
                         target.visitCode();if(!quit)target.visitVarInsn(net.bytebuddy.jar.asm.Opcodes.ALOAD,0);
                         if(connect){target.visitVarInsn(net.bytebuddy.jar.asm.Opcodes.ALOAD,1);target.visitVarInsn(net.bytebuddy.jar.asm.Opcodes.ALOAD,2);}
-                        target.visitMethodInsn(net.bytebuddy.jar.asm.Opcodes.INVOKESTATIC,PlayerOriginalSmokeMain.class.getName().replace('.','/'),quit?"nativeQuit":connect?"nativeAcceptance":"nativeWorld",quit?"()V":connect?"(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;)V":"(Ljava/lang/Object;)V",false);
-                        target.visitInsn(net.bytebuddy.jar.asm.Opcodes.RETURN);target.visitMaxs(0,0);target.visitEnd();return null;
+                        target.visitMethodInsn(net.bytebuddy.jar.asm.Opcodes.INVOKESTATIC,PlayerOriginalSmokeMain.class.getName().replace('.','/'),quit?"nativeQuit":connect?"nativeAcceptance":"nativeWorld",quit?"()V":connect?"(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;)Z":"(Ljava/lang/Object;)V",false);
+                        target.visitInsn(connect ? net.bytebuddy.jar.asm.Opcodes.IRETURN : net.bytebuddy.jar.asm.Opcodes.RETURN);target.visitMaxs(0,0);target.visitEnd();return null;
                     }
                 },0);return writer.toByteArray();
             }
@@ -167,9 +168,8 @@ public final class PlayerOriginalSmokeMain {
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
     public static void main(String[] args) throws Exception {
         ownerThread = Thread.currentThread();
-        GameServer.class.getField("server").setBoolean(null, true); GameServer.class.getField("mainThread").set(null, Thread.currentThread()); Core.class.getField("gameSaveWorld").set(null, "player-fixture");
+        GameServer.class.getField("server").setBoolean(null, true); GameServer.class.getField("mainThread").set(null, Thread.currentThread()); Core.gameSaveWorld("player-fixture");
         zombie.ZomboidFileSystem.instance.setCacheDir(args[0]);
-        zombie.core.random.RandStandard.INSTANCE.init(); zombie.core.random.RandLua.INSTANCE.init();
         zombie.ZomboidFileSystem.instance.init();
         zombie.Lua.LuaManager.class.getMethod("init").invoke(null); zombie.characters.skills.PerkFactory.init();
         zombie.characters.SurvivorDesc.HairCommonColors.add(new zombie.core.ImmutableColor(0.2f, 0.2f, 0.2f));
@@ -193,12 +193,32 @@ public final class PlayerOriginalSmokeMain {
         check(!cell.getObjectList().contains(player) && !cell.getAddList().contains(player), "temporary player entered simulation");
         check(descriptorMap.size() == descriptors, "temporary descriptor was published");
         check(!PlayerConstruction.active(), "construction scope leaked");
+        player.getCheats().set(zombie.characters.CheatType.BUILD, true);
+        player.getExtraInfoFlags().set(zombie.characters.CheatType.NO_CLIP, true);
         var origin = addHistoricalItem(player);
         var snapshot = PlayerSnapshot.copyLive(player);
         var graph = new PlayerCapture(UUID.randomUUID(), Map.of(), Long.MAX_VALUE).capture(snapshot, List.of());
         PlayerCapture.requireComplete(graph, "fixture");
+        historicalCheatSnapshot(player);
         var restored = PlayerReconstruction.reconstruct(profile(graph), 0);
         check(restored.getX() == player.getX() && restored.getBodyDamage().getOverallBodyHealth() == player.getBodyDamage().getOverallBodyHealth(), "captured relational graph did not round trip");
+        check(restored.getCheats().isSet(zombie.characters.CheatType.BUILD)
+            && restored.getExtraInfoFlags().isSet(zombie.characters.CheatType.NO_CLIP)
+            && !restored.getCheats().isSet(zombie.characters.CheatType.NO_CLIP)
+            && !restored.getExtraInfoFlags().isSet(zombie.characters.CheatType.BUILD),
+            "both cheat sets must survive a relational round trip without mixing");
+        restored.getCheats().set(zombie.characters.CheatType.BUILD, false);
+        restored.getExtraInfoFlags().set(zombie.characters.CheatType.CAN_HEAR_EVERYONE, true);
+        var mutated = new PlayerCapture(graph.character(), Map.of(), Long.MAX_VALUE)
+            .capture(PlayerSnapshot.copyLive(restored), List.of());
+        var cheatChanges = PlayerDelta.diff(PlayerDelta.index(graph.rows()), PlayerDelta.index(mutated.rows()))
+            .stream().filter(change -> change.key().table().equals("character_cheat")).toList();
+        check(cheatChanges.size() == 2
+            && cheatChanges.stream().anyMatch(change -> change.after() == null
+                && "set.BUILD".equals(change.before().get("cheat_key")))
+            && cheatChanges.stream().anyMatch(change -> change.before() == null
+                && "extra.set.CAN_HEAR_EVERYONE".equals(change.after().get("cheat_key"))),
+            "cheat delta must remove and add the correct rows");
         var opaque = restored.getInventory().getItems().getFirst().getByteData();
         check(PayloadProvenance.metadata(opaque).origin().equals(origin), "relational reconstruction lost opaque payload provenance");
         check("foreign-text".equals(zombie.world.StringDictionary.Generic.loadString(opaque, 251)), "reconstructed native buffer used the destination dictionary"); opaque.rewind();
@@ -206,6 +226,34 @@ public final class PlayerOriginalSmokeMain {
         packetScenario(graph, args[0]);
         PlayerRuntime.discard(player);
         System.out.println("original relational reconstruction passed");
+    }
+
+    static void historicalCheatSnapshot(IsoPlayer player) throws ReflectiveOperationException {
+        var oldSnapshot = PlayerSnapshot.copyLive(player);
+        var storedFields = PlayerSnapshot.Node.class.getDeclaredField("fields");
+        storedFields.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var originalFields = (Map<String, Object>) storedFields.get(oldSnapshot.player());
+        var fields = new LinkedHashMap<>(originalFields);
+        fields.remove("extraInfoFlags.cheats");
+        fields.put("extraInfoFlags", (byte) 2); // The old ghost bit.
+        for (String field : List.of("unlimitedCarry", "buildCheat", "healthCheat", "mechanicsCheat",
+                "movablesCheat", "farmingCheat", "fishingCheat", "canUseBrushTool", "fastMoveCheat",
+                "timedActionInstantCheat", "unlimitedEndurance", "unlimitedAmmo", "knowAllRecipes")) {
+            fields.put(field, field.equals("unlimitedCarry"));
+        }
+        storedFields.set(oldSnapshot.player(), fields);
+        var historical = new PlayerCapture(UUID.randomUUID(), Map.of(), Long.MAX_VALUE)
+            .capture(oldSnapshot, List.of());
+        var restored = PlayerReconstruction.reconstruct(profile(historical), 0);
+        try {
+            check(restored.getCheats().isSet(zombie.characters.CheatType.INVISIBLE)
+                && restored.getCheats().isSet(zombie.characters.CheatType.UNLIMITED_CARRY)
+                && !restored.getExtraInfoFlags().isSet(zombie.characters.CheatType.INVISIBLE),
+                "historical cheat rows must restore character flags governed by the native role");
+        } finally {
+            PlayerRuntime.discard(restored);
+        }
     }
     static void ownershipScenario() {
         var tables=new HashMap<String,List<Map<String,Object>>>();tables.put("character_state",List.of(Map.of("inventory_container_id",1)));
@@ -341,7 +389,7 @@ public final class PlayerOriginalSmokeMain {
     static void acceptanceScenario(ConnectionFixture connection,PlayerCapture.Graph graph)throws Exception {
         connection.setUserName(0,"fixture");
         databaseProfile=profile(graph);acceptance.clear();
-        var original=java.nio.ByteBuffer.wrap(new byte[]{0,12,0});
+        var original=java.nio.ByteBuffer.wrap(new byte[]{0,12});
         var packet=new zombie.network.packets.connection.ConnectPacket();
         packet.parse(new zombie.core.network.ByteBufferReader(original),connection);
         check(acceptance.isEmpty()&&connection.getPlayerAt(0)==null,"connect sent state before the worker completed");
@@ -350,7 +398,7 @@ public final class PlayerOriginalSmokeMain {
         var player=connection.getPlayerAt(0);check(player!=null&&player.getX()==123.5f,"authoritative reconstruction was not resumed");
         connection.setPlayerAt(0,null);PlayerRuntime.discard(player);
         int previous=acceptance.size();
-        packet.parse(new zombie.core.network.ByteBufferReader(java.nio.ByteBuffer.wrap(new byte[]{0,12,0})),connection);
+        packet.parse(new zombie.core.network.ByteBufferReader(java.nio.ByteBuffer.wrap(new byte[]{0,12})),connection);
         @SuppressWarnings("unchecked") var active=(Map<Long,UdpConnection>)PlayerAccess.get(GameServer.class.getField("udpEngine").get(null),"connectionMap");
         active.clear();awaitRequest();check(acceptance.size()==previous,"disconnected request resumed native acceptance");active.put(71L,connection);
         int denied=connection.denied;
@@ -619,7 +667,7 @@ public final class PlayerOriginalSmokeMain {
         connection.setPlayerAt(0, null); // The native co-op exchange releases the old slot before connecting the replacement.
         PlayerRuntime.discard(previous);
         var packet = new zombie.network.packets.connection.ConnectPacket();
-        packet.parse(new zombie.core.network.ByteBufferReader(java.nio.ByteBuffer.wrap(new byte[]{0,12,0})), connection);
+        packet.parse(new zombie.core.network.ByteBufferReader(java.nio.ByteBuffer.wrap(new byte[]{0,12})), connection);
         IsoPlayer replacement = connection.getPlayerAt(0);
         check(replacement != null && replacement != previous && !replacement.isDead(), "replacement did not reach native acceptance");
         connection.setPlayerAt(0, null);

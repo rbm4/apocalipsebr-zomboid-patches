@@ -5,6 +5,7 @@ import cloud.apocalipse.pz.agent.features.postgres.dictionary.*;
 import java.lang.reflect.*;
 import java.nio.ByteBuffer;
 import java.util.*;
+import zombie.characters.CheatType;
 import zombie.characters.IsoPlayer;
 import zombie.characters.SurvivorDesc;
 import zombie.inventory.InventoryItem;
@@ -133,12 +134,46 @@ final class PlayerReconstruction {
             else value=((Number)r.get("real_value")).floatValue();
             put(get(player,"fitness."+name),r.get("key"),value);
         }
-        for(var r:rows("character_cheat")) {
-            String name=(String)r.get("cheat_key");boolean enabled=(Boolean)r.get("enabled");
-            if(name.startsWith("legacy."))call(player,"set"+name.substring(7),enabled);
-            else if(name.startsWith("extra.")){String flag=name.substring(6);if(Set.of("GodMod","GhostMode","Invisible","NoClip").contains(flag))call(player,"set"+flag,enabled,true);else call(player,"set"+flag,enabled);}
-            else if(name.startsWith("set.")){if(enabled)add(get(player,"cheats.cheats"),convert(type("zombie.characters.CheatType"),name.substring(4)));}
-            else throw new IllegalStateException("Unknown saved cheat");
+        restoreCheats(player, rows("character_cheat"));
+    }
+
+    private static void restoreCheats(IsoPlayer player, List<Map<String,Object>> rows) {
+        player.getCheats().clear();
+        player.getExtraInfoFlags().clear();
+        Object cheats = get(player, "cheats.cheats");
+        Object extra = get(player, "extraInfoFlags.cheats");
+        for (var row : rows) {
+            if (!Boolean.TRUE.equals(row.get("enabled"))) continue;
+            String key = (String) row.get("cheat_key");
+            if (key.startsWith("set.")) {
+                add(cheats, CheatType.valueOf(key.substring(4)));
+            } else if (key.startsWith("extra.set.")) {
+                add(extra, CheatType.valueOf(key.substring(10)));
+            } else {
+                // Old snapshots stored individual booleans and an extra-info byte. The admin
+                // tag is derived by 42.23, and the old ghost flag aliases invisibility.
+                switch (key) {
+                    case "legacy.UnlimitedCarry" -> add(cheats, CheatType.UNLIMITED_CARRY);
+                    case "legacy.BuildCheat" -> add(cheats, CheatType.BUILD);
+                    case "legacy.HealthCheat" -> add(cheats, CheatType.HEALTH);
+                    case "legacy.MechanicsCheat" -> add(cheats, CheatType.MECHANICS);
+                    case "legacy.MovablesCheat" -> add(cheats, CheatType.MOVABLES);
+                    case "legacy.FarmingCheat" -> add(cheats, CheatType.FARMING);
+                    case "legacy.FishingCheat" -> add(cheats, CheatType.FISHING);
+                    case "legacy.CanUseBrushTool" -> add(cheats, CheatType.BRUSH_TOOL);
+                    case "legacy.FastMoveCheat" -> add(cheats, CheatType.FAST_MOVE);
+                    case "legacy.TimedActionInstantCheat" -> add(cheats, CheatType.TIMED_ACTION_INSTANT);
+                    case "legacy.UnlimitedEndurance" -> add(cheats, CheatType.UNLIMITED_ENDURANCE);
+                    case "legacy.UnlimitedAmmo" -> add(cheats, CheatType.UNLIMITED_AMMO);
+                    case "legacy.KnowAllRecipes" -> add(cheats, CheatType.KNOW_ALL_RECIPES);
+                    case "extra.GodMod" -> add(cheats, CheatType.GOD_MODE);
+                    case "extra.GhostMode", "extra.Invisible" -> add(cheats, CheatType.INVISIBLE);
+                    case "extra.NoClip" -> add(cheats, CheatType.NO_CLIP);
+                    case "extra.CanHearAll" -> add(cheats, CheatType.CAN_HEAR_EVERYONE);
+                    case "extra.ShowAdminTag" -> { }
+                    default -> throw new IllegalStateException("Unknown saved cheat: " + key);
+                }
+            }
         }
     }
     private void health(IsoPlayer player) {

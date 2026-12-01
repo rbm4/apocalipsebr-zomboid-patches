@@ -4,7 +4,7 @@ A Byte Buddy Java agent for the ApocalipseBR Project Zomboid Build 42 dedicated
 server. It adds server diagnostics, performance changes, hotfixes, and gameplay
 and persistence integrations by transforming selected game classes as the JVM
 loads them. Maven builds, tests, and packages the shaded agent against the
-original **Project Zomboid 42.22.2** game JAR.
+original **Project Zomboid 42.23.0-RC1** game JAR.
 
 Start with the [documentation index](.docs/README.md) for architecture, feature
 configuration, migration status, and validation reports. [AGENTS.md](AGENTS.md)
@@ -46,7 +46,7 @@ which have been exercised, and what remains open for live-server acceptance.
 ## Build and run
 
 Use **JDK 25**, **Maven**, and a local copy of the original
-`projectzomboid.jar` for build 42.22.2. Run the following from the repository
+`projectzomboid.jar` for build 42.23.0-RC1. Run the following from the repository
 root with the absolute path to your archive.
 
 ```sh
@@ -66,6 +66,13 @@ and replacing the JAR at the same path generates a new snapshot. Set
 `-Dpz.decompile.heap=6g`, for example, to increase the default 4 GiB heap. The
 generated Java files are for browsing and comparison. The original JAR
 supplies the game bytecode.
+
+VS Code imports the root Maven project and its dependencies from `pom.xml`.
+Use JDK 25 in your development environment. **Agent: resolve Maven classpath**
+runs source generation and writes Maven's resolved dependency classpath to
+`target/maven-classpath.txt`. **Agent: check compilation** runs
+`mvn clean test-compile` to rebuild application and test classes after a JAR
+update. Save any evidence under `target/` before running the clean build.
 
 Maven writes the shaded agent to `target/apocbr-agent.jar`. It bundles the
 agent dependencies and leaves the game JAR external. Put the `-javaagent`

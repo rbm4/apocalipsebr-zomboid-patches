@@ -104,7 +104,7 @@ public final class ApocBREventControl {
         if (!Boolean.parseBoolean(cloud.apocalipse.pz.agent.config.AgentConfiguration.systemProperty("apocbr.postgres.enabled","true"))) { log("POSTGRES_DISABLED; event control disabled"); return; }
         try {
             var control = new ApocBREventControl(cloud.apocalipse.pz.agent.config.AgentConfiguration.systemProperty("apocbr.events.serverKey", GameServer.serverName),
-                Core.gameSaveWorld, cloud.apocalipse.pz.agent.config.AgentConfiguration.longProperty("apocbr.events.pollMillis", DEFAULT_POLL_MILLIS),
+                Core.gameSaveWorld(), cloud.apocalipse.pz.agent.config.AgentConfiguration.longProperty("apocbr.events.pollMillis", DEFAULT_POLL_MILLIS),
                 cloud.apocalipse.pz.agent.config.AgentConfiguration.longProperty("apocbr.events.freshMillis", DEFAULT_FRESH_MILLIS),
                 ZoneId.of(cloud.apocalipse.pz.agent.config.AgentConfiguration.systemProperty("apocbr.events.displayZone", "America/Fortaleza")),
                 LuaDatabase::borrow, System::currentTimeMillis, System::nanoTime);

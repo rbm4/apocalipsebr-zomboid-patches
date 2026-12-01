@@ -535,7 +535,6 @@ final class PlayerSnapshot {
     private static Snapshot copyPlayer(Object player,boolean live,ItemTracker tracker,UUID character,Map<Integer,UUID> aliases) {
         var copy=new PlayerSnapshot();copy.live=live;copy.playerSource=player;Instant captured=Instant.now();Node p=copy.begin(player);
         copy.project(p,player,"character_state","inventory_container_id");
-        copy.fields(p,player,"extraInfoFlags");
         copy.project(p,player,"character_effects");copy.project(p,player,"character_presentation","tag_r","tag_g","tag_b");
         copy.fields(p,player,"tagColor.r","tagColor.g","tagColor.b");
         if(live) {
@@ -551,7 +550,7 @@ final class PlayerSnapshot {
         if(desc!=null){copy.put(desc,"extra",copy.sequence(get(descriptor,"extra"),copy::scalar));copy.put(desc,"XPBoostMap",copy.mapping(get(descriptor,"XPBoostMap"),copy::scalar));}copy.put(p,"descriptor",desc);
         copy.put(p,"nutrition",copy.projected(get(player,"nutrition"),"character_nutrition"));
         ArrayList<Stat> stats=new ArrayList<>();for(Stat stat:stats(player))stats.add(new Stat((String)copy.scalar(stat.key()),copy.scalar(stat.value())));copy.put(p,"stats",List.copyOf(stats));
-        for(String path:new String[]{"characterTraits.knownTraits","knownRecipes","alreadyReadBook","readPrintMedia","knownMediaLines","cheats.cheats"})copy.put(p,path,copy.sequence(get(player,path),copy::scalar));
+        for(String path:new String[]{"characterTraits.knownTraits","knownRecipes","alreadyReadBook","readPrintMedia","knownMediaLines","cheats.cheats","extraInfoFlags.cheats"})copy.put(p,path,copy.sequence(get(player,path),copy::scalar));
         for(String path:new String[]{"readLiterature","mechanicsItem","xp.xpMap"})copy.put(p,path,copy.mapping(get(player,path),copy::scalar));
         copy.put(p,"xp.xpMapMultiplier",copy.mapping(get(player,"xp.xpMapMultiplier"),v->{Node n=copy.begin(v);copy.fields(n,v,"multiplier","minLevel","maxLevel");return n;}));
         copy.put(p,"perkList",copy.sequence(get(player,"perkList"),v->{Node n=copy.begin(v);copy.fields(n,v,"perk","level");return n;}));
@@ -560,7 +559,6 @@ final class PlayerSnapshot {
         Object fitness=get(player,"fitness");Node fit=copy.begin(fitness);
         for(String path:new String[]{"stiffnessIncMap","stiffnessTimerMap","regularityMap","exeTimer"})copy.put(fit,path,copy.mapping(get(fitness,path),copy::scalar));
         copy.put(fit,"bodypartToIncStiffness",copy.sequence(get(fitness,"bodypartToIncStiffness"),copy::scalar));copy.put(p,"fitness",fit);
-        for(String flag:new String[]{"UnlimitedCarry","BuildCheat","HealthCheat","MechanicsCheat","MovablesCheat","FarmingCheat","FishingCheat","CanUseBrushTool","FastMoveCheat","TimedActionInstantCheat","UnlimitedEndurance","UnlimitedAmmo","KnowAllRecipes"})copy.fields(p,player,Character.toLowerCase(flag.charAt(0))+flag.substring(1));
         Object damage=get(player,"bodyDamage");Node body=copy.projected(damage,"body_damage");
         copy.put(body,"bodyParts",copy.sequence(get(damage,"bodyParts"),v->{Node n=copy.projected(v,"body_part");copy.fields(n,v,"type");return n;}));
         Object thermo=get(damage,"thermoregulator");Node therm=copy.projected(thermo,"thermoregulator");

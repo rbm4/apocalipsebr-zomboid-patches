@@ -24,7 +24,7 @@ final class NpcActorRuntime {
                 if(!settings.enabled()||settings.poolSize()<3)throw new IllegalStateException("NPC persistence requires PostgreSQL and at least three pool leases");
                 String server=AgentConfiguration.systemProperty(AgentConfiguration.NPC_ARG_APOCBR_NPC_SERVERKEY,GameServer.serverName);
                 String scope;
-                try{scope=java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest((server+"\0"+Core.gameSaveWorld).getBytes(StandardCharsets.UTF_8)));}
+                try{scope=java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest((server+"\0"+Core.gameSaveWorld()).getBytes(StandardCharsets.UTF_8)));}
                 catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
                 var directory=Path.of(AgentConfiguration.systemProperty(AgentConfiguration.NPC_JOURNAL_DIRECTORY_PROPERTY,
                     Path.of(ZomboidFileSystem.instance.getCacheDir(),"apocbr-agent","npc-journal").toString())).resolve(scope);

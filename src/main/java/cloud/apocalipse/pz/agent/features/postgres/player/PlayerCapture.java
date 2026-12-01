@@ -201,13 +201,7 @@ final class PlayerCapture {
             row("fitness_value","character_id",character,"map_name",name,"key",e.getKey(),"real_value",integral?null:e.getValue(),"integer_value",integral?e.getValue():null);
         }
         sequence("fitness_body_part","body_part_key",get(fitness,"bodypartToIncStiffness"));
-        for(String flag:new String[]{"UnlimitedCarry","BuildCheat","HealthCheat","MechanicsCheat","MovablesCheat","FarmingCheat","FishingCheat","CanUseBrushTool","FastMoveCheat","TimedActionInstantCheat","UnlimitedEndurance","UnlimitedAmmo","KnowAllRecipes"}) {
-            Object enabled=get(player,Character.toLowerCase(flag.charAt(0))+flag.substring(1));
-            row("character_cheat","character_id",character,"cheat_key","legacy."+flag,"enabled",enabled);
-        }
-        int extraFlags=number(get(player,"extraInfoFlags"));int bit=1;
-        for(String flag:List.of("GodMod","GhostMode","Invisible","NoClip","ShowAdminTag","CanHearAll")) {row("character_cheat","character_id",character,"cheat_key","extra."+flag,"enabled",(extraFlags&bit)!=0);bit<<=1;}
-        for(Object cheat:list(get(player,"cheats.cheats"))) row("character_cheat","character_id",character,"cheat_key","set."+key(cheat),"enabled",true);
+        captureCheats(player);
         health(get(player,"bodyDamage")); human(get(player,"visual"));
         equipment(player); lua(character,get(player,"table"));
         for(var reference:references) {
@@ -221,6 +215,30 @@ final class PlayerCapture {
         }
         check();
         return new Graph(snapshot,character,captured,rows,issues,itemFailures,bytes,objects,itemIds.size(),containers,edges);
+    }
+
+    private void captureCheats(Object player) {
+        for (Object cheat : list(get(player, "cheats.cheats"))) cheatRow("set." + key(cheat), true);
+        if (player instanceof PlayerSnapshot.Node node && node.optional("extraInfoFlags") instanceof Number flags) {
+            // Journal replay can still project a detached 42.22 snapshot after the game upgrade.
+            for (String flag : List.of("UnlimitedCarry", "BuildCheat", "HealthCheat", "MechanicsCheat",
+                    "MovablesCheat", "FarmingCheat", "FishingCheat", "CanUseBrushTool", "FastMoveCheat",
+                    "TimedActionInstantCheat", "UnlimitedEndurance", "UnlimitedAmmo", "KnowAllRecipes")) {
+                String field = Character.toLowerCase(flag.charAt(0)) + flag.substring(1);
+                cheatRow("legacy." + flag, (Boolean) get(node, field));
+            }
+            int bit = 1;
+            for (String flag : List.of("GodMod", "GhostMode", "Invisible", "NoClip", "ShowAdminTag", "CanHearAll")) {
+                cheatRow("extra." + flag, (flags.intValue() & bit) != 0);
+                bit <<= 1;
+            }
+            return;
+        }
+        for (Object cheat : list(get(player, "extraInfoFlags.cheats"))) cheatRow("extra.set." + key(cheat), true);
+    }
+
+    private void cheatRow(String key, boolean enabled) {
+        row("character_cheat", "character_id", character, "cheat_key", key, "enabled", enabled);
     }
     private void perks(Object player,Object descriptor) {
         Map<String,Map<String,Object>> values=new LinkedHashMap<>();

@@ -1,6 +1,6 @@
 # Experimental PostgreSQL chunk persistence
 
-The root agent targets the original 42.22.2 dedicated server. The feature defaults
+The root agent targets the original 42.23.0-RC1 dedicated server. The feature defaults
 off and uses the existing shaded PostgreSQL driver and connection pool. It stores
 the native serialized map payload, with one row per dataset and chunk coordinate.
 
@@ -88,7 +88,11 @@ storage key and requires no rewrite of the chunk rows.
   individually. The native save worker drains detached work before exiting.
 - The native map-download worker accepts a database hit through its existing
   buffer branch when an in-memory request buffer is absent. Misses continue
-  through the original fallback. Connected-client validation is still open.
+  through the original fallback. The async reply lane preserves all four
+  native chunk result values and uses the vanilla enum encoding. The 42.23
+  original-JAR preflight checks the PostgreSQL download and buffer-release
+  hooks. PostgreSQL-backed delivery to a connected 42.23 client still needs
+  runtime validation.
 
 ### PostgreSQL journal heartbeat
 

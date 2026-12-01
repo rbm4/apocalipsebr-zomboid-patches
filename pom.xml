@@ -25,7 +25,7 @@
     <dependencies>
         <!-- Original archive only; never bundled in the agent. -->
         <dependency>
-            <groupId>local.projectzomboid</groupId><artifactId>original-game</artifactId><version>42.22.2</version>
+            <groupId>local.projectzomboid</groupId><artifactId>original-game</artifactId><version>42.23.0-RC1</version>
             <scope>system</scope><systemPath>${pz.game.jar}</systemPath>
         </dependency>
         <!-- Original-JAR-only runtime: ship isolated JDBC/pool dependencies in the agent. -->

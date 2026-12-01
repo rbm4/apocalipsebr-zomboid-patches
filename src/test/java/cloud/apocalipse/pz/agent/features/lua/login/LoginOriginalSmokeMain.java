@@ -87,7 +87,7 @@ public final class LoginOriginalSmokeMain {
         Class<?> server=Class.forName("zombie.network.GameServer");
         if(!server.getProtectionDomain().getCodeSource().getLocation().toString().endsWith("projectzomboid.jar"))throw new AssertionError("Wrong game archive");
         staticSet(server,"server",true);staticSet(server,"mainThread",owner);
-        Class<?> core=Class.forName("zombie.core.Core");staticSet(core,"gameSaveWorld","login-fixture");
+        Class<?> core=Class.forName("zombie.core.Core");core.getMethod("gameSaveWorld",String.class).invoke(null,"login-fixture");
         Class<?> roles=Class.forName("zombie.characters.Roles"),role=Class.forName("zombie.characters.Role"),cap=Class.forName("zombie.characters.Capability");
         Object current=role.getConstructor(String.class).newInstance("fixture");role.getMethod("setId",int.class).invoke(current,1);
         role.getMethod("addCapability",cap).invoke(current,cap.getField("LoginOnServer").get(null));
@@ -137,7 +137,7 @@ public final class LoginOriginalSmokeMain {
             if(connection.sent!=1)throw new AssertionError("Failed administrative read sent a response");
             Object login=Class.forName("zombie.network.packets.connection.LoginPacket").getConstructor().newInstance();
             set(login,"username","fixture");set(login,"password","fixture-password");set(login,"authType",1);
-            set(login,"clientVersion",core.getMethod("getGameAndBuildVersion").invoke(core.getMethod("getInstance").invoke(null)));
+            set(login,"clientVersion",core.getMethod("getVersionNumber").invoke(core.getMethod("getInstance").invoke(null)));
             login.getClass().getMethod("processServer",Class.forName("zombie.network.PacketTypes$PacketType"),UdpConnection.class).invoke(login,null,connection);
             awaitPending(ApocBRAsyncLogin.class,"pending");ApocBRAsyncLogin.update();
             if(connection.denied!=1||queryOnOwner)throw new AssertionError("Rejected authentication did not return through the server continuation");

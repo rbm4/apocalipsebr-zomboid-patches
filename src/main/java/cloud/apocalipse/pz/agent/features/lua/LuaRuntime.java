@@ -146,7 +146,7 @@ public final class LuaRuntime {
             IsoPlayer player=connection.getPlayerAt(slot);
             if(player==null||GameServer.IDToPlayerMap.get(player.getOnlineID())!=player)continue;
             boolean coop=GameServer.coop && SteamUtils.isSteamModeEnabled();
-            ApocBRPlayerLogin.successfulLogin(player,Core.gameSaveWorld,coop?connection.getIDStr():connection.getUserName(),
+            ApocBRPlayerLogin.successfulLogin(player,Core.gameSaveWorld(),coop?connection.getIDStr():connection.getUserName(),
                 coop,slot,player.getUsername(),connection.getSteamId()>0?Long.toUnsignedString(connection.getSteamId()):null);
         }
     }
