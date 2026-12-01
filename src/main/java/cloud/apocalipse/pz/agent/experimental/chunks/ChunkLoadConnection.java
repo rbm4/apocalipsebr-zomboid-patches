@@ -12,6 +12,7 @@ public final class ChunkLoadConnection {
     }
 
     public static Object takeNextCell(LinkedBlockingQueue<?> queue) throws InterruptedException {
+        ChunkLoadBatch.clear();
         release();
         return queue.take();
     }
@@ -19,20 +20,10 @@ public final class ChunkLoadConnection {
     static Connection get() throws SQLException {
         Connection connection = LEASE.get();
         if (connection == null) {
-            connection = ChunkPersistenceMetrics.LOAD.borrow.borrowChunkRead(Connection.TRANSACTION_REPEATABLE_READ);
+            connection = ChunkPersistenceMetrics.LOAD.borrow.borrowChunkRead();
             LEASE.set(connection);
         }
         return connection;
-    }
-
-    static void resetTransaction(Connection connection) throws SQLException {
-        long started = System.nanoTime();
-        try {
-            // The next chunk gets a fresh snapshot even when it uses the same session.
-            connection.rollback();
-        } finally {
-            ChunkPersistenceMetrics.LOAD_RESET.finish(started);
-        }
     }
 
     public static void release() {

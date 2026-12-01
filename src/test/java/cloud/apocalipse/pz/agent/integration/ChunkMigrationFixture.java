@@ -26,6 +26,8 @@ public final class ChunkMigrationFixture {
     private static final String EXISTING_DATASET = "existing-integration-map";
     private static final String OTHER_DATASET = "other-integration-map";
     private static final String MAP = "cache/Saves/Multiplayer/agent-integration/map";
+    // One native commit after baseline rejection, followed by four reconciliation checkpoints.
+    private static final int SCRATCH_CHUNK_COMMITS = 5;
 
     private ChunkMigrationFixture() {
     }
@@ -39,23 +41,55 @@ public final class ChunkMigrationFixture {
             ".*\\[Player-Journal\\] state=CHUNK_WORKERS.*chunkLoadQueuedCells=\\d+.*chunkSaveQueuedTasks=\\d+"
                 + ".*chunkLoadReadCount=[1-9]\\d*.*chunkSaveCommitted=[1-9]\\d*"
                 + ".*chunkBaselineRowsWritten=[1-9]\\d*.*chunkSquareMarkedFrames=[1-9]\\d*"
-                + ".*chunkSquareColorMarks=[1-9]\\d*.*chunkSquareCoalesced=[1-9]\\d*"
+                + ".*chunkSquareColorMarks=[1-9]\\d*.*chunkSquareMovingRemovalsSkipped=[1-9]\\d*"
+                + ".*chunkSquareObjectRemovalsSkipped=[1-9]\\d*.*chunkSquareCorpseRemovalMarks=[1-9]\\d*"
+                + ".*chunkSquareCorpseRemovalsSkipped=[1-9]\\d*.*chunkSquareCoalesced=[1-9]\\d*"
                 + ".*chunkSquareDbRowsChanged=[1-9]\\d*.*chunkObjectMarks=[1-9]\\d*"
                 + ".*chunkDownloadDbHits=[1-9]\\d*.*chunkLoadBorrowCount=[1-9]\\d*"
-                + ".*chunkLoadMetadataQueryCount=[1-9]\\d*.*chunkLoadRecordsQueryCount=[1-9]\\d*"
-                + ".*chunkLoadAssemblyCount=[1-9]\\d*.*chunkSaveUpsertCount=[1-9]\\d*"
+                + ".*chunkLoadAssemblyCount=[1-9]\\d*.*chunkLoadIndexReady=true"
+                + ".*chunkLoadBatchQueryCount=[1-9]\\d*.*chunkSaveUpsertCount=[1-9]\\d*"
                 + ".*chunkSaveBaselineAdvanceCount=[1-9]\\d*.*chunkSaveBaselineBatchCount=[1-9]\\d*.*");
         server.await("PostgreSQL chunk worker journal with completed work", Duration.ofSeconds(35), () -> {
             try {
                 return server.console().lines().anyMatch(line -> report.matcher(line).matches()
                     && metric(line, "chunkLoadReadCount") == expectedReads
-                    && metric(line, "chunkLoadTransactionResetCount") == expectedReads
-                    && metric(line, "chunkLoadBorrowCount") == expectedCells
-                    && metric(line, "chunkLoadLeaseReturnCount") == expectedCells);
+                    && metric(line, "chunkLoadIndexSkips") == 256
+                    && metric(line, "chunkLoadBatchKeys") == expectedReads - 256
+                    && metric(line, "chunkLoadBatchQueryCount") == (expectedCells - 4) * 4
+                    && metric(line, "chunkLoadBatchFailures") == 0
+                    && metric(line, "chunkLoadBatchInvalidated") == 0
+                    && metric(line, "chunkLoadCombinedQueryCount") == 0
+                    && metric(line, "chunkLoadFallbackQueryCount") == 0
+                    && metric(line, "chunkDownloadBatchQueryCount") == 30
+                    && metric(line, "chunkDownloadBatchKeys") == 240
+                    && metric(line, "chunkDownloadNativeBatchQueryCount") == 2
+                    && metric(line, "chunkDownloadNativeBatchKeys") == 17
+                    && metric(line, "chunkDownloadNativeQueryCount") == 0
+                    && metric(line, "chunkDownloadBatchFailures") == 0
+                    && metric(line, "chunkDownloadCombinedQueryCount") == 0
+                    && metric(line, "chunkDownloadFallbackQueryCount") == 0
+                    && metric(line, "chunkLoadBorrowCount") == expectedCells - 4
+                    && metric(line, "chunkLoadLeaseReturnCount") == expectedCells - 4
+                    && verifySaveMetrics(line, expectedReads + SCRATCH_CHUNK_COMMITS));
             } catch (java.io.IOException failure) {
                 throw new java.io.UncheckedIOException(failure);
             }
         });
+    }
+
+    private static boolean verifySaveMetrics(String line, int expectedCommits) {
+        long leases = metric(line, "chunkSaveBorrowCount");
+        long rebuilds = metric(line, "chunkBaselinesPublished");
+        return metric(line, "chunkSaveCommitted") == expectedCommits
+            && metric(line, "chunkSaveCommitCount") == expectedCommits
+            && leases >= (expectedCommits + 15) / 16 && leases < expectedCommits / 4
+            && metric(line, "chunkSaveLeaseReturnCount") == leases
+            && metric(line, "chunkSaveMaxWritesPerLease") == 16
+            && metric(line, "chunkSaveRevisionQueryCount") == rebuilds + 1
+            && metric(line, "chunkSaveBaselineAdvanceCount") > rebuilds + 1
+            && metric(line, "chunkSaveBaselinePruneCount") == rebuilds
+            && metric(line, "chunkBaselineRowsDeleted") >= 1
+            && metric(line, "chunkSavepointRollbackCount") == 1;
     }
 
     private static long metric(String line, String key) {
@@ -244,7 +278,7 @@ public final class ChunkMigrationFixture {
         assertEquals(5 * 256, squareLoads, "Every PostgreSQL reload must exercise the assembled square path");
         assertEquals(5 * 256, nativeLoads + squareLoads, "All PostgreSQL reloads must use a verified database source");
         assertTrue(Long.parseLong(loads[2]) >= 256, "Expected complete square baseline publications");
-        assertEquals(0, Long.parseLong(loads[3]), "No derived payload should fail validation");
+        assertEquals(3, Long.parseLong(loads[3]), "Expected two deliberate read rejections and one rejected baseline write");
         for (var hook : new ChunkSquareMutationsModule().hookChecks()) {
             server.assertHook(hook.targetClass(), hook.method(), hook.helperClass(), hook.helperMethod());
         }

@@ -9,7 +9,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import zombie.iso.IsoGridSquare;
+import zombie.iso.IsoMovingObject;
 import zombie.iso.IsoObject;
+import zombie.iso.objects.IsoDeadBody;
 import zombie.network.ServerMap;
 
 /** Repeated native writes to the same squares, followed by a detached JDBC oracle in the parent. */
@@ -34,6 +37,40 @@ final class ChunkSquareMutationProbe {
             }
         }
         if (objects.size() != SQUARES) throw new IllegalStateException("Insufficient square mutation fixture coverage");
+        verifyRemovalHooks(objects.getFirst().getSquare());
+    }
+
+    private static void verifyRemovalHooks(IsoGridSquare square) {
+        var moving = new IsoMovingObject(false);
+        moving.setSquare(square);
+        moving.setMovingSquare(square);
+        var absent = new IsoObject(square.getCell(), square, square.getFloor().getSprite());
+        long marks = ChunkSquareMutations.stats().marks();
+        moving.removeFromSquare();
+        absent.removeFromSquare();
+        require(!square.getMovingObjects().contains(moving), "Native transient removal did not run");
+        require(ChunkSquareMutations.stats().marks() == marks, "Transient or absent removal dirtied the square");
+
+        var persisted = new IsoObject(square.getCell(), square, square.getFloor().getSprite());
+        square.getObjects().add(persisted);
+        marks = ChunkSquareMutations.stats().marks();
+        persisted.removeFromSquare();
+        require(!square.getObjects().contains(persisted), "Native persisted object removal did not run");
+        require(ChunkSquareMutations.stats().marks() == marks + 1, "Persisted object removal must dirty its square");
+
+        var body = new IsoDeadBody(square.getCell());
+        body.setSquare(square);
+        square.getStaticMovingObjects().add(body);
+        marks = ChunkSquareMutations.stats().marks();
+        body.removeFromSquare();
+        require(!square.getStaticMovingObjects().contains(body), "Native corpse removal did not run");
+        require(ChunkSquareMutations.stats().marks() == marks + 1, "Corpse removal must dirty the persisted square");
+        body.removeFromSquare();
+        require(ChunkSquareMutations.stats().marks() == marks + 1, "Repeated corpse removal dirtied the square");
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new IllegalStateException(message);
     }
 
     boolean sample(Path directory) throws IOException {

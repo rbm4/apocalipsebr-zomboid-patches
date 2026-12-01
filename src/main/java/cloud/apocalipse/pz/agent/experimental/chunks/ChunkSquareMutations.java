@@ -4,7 +4,6 @@ import cloud.apocalipse.pz.agent.features.postgres.PlayerJournal;
 import cloud.apocalipse.pz.agent.features.postgres.PostgresRuntime;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -13,7 +12,10 @@ import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import zombie.iso.IsoGridSquare;
+import zombie.iso.IsoChunk;
+import zombie.iso.IsoMovingObject;
 import zombie.iso.IsoObject;
+import zombie.iso.objects.IsoDeadBody;
 import zombie.network.GameServer;
 import zombie.network.ServerMap;
 
@@ -48,6 +50,7 @@ public final class ChunkSquareMutations {
     private static volatile boolean closing;
     private static volatile long marks, captured, captureNanos, maxCaptureNanos, bytes, gaps, coalesced, tombstones;
     private static volatile long placementMarks, squareHotSaveMarks, objectHotSaveMarks, spriteMarks, colorMarks, removalMarks;
+    private static volatile long movingRemovalsSkipped, objectRemovalsSkipped, corpseRemovalMarks, corpseRemovalsSkipped;
     private static long previousFrameMarks;
     private static volatile long frames, markedFrames, dirtyFrames, backlogFrames, maxMarksPerFrame, maxCapturedPerFrame;
     private static volatile int dirtyAfterFrame, maxDirtyAtFrameStart;
@@ -79,6 +82,10 @@ public final class ChunkSquareMutations {
             + "; chunkSquarePlacementMarks=" + placementMarks + "; chunkSquareHotSaveMarks=" + squareHotSaveMarks
             + "; chunkSquareObjectHotSaveMarks=" + objectHotSaveMarks + "; chunkSquareSpriteMarks=" + spriteMarks
             + "; chunkSquareColorMarks=" + colorMarks + "; chunkSquareRemovalMarks=" + removalMarks
+            + "; chunkSquareMovingRemovalsSkipped=" + movingRemovalsSkipped
+            + "; chunkSquareObjectRemovalsSkipped=" + objectRemovalsSkipped
+            + "; chunkSquareCorpseRemovalMarks=" + corpseRemovalMarks
+            + "; chunkSquareCorpseRemovalsSkipped=" + corpseRemovalsSkipped
             + "; chunkSquareCoalesced=" + coalesced + "; chunkSquareCaptured=" + captured
             + "; chunkSquareMaxCapturedPerFrame=" + maxCapturedPerFrame
             + "; chunkSquareCaptureMs=" + TimeUnit.NANOSECONDS.toMillis(captureNanos)
@@ -105,12 +112,44 @@ public final class ChunkSquareMutations {
         mark(squareOf(object), "flagForHotSave".equals(source) ? "objectHotSave" : source);
     }
 
+    public static Object removalSquare(Object object, Object storedSquare, boolean corpse) {
+        if ((corpse && !(object instanceof IsoDeadBody)) || !onOwner()) return null;
+        var square = (IsoGridSquare) storedSquare;
+        return writableChunk(square) == null ? null : square;
+    }
+
+    public static int removalSize(Object square, boolean corpse) {
+        if (square == null) return 0;
+        var grid = (IsoGridSquare) square;
+        return corpse ? grid.getStaticMovingObjects().size() : grid.getObjects().size();
+    }
+
+    public static void afterRemoval(Object object, Object square, int before, boolean corpse) {
+        if (square == null) return;
+        if (removalSize(square, corpse) < before) {
+            mark(square, corpse ? "removeCorpse" : "removeFromSquare");
+        } else if (corpse) {
+            corpseRemovalsSkipped++;
+        } else if (!(object instanceof IsoDeadBody)) {
+            if (object instanceof IsoMovingObject) movingRemovalsSkipped++;
+            else objectRemovalsSkipped++;
+        }
+    }
+
+    private static boolean onOwner() {
+        return !capturing && !closing && GameServer.server && Thread.currentThread() == GameServer.mainThread;
+    }
+
+    private static IsoChunk writableChunk(IsoGridSquare square) {
+        var chunk = square == null ? null : square.getChunk();
+        return chunk != null && chunk.loaded && !chunk.preventHotSave ? chunk : null;
+    }
+
     public static void mark(Object changed, String source) {
-        if (changed == null || capturing || closing || !GameServer.server
-                || Thread.currentThread() != GameServer.mainThread) return;
         var square = (IsoGridSquare) changed;
-        var chunk = square.getChunk();
-        if (chunk == null || !chunk.loaded || chunk.preventHotSave) return;
+        if (square == null || !onOwner()) return;
+        var chunk = writableChunk(square);
+        if (chunk == null) return;
         marks++;
         switch (source) {
             case "AddTileObject", "AddSpecialObject" -> placementMarks++;
@@ -119,6 +158,10 @@ public final class ChunkSquareMutations {
             case "setSprite" -> spriteMarks++;
             case "setCustomColor" -> colorMarks++;
             case "removeFromSquare" -> removalMarks++;
+            case "removeCorpse" -> {
+                removalMarks++;
+                corpseRemovalMarks++;
+            }
         }
         short loadId = chunk.getLoadID();
         Short pending = DIRTY.get(square);
@@ -241,7 +284,7 @@ public final class ChunkSquareMutations {
     }
 
     private static void write(List<Change> batch) throws SQLException {
-        try (var connection = BORROW.borrow(Connection.TRANSACTION_NONE); var query = connection.prepareStatement(UPSERT)) {
+        try (var connection = BORROW.borrowChunkWrite(); var query = connection.prepareStatement(UPSERT)) {
             for (Change change : batch) {
                 query.setString(1, dataset);
                 query.setInt(2, change.x());
@@ -253,12 +296,19 @@ public final class ChunkSquareMutations {
             }
             int[] results = BATCH.batch(query);
             long committing = System.nanoTime();
-            try { connection.commit(); } finally { COMMIT.finish(committing); }
+            try {
+                connection.commit();
+            } catch (SQLException failure) {
+                ChunkPresence.disable();
+                throw failure;
+            } finally {
+                COMMIT.finish(committing);
+            }
             DB_CHANGES.committed(results);
             for (int i = 0; i < Math.min(results.length, batch.size()); i++) {
-                if (results[i] <= 0) continue;
                 Change change = batch.get(i);
-                PAYLOAD_SAMPLE.record(change.x(), change.y(), change.z(), change.payload());
+                if (results[i] != 0) ChunkPresence.squareCommitted(change.x() >> 3, change.y() >> 3);
+                if (results[i] > 0) PAYLOAD_SAMPLE.record(change.x(), change.y(), change.z(), change.payload());
             }
         }
     }

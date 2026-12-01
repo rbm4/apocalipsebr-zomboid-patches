@@ -46,6 +46,24 @@ public final class PostgresChunkDownloads {
         DATABASE_BUFFER.remove();
     }
 
+    public static void beginBatch(Object request, boolean squares) {
+        ChunkDownloadBatch.begin((ClientChunkRequest) request, squares);
+    }
+
+    public static void endBatch(Object request) {
+        ByteBuffer active = DATABASE_BUFFER.get();
+        if (active != null) {
+            for (var chunk : ((ClientChunkRequest) request).chunks) {
+                if (chunk.bb == active) {
+                    chunk.bb = null;
+                    break;
+                }
+            }
+        }
+        beginRequest();
+        ChunkDownloadBatch.end();
+    }
+
     static void ownBuffer(ByteBuffer buffer) { DATABASE_BUFFER.set(buffer); }
 
     public static void releaseBuffer(ClientChunkRequest batch, ClientChunkRequest.Chunk request) {

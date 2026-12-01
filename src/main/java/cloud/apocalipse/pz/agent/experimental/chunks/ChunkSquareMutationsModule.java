@@ -16,6 +16,7 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
 
 public final class ChunkSquareMutationsModule implements AgentModule {
     private static final String OBJECT = "zombie.iso.IsoObject";
+    private static final String MOVING_OBJECT = "zombie.iso.IsoMovingObject";
     private static final String SQUARE = "zombie.iso.IsoGridSquare";
     private static final String CHUNK = "zombie.iso.IsoChunk";
     private static final String REQUEST = "zombie.network.ClientChunkRequest";
@@ -23,7 +24,7 @@ public final class ChunkSquareMutationsModule implements AgentModule {
     private static final String SAVE_THREAD = "zombie.network.ServerChunkLoader$SaveChunkThread";
     private static final String UNLOADED_SAVE = "zombie.network.ServerChunkLoader$SaveUnloadedTask";
     private static final String MAP = "zombie.network.ServerMap";
-    private static final List<String> TARGETS = List.of(OBJECT, SQUARE, CHUNK, REQUEST, SAVE_THREAD, UNLOADED_SAVE, MAP);
+    private static final List<String> TARGETS = List.of(OBJECT, MOVING_OBJECT, SQUARE, CHUNK, REQUEST, SAVE_THREAD, UNLOADED_SAVE, MAP);
     private boolean enabled;
 
     @Override public String name() { return "experimental-chunk-square-mutations"; }
@@ -53,7 +54,8 @@ public final class ChunkSquareMutationsModule implements AgentModule {
             new HookCheck("object-hot-save", OBJECT, "flagForHotSave", helper, "markObject", false),
             new HookCheck("object-color", OBJECT, "setCustomColor", helper, "markObject", false),
             new HookCheck("object-sprite", OBJECT, "setSprite", helper, "markObject", false),
-            new HookCheck("object-removal", OBJECT, "removeFromSquare", helper, "mark", false),
+            new HookCheck("object-removal", OBJECT, "removeFromSquare", helper, "afterRemoval", false),
+            new HookCheck("corpse-removal", MOVING_OBJECT, "removeFromSquare", helper, "afterRemoval", false),
             new HookCheck("frame-capture", MAP, "postupdate", helper, "captureFrame", false),
             new HookCheck("final-capture", MAP, "QueuedQuit", helper, "finishCapture", false));
     }
@@ -74,6 +76,8 @@ public final class ChunkSquareMutationsModule implements AgentModule {
                     .or(named("setSprite").and(hasDescriptor("(Lzombie/iso/sprite/IsoSprite;)V")
                         .or(hasDescriptor("(Ljava/lang/String;)V"))))))
                 .visit(Advice.to(Removal.class).on(named("removeFromSquare").and(hasDescriptor("()V"))));
+            case MOVING_OBJECT -> builder
+                .visit(Advice.to(CorpseRemoval.class).on(named("removeFromSquare").and(hasDescriptor("()V"))));
             case CHUNK -> builder.visit(OptimizationVisitor.method("Save",
                 "(Ljava/nio/ByteBuffer;Ljava/util/zip/CRC32;Z)Ljava/nio/ByteBuffer;", downstream -> replace(
                     downstream, "zombie/iso/IsoGridSquare", "save",
@@ -136,9 +140,26 @@ public final class ChunkSquareMutationsModule implements AgentModule {
     }
 
     public static class Removal {
-        @Advice.OnMethodEnter public static Object enter(@Advice.This Object object) { return ChunkSquareMutations.squareOf(object); }
-        @Advice.OnMethodExit public static void exit(@Advice.Enter Object square) {
-            ChunkSquareMutations.mark(square, "removeFromSquare");
+        @Advice.OnMethodEnter public static int enter(@Advice.This Object object, @Advice.FieldValue("square") Object storedSquare,
+                                                      @Advice.Local("oldSquare") Object square) {
+            square = ChunkSquareMutations.removalSquare(object, storedSquare, false);
+            return ChunkSquareMutations.removalSize(square, false);
+        }
+        @Advice.OnMethodExit public static void exit(@Advice.This Object object, @Advice.Local("oldSquare") Object square,
+                                                    @Advice.Enter int count) {
+            ChunkSquareMutations.afterRemoval(object, square, count, false);
+        }
+    }
+
+    public static class CorpseRemoval {
+        @Advice.OnMethodEnter public static int enter(@Advice.This Object object, @Advice.FieldValue("square") Object storedSquare,
+                                                      @Advice.Local("oldSquare") Object square) {
+            square = ChunkSquareMutations.removalSquare(object, storedSquare, true);
+            return ChunkSquareMutations.removalSize(square, true);
+        }
+        @Advice.OnMethodExit public static void exit(@Advice.This Object object, @Advice.Local("oldSquare") Object square,
+                                                    @Advice.Enter int count) {
+            ChunkSquareMutations.afterRemoval(object, square, count, true);
         }
     }
 

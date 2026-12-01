@@ -59,10 +59,14 @@ public final class PostgresConnections implements AutoCloseable {
         return borrow(false, ForegroundDatabase.active(), transactionIsolation);
     }
 
-    /** Chunk SQL uses schema-qualified names and needs no search_path setup. */
-    Connection borrowQualifiedRead(int transactionIsolation) throws SQLException {
-        Integer isolation = transactionIsolation == Connection.TRANSACTION_NONE ? null : transactionIsolation;
-        return borrow(false, false, isolation, false);
+    /** Each qualified chunk SELECT owns its statement snapshot. */
+    Connection borrowQualifiedRead() throws SQLException {
+        return borrow(true, false, null, false);
+    }
+
+    /** Native chunk writes use explicit per-chunk transactions and qualified SQL. */
+    Connection borrowQualifiedWrite() throws SQLException {
+        return borrow(false, false, null, false);
     }
 
     /** LISTEN owns a physical session outside the bounded query pool, including poolSize=1. */

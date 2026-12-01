@@ -37,14 +37,13 @@ public final class PostgresChunkSquares {
     private PostgresChunkSquares() { }
 
     public record Stats(long nativeLoads, long squareLoads, long published, long rejected) { }
-    private record Read(ByteBuffer bytes, boolean fromSquares) { }
+    record Read(ByteBuffer bytes, boolean fromSquares) { }
     private record Layout(int prefixEnd, int suffixStart, int[] spans, long order, PostgresChunkDownloads.Published target) { }
-    record Publication(int rows, PostgresChunkDownloads.Published target) {
+    record Publication(boolean refreshed, int rows, int deleted, PostgresChunkDownloads.Published target) {
         void committed() {
-            if (rows > 0) {
-                PUBLISHED.incrementAndGet();
-                ChunkPersistenceMetrics.BASELINE_ROWS.add(rows);
-            }
+            if (refreshed) PUBLISHED.incrementAndGet();
+            ChunkPersistenceMetrics.BASELINE_ROWS.add(rows);
+            ChunkPersistenceMetrics.BASELINE_DELETES.add(deleted);
             if (target != null) target.ready = true;
         }
     }
@@ -57,9 +56,7 @@ public final class PostgresChunkSquares {
         Read result;
         long reading = System.nanoTime();
         try {
-            Connection connection = ChunkLoadConnection.get();
-            result = read(connection, dataset, wx, wy, ChunkPersistenceMetrics.LOAD);
-            ChunkLoadConnection.resetTransaction(connection);
+            result = ChunkLoadBatch.read(dataset, wx, wy);
         } catch (SQLException failure) {
             throw PostgresChunks.unavailable("read square baseline", wx, wy, failure);
         } finally {
@@ -68,7 +65,7 @@ public final class PostgresChunkSquares {
         if (result != null) {
             if (result.fromSquares()) SQUARE_LOADS.incrementAndGet();
             else NATIVE_LOADS.incrementAndGet();
-        } else ChunkPersistenceMetrics.LOAD_MISSES.increment();
+        }
         long decoding = System.nanoTime();
         boolean loaded;
         try {
@@ -80,9 +77,15 @@ public final class PostgresChunkSquares {
         return loaded;
     }
 
+    static Read readLoaderChunk(String dataset, int wx, int wy) throws SQLException, IOException {
+        Read result = read(ChunkLoadConnection.get(), dataset, wx, wy, ChunkPersistenceMetrics.LOAD);
+        if (result == null) ChunkPersistenceMetrics.LOAD_MISSES.increment();
+        return result;
+    }
+
     static ByteBuffer download(String dataset, int wx, int wy) throws IOException {
         var stages = ChunkPersistenceMetrics.DOWNLOAD;
-        try (Connection connection = stages.borrow.borrowChunkRead(Connection.TRANSACTION_REPEATABLE_READ)) {
+        try (Connection connection = stages.borrow.borrowChunkRead()) {
             Read result = read(connection, dataset, wx, wy, stages);
             return result == null ? null : result.bytes();
         } catch (SQLException failure) {
@@ -144,7 +147,7 @@ public final class PostgresChunkSquares {
             ChunkPersistenceMetrics.SAVEPOINT.finish(started);
         }
         try {
-            return new Publication(publishBaseline(connection, dataset, request.wx, request.wy, layout, bytes), layout.target());
+            return publishBaseline(connection, dataset, request.wx, request.wy, layout, bytes);
         } catch (SQLException failure) {
             long rollback = System.nanoTime();
             try {
@@ -171,8 +174,11 @@ public final class PostgresChunkSquares {
         return layout;
     }
 
-    private static int publishBaseline(Connection connection, String dataset, int wx, int wy, Layout layout, byte[] bytes)
+    private static Publication publishBaseline(Connection connection, String dataset, int wx, int wy, Layout layout, byte[] bytes)
             throws SQLException {
+        if (advanceBaseline(connection, dataset, wx, wy, layout.order())) {
+            return new Publication(false, 0, 0, layout.target());
+        }
         long revision;
         try (var query = connection.prepareStatement("""
                  SELECT c.revision FROM apocbr_world.map_chunks c
@@ -181,60 +187,65 @@ public final class PostgresChunkSquares {
                  """)) {
             key(query, dataset, wx, wy);
             try (var row = ChunkPersistenceMetrics.SAVE_REVISION.query(query)) {
-                if (!row.next()) return 0;
+                if (!row.next()) throw new SQLException("Missing native chunk during square baseline publication");
                 revision = row.getLong(1);
             }
         }
-        if (advanceBaseline(connection, dataset, wx, wy, revision, layout.order())) return 0;
-        replaceBaseline(connection, dataset, wx, wy, revision, layout, bytes);
-        return layout.spans().length / 3;
+        return reconcileBaseline(connection, dataset, wx, wy, revision, layout, bytes);
     }
 
-    private static boolean advanceBaseline(Connection connection, String dataset, int wx, int wy, long revision, long order)
+    private static boolean advanceBaseline(Connection connection, String dataset, int wx, int wy, long order)
             throws SQLException {
         try (var update = connection.prepareStatement("""
-                 UPDATE apocbr_world.chunk_square_baselines SET captured_order = GREATEST(captured_order, ?)
-                 WHERE dataset = ? AND wx = ? AND wy = ? AND revision = ?
+                 UPDATE apocbr_world.chunk_square_baselines b
+                 SET captured_order = GREATEST(b.captured_order, ?)
+                 FROM apocbr_world.map_chunks c
+                 WHERE c.dataset = ? AND c.wx = ? AND c.wy = ?
+                   AND (b.dataset, b.wx, b.wy, b.revision) = (c.dataset, c.wx, c.wy, c.revision)
                  """)) {
             update.setLong(1, order);
             update.setString(2, dataset);
             update.setInt(3, wx);
             update.setInt(4, wy);
-            update.setLong(5, revision);
             return ChunkPersistenceMetrics.SAVE_BASELINE_ADVANCE.update(update) != 0;
         }
     }
 
     private static Read read(Connection connection, String dataset, int wx, int wy, ChunkPersistenceMetrics.ReadStages stages)
             throws SQLException, IOException {
-        try (var query = connection.prepareStatement("""
-                 SELECT b.prefix, b.suffix, CASE WHEN b.revision IS NULL THEN c.payload END, b.captured_order
-                 FROM apocbr_world.map_chunks c
-                 LEFT JOIN apocbr_world.chunk_square_baselines b
-                   ON (b.dataset, b.wx, b.wy, b.revision) = (c.dataset, c.wx, c.wy, c.revision)
-                 WHERE c.dataset = ? AND c.wx = ? AND c.wy = ?
-                 """)) {
+        try (var query = connection.prepareStatement(ChunkDownloadAssembly.READ_SQL)) {
             key(query, dataset, wx, wy);
-            try (var row = stages.metadata.query(query)) {
-                if (!row.next()) return null;
-                byte[] prefix = row.getBytes(1);
-                if (prefix == null) return new Read(checked(row.getBytes(3), wx, wy), false);
-                byte[] suffix = row.getBytes(2);
-                ByteBuffer assembled = ChunkDownloadAssembly.read(connection, dataset, wx, wy, prefix, suffix, row.getLong(4), stages);
-                if (IsoChunk.validateByteBufferHeader(assembled)) return new Read(assembled, true);
-
+            query.setInt(4, ChunkDownloadAssembly.MAX_BYTES);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                long revision;
+                try (var row = stages.combined.query(query)) {
+                    if (!row.next()) return null;
+                    byte[] prefix = row.getBytes(3);
+                    if (prefix == null) return new Read(checked(row.getBytes(2), wx, wy), false);
+                    revision = row.getLong(5);
+                    long started = System.nanoTime();
+                    try {
+                        ByteBuffer assembled = ChunkDownloadAssembly.assemble(row, prefix, row.getBytes(4),
+                            row.getLong(6), row.getBoolean(7), row.getInt(8));
+                        if (IsoChunk.validateByteBufferHeader(assembled)) return new Read(assembled, true);
+                    } finally {
+                        stages.assembly.finish(started);
+                    }
+                }
                 REJECTED.incrementAndGet();
                 try (var fallback = connection.prepareStatement("""
-                         SELECT payload FROM apocbr_world.map_chunks WHERE dataset = ? AND wx = ? AND wy = ?
+                         SELECT payload FROM apocbr_world.map_chunks
+                         WHERE dataset = ? AND wx = ? AND wy = ? AND revision = ?
                          """)) {
                     key(fallback, dataset, wx, wy);
+                    fallback.setLong(4, revision);
                     try (var nativeRow = stages.fallback.query(fallback)) {
-                        if (!nativeRow.next()) throw new IOException("Missing native chunk fallback at " + wx + "," + wy);
-                        return new Read(checked(nativeRow.getBytes(1), wx, wy), false);
+                        if (nativeRow.next()) return new Read(checked(nativeRow.getBytes(1), wx, wy), false);
                     }
                 }
             }
         }
+        throw new IOException("PostgreSQL chunk revision changed during fallback at " + wx + "," + wy);
     }
 
     private static ByteBuffer checked(byte[] bytes, int wx, int wy) throws IOException {
@@ -243,10 +254,11 @@ public final class PostgresChunkSquares {
         return buffer;
     }
 
-    private static void replaceBaseline(Connection connection, String dataset, int wx, int wy, long revision,
-                                        Layout layout, byte[] bytes) throws SQLException {
-        try (var clear = connection.prepareStatement("""
-                 DELETE FROM apocbr_world.chunk_square_base_records WHERE dataset = ? AND wx = ? AND wy = ?
+    private static Publication reconcileBaseline(Connection connection, String dataset, int wx, int wy, long revision,
+                                                 Layout layout, byte[] bytes) throws SQLException {
+        try (var prune = connection.prepareStatement("""
+                 DELETE FROM apocbr_world.chunk_square_base_records
+                 WHERE dataset = ? AND wx = ? AND wy = ? AND get_bit(?::bytea, slot) = 0
                  """);
              var baseline = connection.prepareStatement("""
                  INSERT INTO apocbr_world.chunk_square_baselines (dataset, wx, wy, revision, prefix, suffix, captured_order)
@@ -256,11 +268,11 @@ public final class PostgresChunkSquares {
                    captured_order = EXCLUDED.captured_order
                  """);
              var record = connection.prepareStatement("""
-                 INSERT INTO apocbr_world.chunk_square_base_records (dataset, wx, wy, slot, payload)
-                 VALUES (?, ?, ?, ?, ?)
+                 INSERT INTO apocbr_world.chunk_square_base_records AS previous (dataset, wx, wy, slot, payload)
+                 SELECT ?, ?, ?, ?, ?
+                 ON CONFLICT (dataset, wx, wy, slot) DO UPDATE SET payload = EXCLUDED.payload
+                 WHERE previous.payload IS DISTINCT FROM EXCLUDED.payload
                  """)) {
-            key(clear, dataset, wx, wy);
-            ChunkPersistenceMetrics.SAVE_BASELINE_CLEAR.update(clear);
             key(baseline, dataset, wx, wy);
             baseline.setLong(4, revision);
             slice(baseline, 5, bytes, 0, layout.prefixEnd());
@@ -269,14 +281,31 @@ public final class PostgresChunkSquares {
             ChunkPersistenceMetrics.SAVE_BASELINE_UPSERT.update(baseline);
             key(record, dataset, wx, wy);
             int[] spans = layout.spans();
+            byte[] occupied = new byte[COLUMNS * LEVELS / Byte.SIZE];
+            int written = 0;
             for (int i = 0; i < spans.length; i += 3) {
-                record.setInt(4, spans[i]);
+                int slot = spans[i];
+                occupied[slot / Byte.SIZE] |= (byte) (1 << (slot % Byte.SIZE));
+                record.setInt(4, slot);
                 slice(record, 5, bytes, spans[i + 1], spans[i + 2]);
                 record.addBatch();
-                if ((i / 3 + 1) % INSERT_BATCH == 0) ChunkPersistenceMetrics.SAVE_BASELINE_BATCH.batch(record);
+                if ((i / 3 + 1) % INSERT_BATCH == 0) written += writeSquareBatch(record);
             }
-            if ((spans.length / 3) % INSERT_BATCH != 0) ChunkPersistenceMetrics.SAVE_BASELINE_BATCH.batch(record);
+            if ((spans.length / 3) % INSERT_BATCH != 0) written += writeSquareBatch(record);
+            key(prune, dataset, wx, wy);
+            prune.setBytes(4, occupied);
+            int deleted = ChunkPersistenceMetrics.SAVE_BASELINE_PRUNE.update(prune);
+            return new Publication(true, written, deleted, layout.target());
         }
+    }
+
+    private static int writeSquareBatch(PreparedStatement record) throws SQLException {
+        // INSERT ... SELECT prevents pgJDBC batch rewriting from obscuring the affected row counts.
+        int written = 0;
+        for (int count : ChunkPersistenceMetrics.SAVE_BASELINE_BATCH.batch(record)) {
+            if (count > 0) written += count;
+        }
+        return written;
     }
 
     private static void slice(PreparedStatement statement, int parameter, byte[] bytes, int start, int end)

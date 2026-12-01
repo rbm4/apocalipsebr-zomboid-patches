@@ -77,7 +77,15 @@ public final class PostgresRuntime {
     }
 
     /** Qualified chunk reads share the existing pool without holding the runtime monitor during checkout. */
-    public static Connection borrowChunkRead(int transactionIsolation) throws SQLException {
+    public static Connection borrowChunkRead() throws SQLException {
+        return chunkPool().borrowQualifiedRead();
+    }
+
+    public static Connection borrowChunkWrite() throws SQLException {
+        return chunkPool().borrowQualifiedWrite();
+    }
+
+    private static PostgresConnections chunkPool() throws SQLException {
         PostgresConnections current = pool;
         if (current == null || closed) {
             synchronized (PostgresRuntime.class) {
@@ -88,7 +96,7 @@ public final class PostgresRuntime {
                 current = pool;
             }
         }
-        return current.borrowQualifiedRead(transactionIsolation);
+        return current;
     }
 
     static String poolMetrics() {

@@ -1071,8 +1071,25 @@ It also verifies that the shared journal heartbeat reports native worker
 queues, separate JDBC and assembly timings, committed baseline records,
 database downloads, and mutation marks, coalescing, and changed rows with
 player persistence disabled.
-It checks one shared-pool checkout and return per loaded cell, and a fresh
-transaction per database chunk read.
+The mutation fixture executes native transient-object, ordinary-object,
+and corpse removal paths. It checks that transient and no-op removals
+leave the mark count unchanged while a removed corpse marks its square.
+It checks that all 256 cold coordinates skip SQL, then checks 1,280 warm
+map reads in 80 batches with one lease per cell. The download burst checks 240
+native replies across 30 connections in 30 batched reads, including the
+connection identity and request number. Detached scratch rows check a
+database miss, a native-only chunk, an all-removed square set, a malformed
+baseline, and a revision change between assembly and the native fallback.
+The scratch probe compares the startup index scan with commit publication
+for signed coordinates and checks cell invalidation on a square write.
+The native-only batch probe checks window splitting, repeated coordinates,
+prepared native buffers, and a missing coordinate.
+Save checks verify bounded lease reuse, one commit per chunk, revision
+lookups restricted to baseline reconciliation, and native-save recovery when
+a square record fails a database constraint during baseline publication. A
+scratch save sequence checks that metadata-only edits preserve square tuples,
+changed slots update in place, new and removed slots reflect the latest
+snapshot, and identical saves preserve the revision.
 
 To exercise the manager-owned schema, pass `-ManagerMigration` with the paths to
 the manager's V63 and V64 SQL files in order. The script applies both files in

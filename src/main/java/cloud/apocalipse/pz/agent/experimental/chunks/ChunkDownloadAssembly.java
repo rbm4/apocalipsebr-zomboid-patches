@@ -1,7 +1,6 @@
 package cloud.apocalipse.pz.agent.experimental.chunks;
 
 import java.nio.ByteBuffer;
-import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.zip.CRC32;
@@ -11,58 +10,66 @@ final class ChunkDownloadAssembly {
     private static final int HEADER_BYTES = 17;
     private static final int COLUMNS = 64;
     private static final int LEVELS = 64;
-    private static final int MAX_BYTES = 8 * 1024 * 1024;
-    private static final String RECORDS = """
-        WITH changes AS (
-            SELECT ((x & 7) * 8 + (y & 7)) * 64 + z + 32 AS slot, payload
-            FROM apocbr_world.chunk_square_mutations
-            WHERE dataset = ? AND wx = ? AND wy = ? AND captured_order > ? AND z BETWEEN -32 AND 31
+    static final int MASK_BYTES = COLUMNS * Long.BYTES;
+    static final int MAX_BYTES = 8 * 1024 * 1024;
+    static final String READ_SQL = statement("c.dataset = ? AND c.wx = ? AND c.wy = ?");
+
+    static String statement(String key) {
+        return """
+        WITH chunk AS (
+            SELECT c.dataset, c.wx, c.wy, c.revision, b.prefix, b.suffix, b.captured_order,
+                CASE WHEN b.revision IS NULL THEN c.payload END AS native_payload
+            FROM apocbr_world.map_chunks c
+            LEFT JOIN apocbr_world.chunk_square_baselines b
+              ON (b.dataset, b.wx, b.wy, b.revision) = (c.dataset, c.wx, c.wy, c.revision)
+            WHERE %s
+        ), changes AS (
+            SELECT ((m.x & 7) * 8 + (m.y & 7)) * 64 + m.z + 32 AS slot, m.payload
+            FROM chunk
+            JOIN apocbr_world.chunk_square_mutations m
+              ON (m.dataset, m.wx, m.wy) = (chunk.dataset, chunk.wx, chunk.wy)
+            WHERE m.captured_order > chunk.captured_order AND m.z BETWEEN -32 AND 31
+        ), baseline AS (
+            SELECT b.slot, b.payload
+            FROM chunk
+            JOIN apocbr_world.chunk_square_base_records b
+              ON (b.dataset, b.wx, b.wy) = (chunk.dataset, chunk.wx, chunk.wy)
+            WHERE chunk.prefix IS NOT NULL
         ), records AS (
             SELECT COALESCE(c.slot, b.slot) AS slot,
                 CASE WHEN c.slot IS NULL THEN b.payload ELSE c.payload END AS payload
-            FROM (SELECT slot, payload FROM apocbr_world.chunk_square_base_records
-                  WHERE dataset = ? AND wx = ? AND wy = ?) b
+            FROM baseline b
             FULL JOIN changes c ON c.slot = b.slot
+        ), sizes AS (
+            SELECT COALESCE(sum(octet_length(payload)), 0) AS record_bytes, count(payload) AS record_count
+            FROM records
+        ), metadata AS (
+            SELECT revision, prefix, suffix, native_payload,
+                record_bytes, record_count,
+                EXISTS (SELECT 1 FROM changes) AS changed
+            FROM chunk CROSS JOIN sizes
         )
-        SELECT slot, payload, sum(octet_length(payload)) OVER () AS bytes,
-            EXISTS (SELECT 1 FROM changes) AS changed
-        FROM records WHERE payload IS NOT NULL ORDER BY slot
-        """;
+        SELECT -1 AS slot, native_payload AS payload, prefix, suffix, revision, record_bytes, changed, record_count
+        FROM metadata
+        UNION ALL
+        SELECT slot, payload, NULL, NULL, NULL, NULL, NULL, NULL
+        FROM records
+        WHERE payload IS NOT NULL
+          AND (SELECT octet_length(prefix)::bigint + %d + octet_length(suffix) + record_bytes FROM metadata) <= ?
+        ORDER BY slot
+        """.formatted(key, MASK_BYTES);
+    }
 
     private ChunkDownloadAssembly() { }
 
-    static ByteBuffer read(Connection connection, String dataset, int wx, int wy,
-                           byte[] prefix, byte[] suffix, long order, ChunkPersistenceMetrics.ReadStages stages)
+    /** Consumes the square rows after the metadata row. */
+    static ByteBuffer assemble(ResultSet rows, byte[] prefix, byte[] suffix, long recordBytes, boolean changed, int recordCount)
             throws SQLException {
         if (prefix.length < HEADER_BYTES + 7 || suffix == null) return null;
         ByteBuffer header = ByteBuffer.wrap(prefix);
         if (header.get(0) != 0 || header.getInt(1) != 251) return null;
-        try (var query = connection.prepareStatement(RECORDS)) {
-            query.setString(1, dataset);
-            query.setInt(2, wx);
-            query.setInt(3, wy);
-            query.setLong(4, order);
-            query.setString(5, dataset);
-            query.setInt(6, wx);
-            query.setInt(7, wy);
-            try (var rows = stages.records.query(query)) {
-                long started = System.nanoTime();
-                try {
-                    return assemble(rows, prefix, suffix, header);
-                } finally {
-                    stages.assembly.finish(started);
-                }
-            }
-        }
-    }
-
-    private static ByteBuffer assemble(ResultSet rows, byte[] prefix, byte[] suffix, ByteBuffer header)
-            throws SQLException {
-        if (!rows.next()) return null;
-        long bytes = (long) prefix.length + COLUMNS * Long.BYTES + suffix.length + rows.getLong(3);
-        if (bytes > MAX_BYTES) return null;
-
-        boolean changed = rows.getBoolean(4);
+        long bytes = (long) prefix.length + MASK_BYTES + suffix.length + recordBytes;
+        if (bytes > MAX_BYTES || recordCount < 0 || recordCount > COLUMNS * LEVELS) return null;
         if (!changed && bytes != header.getInt(5)) return null;
         int gap = (header.get(18) & 15) != 15 && header.get(19) != 0 ? 4 : 0;
         int attachmentsOffset = 22 + gap;
@@ -75,7 +82,8 @@ final class ChunkDownloadAssembly {
         int column = -1, flags = -1, lastSlot = -1;
         int minLevel = 31, maxLevel = -32;
         long mask = 0;
-        do {
+        for (int i = 0; i < recordCount; i++) {
+            if (!rows.next()) return null;
             int slot = rows.getInt(1);
             if (slot <= lastSlot || slot >= COLUMNS * LEVELS) return null;
             int nextColumn = slot / LEVELS;
@@ -97,15 +105,18 @@ final class ChunkDownloadAssembly {
             minLevel = Math.min(minLevel, level - 32);
             maxLevel = Math.max(maxLevel, level - 32);
             lastSlot = slot;
-        } while (rows.next());
+        }
 
-        output.putLong(flags, mask);
+        if (flags >= 0) output.putLong(flags, mask);
         if ((COLUMNS - 1 - column) * Long.BYTES + suffix.length != output.remaining()) return null;
         output.position(output.limit() - suffix.length);
         output.put(suffix).flip();
         if (changed) {
-            output.putInt(levelOffset, maxLevel);
-            output.putInt(levelOffset + Integer.BYTES, minLevel);
+            // Vanilla retains the existing bounds when there are no serialized squares.
+            if (lastSlot >= 0) {
+                output.putInt(levelOffset, maxLevel);
+                output.putInt(levelOffset + Integer.BYTES, minLevel);
+            }
             output.putInt(5, output.limit());
             var crc = new CRC32();
             crc.update(output.array(), HEADER_BYTES, output.limit() - HEADER_BYTES);

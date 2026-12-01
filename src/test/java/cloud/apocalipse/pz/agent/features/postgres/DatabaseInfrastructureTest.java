@@ -205,20 +205,23 @@ class DatabaseInfrastructureTest {
     }
 
     @Test
-    void qualifiedChunkReadSkipsSchemaSetupAndKeepsRequestedIsolation() throws Exception {
+    void qualifiedChunkReadUsesAutocommitWithoutSessionSql() throws Exception {
         Jdbc jdbc = new Jdbc();
-        try (var pool = jdbc.pool()) {
-            try (var connection = pool.borrowQualifiedRead(Connection.TRANSACTION_REPEATABLE_READ)) {
-                assertEquals(List.of("autoCommit:false", "isolation:" + Connection.TRANSACTION_REPEATABLE_READ),
-                    jdbc.setupCalls);
-                assertFalse(jdbc.transactionStarted);
-            }
-            jdbc.setupCalls.clear();
-            try (var connection = pool.borrowQualifiedRead(Connection.TRANSACTION_NONE)) {
-                assertEquals(List.of("autoCommit:false"), jdbc.setupCalls);
-            }
+        try (var pool = jdbc.pool(); var connection = pool.borrowQualifiedRead()) {
+            assertEquals(List.of("autoCommit:true"), jdbc.setupCalls);
+            assertFalse(jdbc.transactionStarted);
         }
-        assertEquals(2, jdbc.returned);
+        assertEquals(1, jdbc.returned);
+    }
+
+    @Test
+    void qualifiedChunkWriteUsesExplicitTransactionsWithoutSessionSql() throws Exception {
+        Jdbc jdbc = new Jdbc();
+        try (var pool = jdbc.pool(); var connection = pool.borrowQualifiedWrite()) {
+            assertEquals(List.of("autoCommit:false"), jdbc.setupCalls);
+            assertFalse(jdbc.transactionStarted);
+        }
+        assertEquals(1, jdbc.returned);
     }
 
     @Test

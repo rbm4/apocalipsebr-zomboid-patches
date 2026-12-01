@@ -62,14 +62,28 @@ storage key and requires no rewrite of the chunk rows.
 - The native loader borrows a single connection from the shared pool on the
   first database read for a cell. It reuses the session for that cell and
   returns it before taking the next job or exiting. Reads use qualified
-  names, and the loader configures repeatable-read isolation once per lease.
-  The read transaction ends between chunks so each chunk gets its own
-  snapshot. Download workers use qualified reads on separate pooled leases.
+  names and autocommit. At startup the agent reads one 64-bit coordinate
+  mask per populated cell in the active dataset. The index contains only
+  committed coordinates and retains no chunk payloads. An absent coordinate
+  skips PostgreSQL after vanilla checks pending-save bytes.
+- The loader fetches up to 16 indexed coordinates from the current cell in
+  one statement, with an 8 MiB batch payload budget. Committed checkpoints
+  and square writes invalidate prefetched bytes for the affected cell.
+  The loader validates those bytes before using them and can read one
+  coordinate again on invalidation, query failure, or budget overflow.
+  An unavailable or incomplete index, a failed commit with uncertain
+  outcome, or an index over one million cells restores individual database
+  reads. The index assumes exclusive chunk writes for the active dataset.
+  Imports from another process require a restart to rebuild it.
 - Both loaded and unloaded native save tasks still serialize the chunk. The
   save worker replaces their shared file writer with a synchronous upsert
   and commits before native completion. The first save imports the chunk even
   if its bytes match its old disk file. Subsequent identical payloads skip the
   SQL update. Vanilla drains the save worker before shared pool shutdown.
+  The worker reuses one shared-pool lease for up to 16 chunk writes. It
+  returns the lease before waiting for work, on a failed write, or on exit.
+  Qualified save SQL skips per-lease schema setup and each chunk commits
+  independently.
 - The native map-download worker accepts a database hit through its existing
   buffer branch when an in-memory request buffer is absent. Misses continue
   through the original fallback. Connected-client validation is still open.
@@ -90,22 +104,31 @@ its worker.
 `chunkSaveSerialize*` covers normal native save serialization and span
 capture. `chunkSaveWrite*` includes connection acquisition, the chunk upsert,
 baseline writes, and commit. `chunkSaveCommit*` isolates the commit call.
-`chunkBaselineRowsWritten` counts square records after commit. Square and
-object mutation workers also expose queue depth, in-flight entries,
+`chunkBaselineRowsWritten` counts inserted or changed baseline square records
+after commit. `chunkBaselineRowsDeleted` counts slots removed from a baseline.
+`chunkBaselinesPublished` includes metadata-only baseline refreshes.
+Square and object mutation workers also expose queue depth, in-flight entries,
 committed entries, and retries. `chunkDownloadDbHits` counts square-backed
 array requests served from PostgreSQL, including native-payload fallback
 from the database.
 
-The load and download paths report `Borrow`, `MetadataQuery`,
-`RecordsQuery`, `Assembly`, and `FallbackQuery` separately. `Borrow`
+The load and download paths report `Borrow`, `CombinedQuery`,
+`Assembly`, and `FallbackQuery` separately. `Borrow`
 includes connection setup. The loader reports one borrow and return per
-cell with database reads, and a transaction reset per chunk. Query time is
+cell with database reads. It also reports `chunkLoadIndexWarm*`,
+`chunkLoadIndexSkips`, and `chunkLoadBatch*` for warming, avoided misses,
+batch size, and invalidations. `chunkLoadReadCount` counts loader decisions,
+including skips. The SQL statement totals are the batch and combined query
+counters. Query time is
 measured at the JDBC call and includes transport and result receipt.
 `Assembly` covers consuming the square result and rebuilding bytes. The
-load total also includes statement cleanup and the transaction reset.
+load total also includes statement cleanup.
 `chunkLoadLeaseReturn*` measures pool return separately. Saves split out the chunk
-upsert, savepoint operations, revision lookup, baseline advance or rebuild,
-and commit. Compare counts and time deltas between consecutive heartbeats.
+upsert, savepoint operations, revision lookup, baseline advance or reconciliation,
+and commit. A matching baseline advances in one joined update. Revision
+lookup is needed only on the rebuild path. `chunkSaveBorrowCount`,
+`chunkSaveLeaseReturnCount`, and `chunkSaveMaxWritesPerLease` describe lease
+reuse. Compare counts and time deltas between consecutive heartbeats.
 To separate database execution and waits from client-side time, sample
 `pg_stat_activity` for `application_name = 'ApocBR-game-persistence'`
 during the same interval and inspect `state`, `wait_event_type`, and
@@ -163,10 +186,13 @@ The module observes tile and special-object placement, object removal, sprite
 and color changes, and square/object hot-save notifications. It coalesces by
 live square on the simulation owner and validates the chunk load ID and square
 identity before encoding the square with the native codec at map postupdate.
-It checks a soft 1 ms budget between squares, visits at most 16 per frame,
+Removal marks require a change to the serialized object list or the corpse
+list. The heartbeat breaks out skipped transient moving-object removals,
+skipped ordinary removals, and accepted or skipped corpse removals.
+Capture checks a soft 1 ms budget between squares, visits at most 16 per frame,
 keeps at most 512 dirty squares, and hands a detached payload of at most
-256 KiB to a queue of 128. The writer batches up to 32 requests, keeps a
-failed batch for retry, and skips an SQL update when payload bytes agree.
+256 KiB to a queue of 128. The writer uses qualified SQL, batches up to 32
+requests, keeps a failed batch for retry, and skips older capture orders.
 Shutdown attempts one final budgeted capture, logs remaining capture gaps,
 and drains queued writes within a bounded wait.
 
@@ -195,14 +221,21 @@ The existing persistence serialization records the boundaries of the square
 bytes it already writes. The storage worker publishes those records and the
 non-square prefix and suffix with the whole blob in the same transaction.
 An unchanged blob with a matching baseline skips the square writes.
+When the blob changes, the worker updates the baseline revision and reconciles
+square records by slot. It inserts new slots, updates payloads with different
+bytes, and deletes slots absent from the new snapshot. A change limited to
+chunk metadata leaves the square rows untouched. The chunk and baseline each
+store one current revision.
 A savepoint lets the worker commit the native blob if the optional baseline
 write fails. Blob changes advance the revision automatically.
 
-Reloads read a matching baseline and its ordered records in one
-repeatable-read transaction, assemble the native payload, and check its
-original length and CRC before handing it to the native decoder. Missing,
-outdated, or invalid square baselines use the current PostgreSQL blob.
-A database miss uses vanilla fallback.
+Reloads read a matching baseline, its ordered records, and newer mutations
+in one statement. They assemble and validate the native payload before
+handing it to the native decoder. Missing or outdated square baselines
+return the native blob in the same statement. If assembly fails validation,
+a fallback query fetches the native blob for the original revision. A
+revision change triggers one retry of the combined read. A database miss
+uses vanilla fallback.
 
 The assembler allocates one output buffer at the stored length. Recording
 reuses primitive span arrays on the save threads and keeps at most 64
@@ -218,11 +251,26 @@ database outside the game and use the existing engine connection settings.
 A loaded chunk with a published square baseline bypasses the vanilla
 `SaveLoadedChunk()` call in `PlayerDownloadServer.update()`. The existing
 per-connection worker acquires the committed baseline and newer captured
-square records in one repeatable-read transaction, assembles native
+square records for a window of up to 16 queued chunks in one statement, assembles native
 251-format bytes, updates level masks, length and CRC, and uses the
 existing CRC comparison, compression and packet transport. Workers have
 no reference to the live world and retain no chunk payload cache.
 The server thread keeps only weak per-incarnation publication markers.
+
+Each worker loads the next window on demand and keeps results only until
+their request is handled or the native command ends. Prepared native
+snapshots still take precedence. The window carries at most 8 MiB of
+chunk payload bytes from PostgreSQL. Results outside that budget, failed
+batch queries, and rejected batch payloads use the existing individual read
+and retry logic. The worker preserves native cancellation, per-connection
+request numbering, CRC checks, and buffer ownership. Large-area commands
+batch native-payload reads with the same limits.
+
+The heartbeat reports `chunkDownloadBatchQueryCount` and
+`chunkDownloadBatchKeys` for array commands. The corresponding
+`chunkDownloadNativeBatch*` fields describe large-area commands. Individual
+query counters still show exceptional reads. Map-loader queries are
+reported separately.
 
 V5 adds one ordering domain for native checkpoints and incremental square
 records. A PostgreSQL sequence reserves a process epoch at startup. Square

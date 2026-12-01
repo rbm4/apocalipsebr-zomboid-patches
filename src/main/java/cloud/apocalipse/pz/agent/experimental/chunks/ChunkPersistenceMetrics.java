@@ -20,17 +20,29 @@ public final class ChunkPersistenceMetrics {
     static final Timing SAVE = new Timing();
     static final Timing COMMIT = new Timing();
     static final ReadStages LOAD = new ReadStages("chunkLoad");
+    static final Timing LOAD_INDEX_WARM = new Timing();
+    static final Timing LOAD_BATCH_QUERY = new Timing();
+    static final LongAdder LOAD_INDEX_SKIPS = new LongAdder();
+    static final LongAdder LOAD_BATCH_KEYS = new LongAdder();
+    static final LongAdder LOAD_BATCH_FAILURES = new LongAdder();
+    static final LongAdder LOAD_BATCH_INVALIDATED = new LongAdder();
     static final ReadStages DOWNLOAD = new ReadStages("chunkDownload");
-    static final Timing LOAD_RESET = new Timing();
+    static final Timing DOWNLOAD_NATIVE_QUERY = new Timing();
+    static final Timing DOWNLOAD_BATCH_QUERY = new Timing();
+    static final Timing DOWNLOAD_NATIVE_BATCH_QUERY = new Timing();
+    static final LongAdder DOWNLOAD_BATCH_KEYS = new LongAdder();
+    static final LongAdder DOWNLOAD_NATIVE_BATCH_KEYS = new LongAdder();
+    static final LongAdder DOWNLOAD_BATCH_FAILURES = new LongAdder();
     static final Timing LOAD_RETURN = new Timing();
     static final Timing SAVE_BORROW = new Timing();
+    static final Timing SAVE_RETURN = new Timing();
     static final Timing SAVE_UPSERT = new Timing();
     static final Timing SAVEPOINT = new Timing();
     static final Timing SAVEPOINT_ROLLBACK = new Timing();
     static final Timing SAVEPOINT_RELEASE = new Timing();
     static final Timing SAVE_REVISION = new Timing();
     static final Timing SAVE_BASELINE_ADVANCE = new Timing();
-    static final Timing SAVE_BASELINE_CLEAR = new Timing();
+    static final Timing SAVE_BASELINE_PRUNE = new Timing();
     static final Timing SAVE_BASELINE_UPSERT = new Timing();
     static final Timing SAVE_BASELINE_BATCH = new Timing();
     static final LongAdder LOAD_MISSES = new LongAdder();
@@ -39,6 +51,7 @@ public final class ChunkPersistenceMetrics {
     static final LongAdder SAVE_COMMITS = new LongAdder();
     static final LongAdder SAVE_FAILURES = new LongAdder();
     static final LongAdder BASELINE_ROWS = new LongAdder();
+    static final LongAdder BASELINE_DELETES = new LongAdder();
     static final LongAdder DOWNLOAD_HITS = new LongAdder();
     static final LongAdder DOWNLOAD_MISSES = new LongAdder();
     static final LongAdder DOWNLOAD_FAILURES = new LongAdder();
@@ -73,17 +86,27 @@ public final class ChunkPersistenceMetrics {
             + SERIALIZE.fields("chunkSaveSerialize") + SAVE.fields("chunkSaveWrite") + COMMIT.fields("chunkSaveCommit")
             + "; chunkSaveCommitted=" + SAVE_COMMITS.sum() + "; chunkSaveFailures=" + SAVE_FAILURES.sum()
             + "; chunkBaselinesPublished=" + base.published() + "; chunkBaselineRowsWritten=" + BASELINE_ROWS.sum()
-            + "; chunkBaselineRejected=" + base.rejected()
+            + "; chunkBaselineRowsDeleted=" + BASELINE_DELETES.sum() + "; chunkBaselineRejected=" + base.rejected()
             + ChunkSquareMutations.workerFields()
             + ChunkObjectMutations.workerFields()
             + "; chunkDownloadDbHits=" + DOWNLOAD_HITS.sum() + "; chunkDownloadDbMisses=" + DOWNLOAD_MISSES.sum()
             + "; chunkDownloadDbFailures=" + DOWNLOAD_FAILURES.sum()
-            + LOAD.fields() + LOAD_RESET.fields("chunkLoadTransactionReset") + LOAD_RETURN.fields("chunkLoadLeaseReturn")
-            + DOWNLOAD.fields()
-            + SAVE_BORROW.fields("chunkSaveBorrow") + SAVE_UPSERT.fields("chunkSaveUpsert")
+            + LOAD.fields() + LOAD_RETURN.fields("chunkLoadLeaseReturn")
+            + LOAD_INDEX_WARM.fields("chunkLoadIndexWarm") + "; chunkLoadIndexReady=" + ChunkPresence.ready()
+            + "; chunkLoadIndexCells=" + ChunkPresence.cells() + "; chunkLoadIndexSkips=" + LOAD_INDEX_SKIPS.sum()
+            + LOAD_BATCH_QUERY.fields("chunkLoadBatchQuery") + "; chunkLoadBatchKeys=" + LOAD_BATCH_KEYS.sum()
+            + "; chunkLoadBatchFailures=" + LOAD_BATCH_FAILURES.sum() + "; chunkLoadBatchInvalidated=" + LOAD_BATCH_INVALIDATED.sum()
+            + DOWNLOAD.fields() + DOWNLOAD_NATIVE_QUERY.fields("chunkDownloadNativeQuery")
+            + DOWNLOAD_BATCH_QUERY.fields("chunkDownloadBatchQuery") + "; chunkDownloadBatchKeys=" + DOWNLOAD_BATCH_KEYS.sum()
+            + DOWNLOAD_NATIVE_BATCH_QUERY.fields("chunkDownloadNativeBatchQuery")
+            + "; chunkDownloadNativeBatchKeys=" + DOWNLOAD_NATIVE_BATCH_KEYS.sum()
+            + "; chunkDownloadBatchFailures=" + DOWNLOAD_BATCH_FAILURES.sum()
+            + SAVE_BORROW.fields("chunkSaveBorrow") + SAVE_RETURN.fields("chunkSaveLeaseReturn")
+            + "; chunkSaveMaxWritesPerLease=" + ChunkSaveConnection.maxWritesPerLease()
+            + SAVE_UPSERT.fields("chunkSaveUpsert")
             + SAVEPOINT.fields("chunkSavepoint") + SAVEPOINT_ROLLBACK.fields("chunkSavepointRollback")
             + SAVEPOINT_RELEASE.fields("chunkSavepointRelease") + SAVE_REVISION.fields("chunkSaveRevisionQuery")
-            + SAVE_BASELINE_ADVANCE.fields("chunkSaveBaselineAdvance") + SAVE_BASELINE_CLEAR.fields("chunkSaveBaselineClear")
+            + SAVE_BASELINE_ADVANCE.fields("chunkSaveBaselineAdvance") + SAVE_BASELINE_PRUNE.fields("chunkSaveBaselinePrune")
             + SAVE_BASELINE_UPSERT.fields("chunkSaveBaselineUpsert") + SAVE_BASELINE_BATCH.fields("chunkSaveBaselineBatch");
     }
 
@@ -99,16 +122,15 @@ public final class ChunkPersistenceMetrics {
     static final class ReadStages {
         private final String prefix;
         final Timing borrow = new Timing();
-        final Timing metadata = new Timing();
-        final Timing records = new Timing();
+        final Timing combined = new Timing();
         final Timing assembly = new Timing();
         final Timing fallback = new Timing();
 
         ReadStages(String prefix) { this.prefix = prefix; }
 
         String fields() {
-            return borrow.fields(prefix + "Borrow") + metadata.fields(prefix + "MetadataQuery")
-                + records.fields(prefix + "RecordsQuery") + assembly.fields(prefix + "Assembly")
+            return borrow.fields(prefix + "Borrow") + combined.fields(prefix + "CombinedQuery")
+                + assembly.fields(prefix + "Assembly")
                 + fallback.fields(prefix + "FallbackQuery");
         }
     }
@@ -135,9 +157,14 @@ public final class ChunkPersistenceMetrics {
             }
         }
 
-        Connection borrowChunkRead(int isolation) throws SQLException {
+        Connection borrowChunkRead() throws SQLException {
             long started = System.nanoTime();
-            try { return PostgresRuntime.borrowChunkRead(isolation); } finally { finish(started); }
+            try { return PostgresRuntime.borrowChunkRead(); } finally { finish(started); }
+        }
+
+        Connection borrowChunkWrite() throws SQLException {
+            long started = System.nanoTime();
+            try { return PostgresRuntime.borrowChunkWrite(); } finally { finish(started); }
         }
 
         ResultSet query(PreparedStatement statement) throws SQLException {

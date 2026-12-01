@@ -4,6 +4,7 @@ import cloud.apocalipse.pz.agent.experimental.chunks.ChunkSquareMutations;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.FutureTask;
 import zombie.network.ClientChunkRequest;
 import zombie.network.ServerMap;
 
@@ -16,12 +17,18 @@ final class ChunkDatabaseDownloadProbe {
     private long captures;
     private boolean requested;
     private int pooledBuffers;
+    private FutureTask<Void> edgeChecks;
 
     ChunkDatabaseDownloadProbe(StreamingWorkload.Cell cell) {
         center = new StreamingWorkload.Position(cell.x() * 8 + 2, cell.y() * 8 + 2);
     }
 
     boolean sample(ServerMap map, Path directory) throws Exception {
+        if (edgeChecks != null) {
+            if (!edgeChecks.isDone()) return false;
+            edgeChecks.get();
+            return true;
+        }
         if (captures == 0) {
             captures = ChunkSquareMutations.stats().captured() + ChunkDownloadBurst.CHUNKS_PER_LANE;
             for (int index = 0; index < ChunkDownloadBurst.CHUNKS_PER_LANE; index++) {
@@ -49,8 +56,16 @@ final class ChunkDatabaseDownloadProbe {
         if (ClientChunkRequest.freeBuffers.size() > pooledBuffers) {
             throw new IllegalStateException("PostgreSQL downloads grew the vanilla request-buffer pool");
         }
-        return true;
+        edgeChecks = new FutureTask<>(() -> {
+            ChunkSingleReadChecks.verify(center.chunkX(), center.chunkY());
+            return null;
+        });
+        Thread.ofVirtual().name("chunk-single-read-fixture").start(edgeChecks);
+        return false;
     }
 
-    void close() { burst.close(); }
+    void close() {
+        if (edgeChecks != null) edgeChecks.cancel(true);
+        burst.close();
+    }
 }

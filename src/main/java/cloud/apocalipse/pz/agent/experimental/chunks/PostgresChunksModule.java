@@ -25,6 +25,7 @@ public final class PostgresChunksModule implements AgentModule {
     private static final String ISO_CHUNK = "zombie/iso/IsoChunk";
     private static final String REQUEST = "zombie/network/ClientChunkRequest";
     private static final String CHUNK_REQUEST = "L" + REQUEST + "$Chunk;";
+    private static final String SAVE_TASK = "L" + SERVER_LOADER.replace('.', '/') + "$SaveTask;";
     private static final String BUFFER = "Ljava/nio/ByteBuffer;";
     private static final String BLOCKING_QUEUE = "java/util/concurrent/LinkedBlockingQueue";
     private static final String LOAD = "(II" + BUFFER + ")Z";
@@ -62,10 +63,14 @@ public final class PostgresChunksModule implements AgentModule {
             new HookCheck("load-cell-lease", LOAD_WORKER, "run", ChunkLoadConnection.class.getName(), "takeNextCell", false),
             new HookCheck("load-queue-metrics", LOAD_WORKER, "run", metrics, "bindLoadQueue", false),
             new HookCheck("save-queue-metrics", SAVE_WORKER, "run", metrics, "bindSaveQueue", false),
+            new HookCheck("save-drain-lease", SAVE_WORKER, "takeTask", ChunkSaveConnection.class.getName(), "beforeTake", false),
             new HookCheck("pending-save-metrics", SAVE_WORKER, "getPendingChunkData", metrics, "pendingCopy", false),
             new HookCheck("save-worker", SERVER_LOADER, "writeChunk", helper, "writeChunk", false),
             new HookCheck("download-large-area", DOWNLOAD_WORKER, "sendLargeArea", helper, "downloadBuffer", true),
+            new HookCheck("download-large-area-batch", DOWNLOAD_WORKER, "sendLargeArea", downloads, "beginBatch", true),
+            new HookCheck("download-large-area-release", DOWNLOAD_WORKER, "sendLargeArea", downloads, "releaseBuffer", true),
             new HookCheck("download-array", DOWNLOAD_WORKER, "sendArray", helper, "downloadSquares", false),
+            new HookCheck("download-array-batch", DOWNLOAD_WORKER, "sendArray", downloads, "beginBatch", false),
             new HookCheck("download-server-snapshot-selection", DOWNLOAD_SERVER, "update", downloads, "needsNativeSnapshot", true),
             new HookCheck("download-retry", DOWNLOAD_WORKER, "sendArray", downloads, "diskAvailable", true),
             new HookCheck("release-database-buffer", DOWNLOAD_WORKER, "sendArray", downloads, "releaseBuffer", true));
@@ -83,15 +88,31 @@ public final class PostgresChunksModule implements AgentModule {
             case LOAD_WORKER -> builder.visit(OptimizationVisitor.method("run", "()V", LoadCall::new))
                 .visit(Advice.to(LoadQueue.class).on(named("run").and(hasDescriptor("()V"))));
             case SAVE_WORKER -> builder.visit(Advice.to(SaveQueue.class).on(named("run").and(hasDescriptor("()V"))))
+                .visit(Advice.to(SaveTake.class).on(named("takeTask").and(hasDescriptor("()" + SAVE_TASK))))
                 .visit(Advice.to(PendingCopy.class).on(named("getPendingChunkData").and(hasDescriptor("(II)" + BUFFER))));
             case DOWNLOAD_SERVER -> builder.visit(OptimizationVisitor.method("update", "()V", SnapshotSelection::new));
             case DOWNLOAD_WORKER -> builder
                 .visit(OptimizationVisitor.method("sendLargeArea", "(L" + REQUEST + ";)V",
                     downstream -> new DownloadBuffer(downstream, 5, false)))
                 .visit(OptimizationVisitor.method("sendArray", "(L" + REQUEST + ";)V",
-                    downstream -> new DownloadBuffer(downstream, 10, true)));
+                    downstream -> new DownloadBuffer(downstream, 10, true)))
+                .visit(Advice.to(DownloadScope.class).on(namedOneOf("sendArray", "sendLargeArea")
+                    .and(hasDescriptor("(L" + REQUEST + ";)V"))));
             default -> throw new IllegalArgumentException(target);
         };
+    }
+
+    public static class DownloadScope {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.Argument(0) Object request,
+                                 @Advice.Origin("#m") String method) {
+            PostgresChunkDownloads.beginBatch(request, method.equals("sendArray"));
+        }
+
+        @Advice.OnMethodExit(onThrowable = Throwable.class)
+        public static void exit(@Advice.Argument(0) Object request) {
+            PostgresChunkDownloads.endBatch(request);
+        }
     }
 
     public static class LoadQueue {
@@ -108,6 +129,16 @@ public final class PostgresChunksModule implements AgentModule {
         @Advice.OnMethodEnter
         public static void enter(@Advice.FieldValue("toThread") java.util.Queue<?> queue) {
             ChunkPersistenceMetrics.bindSaveQueue(queue);
+        }
+
+        @Advice.OnMethodExit(onThrowable = Throwable.class)
+        public static void exit() { ChunkSaveConnection.release(); }
+    }
+
+    public static class SaveTake {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.FieldValue("toThread") java.util.Queue<?> queue) {
+            ChunkSaveConnection.beforeTake(queue);
         }
     }
 
@@ -202,7 +233,7 @@ public final class PostgresChunksModule implements AgentModule {
                     && name.equals("exists") && descriptor.equals("()Z")) {
                 diskSites++;
                 OptimizationVisitor.callStatic(mv, PostgresChunkDownloads.class, "diskAvailable", "(Ljava/io/File;)Z");
-            } else if (squares && opcode == Opcodes.INVOKEVIRTUAL && owner.equals(REQUEST)
+            } else if (opcode == Opcodes.INVOKEVIRTUAL && owner.equals(REQUEST)
                     && name.equals("releaseBuffer") && descriptor.equals("(" + CHUNK_REQUEST + ")V")) {
                 releaseSites++;
                 OptimizationVisitor.callStatic(mv, PostgresChunkDownloads.class, "releaseBuffer",
@@ -213,8 +244,8 @@ public final class PostgresChunksModule implements AgentModule {
         @Override public void visitEnd() {
             if (squares) {
                 OptimizationVisitor.requireMatches("native disk retry branch", diskSites, 1);
-                OptimizationVisitor.requireMatches("native download buffer recycling", releaseSites, 2);
             }
+            OptimizationVisitor.requireMatches("native download buffer recycling", releaseSites, 2);
             OptimizationVisitor.requireMatches("native chunk download buffer reads", sites, expected);
             super.visitEnd();
         }
