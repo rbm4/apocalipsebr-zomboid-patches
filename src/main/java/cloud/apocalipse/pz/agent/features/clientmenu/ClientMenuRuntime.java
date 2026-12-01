@@ -183,6 +183,7 @@ public final class ClientMenuRuntime {
         value.rawset("steamReady", this.steamReady);
         value.rawset("steamId", this.steamId);
         value.rawset("apiConfigured", this.transport != null);
+        value.rawset("development", AgentConfiguration.developmentMode());
         value.rawset("pending", (double) this.pending.get());
         value.rawset("steamTicketProbe", SteamWebApiTicketProbe.status());
         value.rawset("steamTicketRequest", SteamWebApiTicketProbe.lastRequestDiagnostic());

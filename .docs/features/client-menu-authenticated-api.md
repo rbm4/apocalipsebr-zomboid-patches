@@ -26,3 +26,16 @@ memory for the current Steam user. The existing game login exchange uses its
 own credential because it is redeemed at login. A server authentication
 challenge (`401` with `WWW-Authenticate: Bearer`) allows one exchange and
 retry. Transport failures and other HTTP responses go back to Lua as results.
+
+## Local development
+
+Launch the client JVM with `-Dapocbr.development=true`. The Lua bridge exposes
+this setting as `ApocBRClientApi.status().development`. ApocalisebrPack shows
+one localhost card targeting `127.0.0.1:16261`, the game port of the local
+`servertest` profile. Clicking it uses the same Steam ticket exchange and
+automatic username lookup as the public cards, then connects over loopback.
+The local server needs its Steam login redemption credential and a whitelist
+entry for the username returned by the backend.
+
+Use `-Dpz.build.directory=<path>` to package the client agent into a separate
+directory when a running server already has the default agent JAR open.

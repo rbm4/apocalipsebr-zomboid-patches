@@ -14,6 +14,7 @@
         <revision>0.1.0-SNAPSHOT</revision>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>25</maven.compiler.release>
+        <pz.build.directory>${project.basedir}/target</pz.build.directory>
         <pz.decompile.heap>4g</pz.decompile.heap>
         <vineflower.version>1.11.2</vineflower.version>
         <byte-buddy.version>1.18.17</byte-buddy.version>
@@ -75,6 +76,7 @@
     <!-- Maven compiles the agent against the original archive. Decompiled
          game sources are generated for reference. -->
     <build>
+        <directory>${pz.build.directory}</directory>
         <finalName>apocbr-agent</finalName>
         <plugins>
             <plugin>

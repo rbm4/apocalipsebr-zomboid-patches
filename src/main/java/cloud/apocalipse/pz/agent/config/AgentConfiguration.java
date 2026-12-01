@@ -488,6 +488,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Client menu API bridge; JVM argument {@code -Dapocbr.clientMenu.enabled=false} disables it. Defaults enabled. */
     public static final String CLIENT_MENU_ENABLED_PROPERTY = "apocbr.clientMenu.enabled";
+    /** Local client menu testing via {@code -Dapocbr.development=true}. Defaults to false. */
+    public static final String DEVELOPMENT_MODE_PROPERTY = "apocbr.development";
     /** Client menu quality-of-life: JVM argument {@code -Dapocbr.clientMenu.skipLogos=false} keeps the startup logos. Defaults enabled. */
     public static final String CLIENT_MENU_SKIP_LOGOS_PROPERTY = "apocbr.clientMenu.skipLogos";
     /** Client menu startup: JVM argument {@code -Dapocbr.clientMenu.skipPhotosensitivityWarning=false} restores the warning. Defaults to true. */
@@ -519,6 +521,10 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     public static boolean clientMenuEnabled() {
         return Boolean.parseBoolean(systemProperty(CLIENT_MENU_ENABLED_PROPERTY, "true"));
+    }
+
+    public static boolean developmentMode() {
+        return Boolean.parseBoolean(systemProperty(DEVELOPMENT_MODE_PROPERTY, "false"));
     }
 
     public static boolean clientMenuSkipLogos() {
