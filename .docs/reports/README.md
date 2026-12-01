@@ -10,6 +10,8 @@ such as `YYYY-MM-DD-<feature>-validation.md`.
 
 [Player capture allocation session](2026-11-30-player-capture-allocation-session.md) records the original-JAR baseline, compact snapshot changes, and validation evidence. The [next JVM allocation test plan](2026-11-30-player-jvm-allocation-test-plan.md) covers allocation attribution and sustained load.
 
+[PostgreSQL streaming and cell integration after a teleport](2026-12-01-postgresql-cell-integration.md) compares the production return tick and traces where to test an integration budget.
+
 ## Historical references
 
 Pre-port audit: [2026-11-21 bot engine vanilla dependency map](2026-11-21-npc-dependency-map.md), with a hashed source/API inventory, original-JAR compile probe and required native hook contracts. Report only; no NPC port implemented.

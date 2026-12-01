@@ -3,8 +3,8 @@
 A Byte Buddy Java agent for the ApocalipseBR Project Zomboid Build 42 dedicated
 server. It adds server diagnostics, performance changes, hotfixes, and gameplay
 and persistence integrations by transforming selected game classes as the JVM
-loads them. The root Maven project builds a shaded agent for the original
-**Project Zomboid 42.22.2** game JAR.
+loads them. Maven builds, tests, and packages the shaded agent against the
+original **Project Zomboid 42.22.2** game JAR.
 
 Start with the [documentation index](.docs/README.md) for architecture, feature
 configuration, migration status, and validation reports. [AGENTS.md](AGENTS.md)
@@ -55,8 +55,17 @@ mvn "-Dpz.game.jar=/absolute/path/to/projectzomboid.jar" clean package
 
 The platform defaults are
 `Z:/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid.jar` on Windows
-and `/opt/pzserver/java/projectzomboid.jar` on Linux. Pass `pz.game.jar`
-explicitly so tests that read the JVM property pick up the same archive.
+and `/opt/pzserver/java/projectzomboid.jar` on Linux. Maven uses the selected
+archive for compilation and tests.
+
+Run `mvn generate-sources` to refresh the vanilla Java references before a
+version upgrade. The same step runs automatically before compilation. Vineflower
+uses the JAR on Maven's classpath and writes the `zombie` package to
+`decompiled/vineflower-<version>-<jar-sha256>/`. The cache survives `mvn clean`,
+and replacing the JAR at the same path generates a new snapshot. Set
+`-Dpz.decompile.heap=6g`, for example, to increase the default 4 GiB heap. The
+generated Java files are for browsing and comparison. The original JAR
+supplies the game bytecode.
 
 Maven writes the shaded agent to `target/apocbr-agent.jar`. It bundles the
 agent dependencies and leaves the game JAR external. Put the `-javaagent`
@@ -115,18 +124,16 @@ limits.
 | Path | Purpose |
 | --- | --- |
 | [`pom.xml`](pom.xml) | Java 25 Maven build, agent shading, and integration profile |
+| `decompiled/` | Local vanilla Java references generated from the selected game JAR |
 | [`src/main/java/`](src/main/java/) | Agent entry point, module registry, hooks, and feature code |
 | [`src/main/resources/`](src/main/resources/) | Runtime defaults and bundled SQL resources |
 | [`src/test/`](src/test/) | JUnit tests, game doubles, and the isolated server harness |
 | [`.docs/`](.docs/README.md) | Active architecture, feature, migration, and validation guides |
-| [`42.22.2/`](42.22.2/docs/README.md) and [`42.22.2-client/`](42.22.2-client/) | Legacy patches, same-build vanilla references where available, and historical deployment material |
 
-The root Maven project is the destination for feature work. To port a legacy
-behavior, compare the matching `decompiled/` and `src/` sources, implement the
-required vanilla hooks in a registered module, and declare each installation
-contract with `hookChecks()`. Use [AGENTS.md](AGENTS.md) and the
-[feature migration template](.docs/migrations/feature-template.md) to document
-the scope, evidence, and open runtime checks.
+Register new game-integrated features as agent modules, declare their
+installation checks with `hookChecks()`, and verify that the original game
+entry points reach the feature code. See [AGENTS.md](AGENTS.md) for the
+development and validation rules.
 
 Maintained for the Brazilian Project Zomboid multiplayer community
 [Apocalipse \[BR\]](https://apocalipse.cloud).

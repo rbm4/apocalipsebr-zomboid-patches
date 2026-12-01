@@ -1,5 +1,9 @@
 # Server cell streaming
 
+See the [production teleport report](../reports/2026-12-01-postgresql-cell-integration.md)
+for the PostgreSQL handoff, cell integration timings, and a proposed
+per-tick integration experiment.
+
 ## Frame relevance and unload
 
 The cell relevance hook reuses validated positions in the native frame relevance
