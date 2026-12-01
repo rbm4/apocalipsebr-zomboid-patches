@@ -76,14 +76,16 @@ storage key and requires no rewrite of the chunk rows.
   reads. The index assumes exclusive chunk writes for the active dataset.
   Imports from another process require a restart to rebuild it.
 - Both loaded and unloaded native save tasks still serialize the chunk. The
-  save worker replaces their shared file writer with a synchronous upsert
-  and commits before native completion. The first save imports the chunk even
-  if its bytes match its old disk file. Subsequent identical payloads skip the
-  SQL update. Vanilla drains the save worker before shared pool shutdown.
-  The worker reuses one shared-pool lease for up to 16 chunk writes. It
-  returns the lease before waiting for work, on a failed write, or on exit.
-  Qualified save SQL skips per-lease schema setup and each chunk commits
-  independently.
+  save worker hands off detached bytes and square offsets before the native
+  task completes. The loader can use a pending copy until commit. Snapshots
+  of the same coordinate persist in submission order.
+- Virtual threads borrow shared-pool leases and transact across up to 16
+  chunks or 8 MiB at a time. Oversized payloads run in their own transaction.
+  The writer count is one quarter of the configured pool size, rounded down
+  and bounded to one through four. On saturation, the native save worker
+  waits before taking more tasks. The original native queue can still grow.
+  A failed bulk transaction rolls back and retries its checkpoints
+  individually. The native save worker drains detached work before exiting.
 - The native map-download worker accepts a database hit through its existing
   buffer branch when an in-memory request buffer is absent. Misses continue
   through the original fallback. Connected-client validation is still open.
@@ -100,10 +102,15 @@ its worker.
 
 `chunkLoadRead*` includes pool acquisition, SQL, and assembly.
 `chunkLoadDecode*` includes native decoding, disk fallback, and generation.
-`chunkPendingLookup*` covers native pending-save lookup and copying.
+`chunkPendingLookup*` covers native and detached pending-save lookup and copying.
 `chunkSaveSerialize*` covers normal native save serialization and span
-capture. `chunkSaveWrite*` includes connection acquisition, the chunk upsert,
-baseline writes, and commit. `chunkSaveCommit*` isolates the commit call.
+capture. `chunkSaveWrite*` includes connection acquisition, batched upserts,
+baseline writes, and commit. `chunkSaveCommit*` isolates transaction commits.
+`chunkSaveCommitted` counts checkpoints and `chunkSaveBatchCommits` counts
+bulk transactions. `chunkSaveBatchKeys` counts checkpoints committed by those
+transactions. `chunkSavePendingBytes` covers staged and in-flight detached
+data. `chunkSaveBatchesInFlight` tracks active writers, and
+`chunkSaveBatchRetries` counts failed bulk transactions sent to individual saves.
 `chunkBaselineRowsWritten` counts inserted or changed baseline square records
 after commit. `chunkBaselineRowsDeleted` counts slots removed from a baseline.
 `chunkBaselinesPublished` includes metadata-only baseline refreshes.
@@ -124,9 +131,15 @@ measured at the JDBC call and includes transport and result receipt.
 `Assembly` covers consuming the square result and rebuilding bytes. The
 load total also includes statement cleanup.
 `chunkLoadLeaseReturn*` measures pool return separately. Saves split out the chunk
-upsert, savepoint operations, revision lookup, baseline advance or reconciliation,
-and commit. A matching baseline advances in one joined update. Revision
-lookup is needed only on the rebuild path. `chunkSaveBorrowCount`,
+upsert, revision lookup, baseline advance or reconciliation, and commit.
+`chunkSaveRollback*` measures full transaction rollbacks after failed saves.
+A matching baseline advances in one joined update. The native upsert returns
+the new revision, and a separate lookup is used when an unchanged native row
+requires baseline repair. `chunkSaveDiffHits` counts in-process checkpoint
+references found, `chunkSaveSqlSkipped` counts saves that skipped JDBC,
+and `chunkSaveSquareRowsSent` counts square payloads submitted before commit.
+`chunkSaveDiffCacheBytes` measures the retained payload and span-array bytes.
+`chunkSaveBorrowCount`,
 `chunkSaveLeaseReturnCount`, and `chunkSaveMaxWritesPerLease` describe lease
 reuse. Compare counts and time deltas between consecutive heartbeats.
 To separate database execution and waits from client-side time, sample
@@ -220,14 +233,18 @@ V4 ties a complete set of square records to each current native blob revision.
 The existing persistence serialization records the boundaries of the square
 bytes it already writes. The storage worker publishes those records and the
 non-square prefix and suffix with the whole blob in the same transaction.
-An unchanged blob with a matching baseline skips the square writes.
-When the blob changes, the worker updates the baseline revision and reconciles
-square records by slot. It inserts new slots, updates payloads with different
-bytes, and deletes slots absent from the new snapshot. A change limited to
-chunk metadata leaves the square rows untouched. The chunk and baseline each
-store one current revision.
-A savepoint lets the worker commit the native blob if the optional baseline
-write fails. Blob changes advance the revision automatically.
+The save worker retains up to 4,096 recent committed checkpoints, with a
+combined 16 MiB limit for bytes and span arrays. This uses exact byte
+comparisons and assumes one checkpoint writer per dataset. Cold and evicted
+coordinates use the database reconciliation path. On a hit, an identical
+checkpoint skips JDBC unless a square capture may require advancing the
+baseline watermark. The watermark update preserves mutations newer than
+the snapshot being published. Changed checkpoints send only new or changed
+square slots and skip pruning if no slot disappeared. A metadata-only edit
+sends zero square rows. The chunk and baseline each store one current revision.
+The native blob and captured baseline commit together. A SQL failure rolls
+back the entire checkpoint and leaves the previous committed data available.
+Blob changes advance the revision automatically.
 
 Reloads read a matching baseline, its ordered records, and newer mutations
 in one statement. They assemble and validate the native payload before
@@ -240,8 +257,8 @@ uses vanilla fallback.
 The assembler allocates one output buffer at the stored length. Recording
 reuses primitive span arrays on the save threads and keeps at most 64
 pending layouts. The JDBC writer streams slices from the existing detached
-save payload and limits each insert batch to 64 records. There is no retained
-chunk payload cache in the JVM. The derived path is capped at 8 MiB per chunk.
+save payload and limits each insert batch to 64 records. The comparison cache
+contains detached data only. The derived path is capped at 8 MiB per chunk.
 
 ## PostgreSQL-backed player downloads
 

@@ -63,7 +63,10 @@ public final class PostgresChunksModule implements AgentModule {
             new HookCheck("load-cell-lease", LOAD_WORKER, "run", ChunkLoadConnection.class.getName(), "takeNextCell", false),
             new HookCheck("load-queue-metrics", LOAD_WORKER, "run", metrics, "bindLoadQueue", false),
             new HookCheck("save-queue-metrics", SAVE_WORKER, "run", metrics, "bindSaveQueue", false),
-            new HookCheck("save-drain-lease", SAVE_WORKER, "takeTask", ChunkSaveConnection.class.getName(), "beforeTake", false),
+            new HookCheck("save-batch-start", SAVE_WORKER, "run", ChunkSaveDispatch.class.getName(), "begin", false),
+            new HookCheck("save-batch-drain", SAVE_WORKER, "run", ChunkSaveDispatch.class.getName(), "finish", false),
+            new HookCheck("save-batch-dispatch", SAVE_WORKER, "takeTask", ChunkSaveDispatch.class.getName(), "beforeTake", false),
+            new HookCheck("pending-detached-save", SAVE_WORKER, "getPendingChunkData", ChunkSaveDispatch.class.getName(), "pendingCopy", false),
             new HookCheck("pending-save-metrics", SAVE_WORKER, "getPendingChunkData", metrics, "pendingCopy", false),
             new HookCheck("save-worker", SERVER_LOADER, "writeChunk", helper, "writeChunk", false),
             new HookCheck("download-large-area", DOWNLOAD_WORKER, "sendLargeArea", helper, "downloadBuffer", true),
@@ -129,16 +132,17 @@ public final class PostgresChunksModule implements AgentModule {
         @Advice.OnMethodEnter
         public static void enter(@Advice.FieldValue("toThread") java.util.Queue<?> queue) {
             ChunkPersistenceMetrics.bindSaveQueue(queue);
+            ChunkSaveDispatch.begin();
         }
 
         @Advice.OnMethodExit(onThrowable = Throwable.class)
-        public static void exit() { ChunkSaveConnection.release(); }
+        public static void exit() { ChunkSaveDispatch.finish(); }
     }
 
     public static class SaveTake {
         @Advice.OnMethodEnter
         public static void enter(@Advice.FieldValue("toThread") java.util.Queue<?> queue) {
-            ChunkSaveConnection.beforeTake(queue);
+            ChunkSaveDispatch.beforeTake(queue);
         }
     }
 
@@ -147,7 +151,9 @@ public final class PostgresChunksModule implements AgentModule {
         public static long enter() { return System.nanoTime(); }
 
         @Advice.OnMethodExit
-        public static void exit(@Advice.Enter long started, @Advice.Return java.nio.ByteBuffer bytes) {
+        public static void exit(@Advice.Enter long started, @Advice.Argument(0) int x, @Advice.Argument(1) int y,
+                                @Advice.Return(readOnly = false) java.nio.ByteBuffer bytes) {
+            if (bytes == null) bytes = ChunkSaveDispatch.pendingCopy(x, y);
             ChunkPersistenceMetrics.pendingCopy(started, bytes != null);
         }
     }

@@ -2,9 +2,12 @@ package cloud.apocalipse.pz.agent.integration.probe;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.experimental.chunks.ChunkSaveConnection;
+import cloud.apocalipse.pz.agent.experimental.chunks.ChunkSaveDispatch;
+import cloud.apocalipse.pz.agent.experimental.chunks.ChunkPersistenceMetrics;
 import cloud.apocalipse.pz.agent.experimental.chunks.PostgresChunks;
 import cloud.apocalipse.pz.agent.experimental.chunks.PostgresChunkDownloads;
 import cloud.apocalipse.pz.agent.features.postgres.PostgresRuntime;
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
@@ -122,9 +125,13 @@ final class ChunkSingleReadChecks {
                 String timings = (String) fields.invoke(stages);
                 require(calls[0] == 1 && calls[1] == 1 && timings.contains("fixtureCombinedQueryCount=6;"),
                     "Revision change did not retry the combined query: " + timings);
-                verifyBaselineRollback(connection, dataset, original);
-                verifyBaselineReconciliation(connection, dataset, original);
+                verifySaveRollback(connection, dataset, original, replacement);
+                synchronized (IsoChunk.WriteLock) {
+                    verifyBaselineReconciliation(connection, dataset, original);
+                }
+                verifyBatchHandoff(connection, dataset, original, replacement);
             } finally {
+                forgetCheckpoint();
                 mutate("DELETE FROM apocbr_world.chunk_square_mutations WHERE dataset = ? AND wx = ? AND wy = ?",
                     dataset, WX, WY);
                 mutate("DELETE FROM apocbr_world.map_chunks WHERE dataset = ? AND wx = ? AND wy = ?", dataset, WX, WY);
@@ -166,16 +173,40 @@ final class ChunkSingleReadChecks {
         }
     }
 
-    private static void verifyBaselineRollback(Connection connection, String dataset, byte[] original) throws Exception {
+    private static void verifySaveRollback(Connection connection, String dataset, byte[] original, byte[] previous)
+            throws Exception {
         var presence = Class.forName("cloud.apocalipse.pz.agent.experimental.chunks.ChunkPresence");
         var cell = presence.getDeclaredMethod("cell", Long.class);
         cell.setAccessible(true);
         long cellKey = ((long) (WX >> 3) << 32) | Integer.toUnsignedLong(WY >> 3);
         Object before = cell.invoke(null, cellKey);
         // The database rejects the empty square after the baseline update has already run.
-        saveWithLayout(original, new int[] {0, 1, 1}, 1);
+        try {
+            saveWithLayout(original, new int[] {0, 1, 2, 1, 2, 2}, 1);
+            throw new IllegalStateException("An invalid square must fail the entire chunk save");
+        } catch (IOException expected) {
+            require(expected.getMessage().contains("SQLState=23514"), "Unexpected save failure: " + expected.getMessage());
+        }
+        require(cell.invoke(null, cellKey) == before, "A failed checkpoint must leave the coordinate index unchanged");
+        try (var query = connection.prepareStatement("""
+                 SELECT c.payload, c.revision, b.revision, b.prefix
+                 FROM apocbr_world.map_chunks c
+                 JOIN apocbr_world.chunk_square_baselines b USING (dataset, wx, wy)
+                 WHERE c.dataset = ? AND c.wx = ? AND c.wy = ?
+                 """)) {
+            query.setString(1, dataset);
+            query.setInt(2, WX);
+            query.setInt(3, WY);
+            try (var rows = query.executeQuery()) {
+                require(rows.next() && Arrays.equals(previous, rows.getBytes(1)) && rows.getLong(2) == 2
+                    && rows.getLong(3) == 1 && Arrays.equals(new byte[] {0}, rows.getBytes(4)),
+                    "A rejected checkpoint must preserve the previous native blob and baseline");
+            }
+        }
+
+        saveWithLayout(original, new int[] {0, 1, 2}, 2);
         Object committed = cell.invoke(null, cellKey);
-        require(before == null && committed != null, "A native-only commit must populate the coordinate index");
+        require(before == null && committed != null, "The successful retry must populate the coordinate index");
         var readIndex = presence.getDeclaredMethod("readIndex", String.class);
         readIndex.setAccessible(true);
         var warmed = (Map<?, ?>) readIndex.invoke(null, dataset);
@@ -185,23 +216,13 @@ final class ChunkSingleReadChecks {
         squareCommitted.invoke(null, WX, WY);
         Object updated = cell.invoke(null, cellKey);
         require(updated != committed && committed.equals(updated), "Square commit must invalidate bytes without changing membership");
-        try (var query = connection.prepareStatement("""
-                 SELECT c.payload, c.revision, b.revision
-                 FROM apocbr_world.map_chunks c
-                 JOIN apocbr_world.chunk_square_baselines b USING (dataset, wx, wy)
-                 WHERE c.dataset = ? AND c.wx = ? AND c.wy = ?
-                 """)) {
-            query.setString(1, dataset);
-            query.setInt(2, WX);
-            query.setInt(3, WY);
-            try (var rows = query.executeQuery()) {
-                require(rows.next() && Arrays.equals(original, rows.getBytes(1)) && rows.getLong(2) == 3
-                    && rows.getLong(3) == 1, "Baseline rejection must preserve the committed native save and old baseline");
-            }
-        }
+        var squares = squareRows(connection, dataset, 3);
+        require(squares.keySet().equals(Set.of(0)) && squares.get(0).value() == original[1],
+            "The retried checkpoint must publish the matching baseline and square bytes");
     }
 
     private static void verifyBaselineReconciliation(Connection connection, String dataset, byte[] original) throws Exception {
+        forgetCheckpoint();
         mutate("DELETE FROM apocbr_world.map_chunks WHERE dataset = ? AND wx = ? AND wy = ?", dataset, WX, WY);
         int[] firstSpans = {0, 1, 2, 9, 2, 3, 4095, 3, 4};
         saveWithLayout(original, firstSpans, 1);
@@ -210,23 +231,149 @@ final class ChunkSingleReadChecks {
 
         byte[] headerEdit = original.clone();
         headerEdit[0] ^= 1;
+        long sent = metric("chunkSaveSquareRowsSent");
+        long prunes = metric("chunkSaveBaselinePruneCount");
         saveWithLayout(headerEdit, firstSpans, 2);
-        require(first.equals(squareRows(connection, dataset, 2)), "A header edit rewrote square tuples");
+        require(first.equals(squareRows(connection, dataset, 2))
+            && metric("chunkSaveSquareRowsSent") == sent && metric("chunkSaveBaselinePruneCount") == prunes,
+            "A header edit submitted square SQL");
+
+        byte[] rejected = headerEdit.clone();
+        rejected[0] ^= 2;
+        try {
+            saveWithLayout(rejected, new int[] {0, 1, 2, 9, 2, 2, 4095, 3, 4}, 3);
+            throw new IllegalStateException("A bad cached delta must fail");
+        } catch (IOException expected) {
+            require(expected.getMessage().contains("SQLState=23514"), "Unexpected cached delta failure");
+        }
+        assertNoSql(headerEdit, firstSpans, 4);
 
         byte[] squareEdit = headerEdit.clone();
         squareEdit[2] ^= 1;
         int[] editedSpans = {0, 1, 2, 9, 2, 3, 63, 3, 4};
-        saveWithLayout(squareEdit, editedSpans, 3);
+        sent = metric("chunkSaveSquareRowsSent");
+        saveWithLayout(squareEdit, editedSpans, 5);
         var last = squareRows(connection, dataset, 3);
         require(last.keySet().equals(Set.of(0, 9, 63)), "Added or removed slots did not match the current snapshot");
         require(first.get(0).equals(last.get(0)) && !first.get(9).tuple().equals(last.get(9).tuple())
             && last.get(9).value() == squareEdit[2] && last.get(63).value() == squareEdit[3],
             "Only the edited square and new slot should have been written");
-        saveWithLayout(squareEdit, editedSpans, 4);
+        require(metric("chunkSaveSquareRowsSent") == sent + 2, "Only two square payloads should reach JDBC");
+        assertNoSql(squareEdit, editedSpans, 6);
         require(last.equals(squareRows(connection, dataset, 3)), "Identical saves must keep the current revision and square tuples");
+
+        var ordering = Class.forName("cloud.apocalipse.pz.agent.experimental.chunks.ChunkCaptureOrder");
+        var nextSquare = ordering.getDeclaredMethod("nextSquare", int.class, int.class);
+        var next = ordering.getDeclaredMethod("next");
+        nextSquare.setAccessible(true);
+        next.setAccessible(true);
+        long earlier = (long) nextSquare.invoke(null, WX, WY);
+        long checkpoint = (long) next.invoke(null);
+        long later = (long) nextSquare.invoke(null, WX, WY);
+        for (long order : new long[] {earlier, later}) {
+            mutate("""
+                INSERT INTO apocbr_world.chunk_square_mutations AS m (dataset, x, y, z, payload, captured_order)
+                VALUES (?, ?, ?, ?, NULL, ?)
+                ON CONFLICT (dataset, wx, wy, x, y, z) DO UPDATE SET captured_order = excluded.captured_order
+                """, dataset, WX * 8, WY * 8, order == earlier ? 1 : 2, order);
+        }
+        long upserts = metric("chunkSaveUpsertCount");
+        long commits = metric("chunkSaveCommitCount");
+        saveWithLayout(squareEdit, editedSpans, checkpoint);
+        require(metric("chunkSaveUpsertCount") == upserts && metric("chunkSaveCommitCount") == commits + 1
+            && last.equals(squareRows(connection, dataset, 3)), "A mutation fence should update only baseline metadata");
+        try (var query = connection.prepareStatement("""
+                 SELECT b.captured_order, m.captured_order
+                 FROM apocbr_world.chunk_square_baselines b
+                 JOIN apocbr_world.chunk_square_mutations m USING (dataset, wx, wy)
+                 WHERE b.dataset = ? AND b.wx = ? AND b.wy = ?
+                   AND m.captured_order > b.captured_order
+                 """)) {
+            query.setString(1, dataset);
+            query.setInt(2, WX);
+            query.setInt(3, WY);
+            try (var rows = query.executeQuery()) {
+                require(rows.next() && rows.getLong(1) == checkpoint && rows.getLong(2) == later && !rows.next(),
+                    "The checkpoint must absorb the earlier mutation and preserve the later one");
+            }
+        }
+    }
+
+    private static long metric(String name) {
+        var pattern = java.util.regex.Pattern.compile("; " + name + "=(\\d+)(?:;|$)");
+        var match = pattern.matcher(ChunkPersistenceMetrics.journalFields());
+        if (!match.find()) throw new IllegalStateException("Missing fixture counter " + name);
+        return Long.parseLong(match.group(1));
+    }
+
+    private static void assertNoSql(byte[] bytes, int[] spans, long order) throws Exception {
+        long commits = metric("chunkSaveCommitCount");
+        long skips = metric("chunkSaveSqlSkipped");
+        saveWithLayout(bytes, spans, order);
+        require(metric("chunkSaveCommitCount") == commits && metric("chunkSaveSqlSkipped") == skips + 1,
+            "Identical cached checkpoint should skip all SQL");
+    }
+
+    private static void forgetCheckpoint() throws Exception {
+        forgetCheckpoint(WX);
+    }
+
+    private static void forgetCheckpoint(int x) throws Exception {
+        var cache = Class.forName("cloud.apocalipse.pz.agent.experimental.chunks.ChunkCheckpointCache");
+        var forget = cache.getDeclaredMethod("forget", long.class);
+        forget.setAccessible(true);
+        forget.invoke(null, ((long) x << 32) | Integer.toUnsignedLong(WY));
     }
 
     private record SquareRow(String tuple, byte value) { }
+
+    private static void verifyBatchHandoff(Connection connection, String dataset, byte[] original, byte[] replacement)
+            throws Exception {
+        int good = WX - 1, bad = WX - 2;
+        try {
+            ChunkSaveDispatch.begin();
+            try {
+                saveWithLayout(good, original, new int[] {0, 1, 2}, 1);
+                saveWithLayout(bad, original, new int[] {0, 1, 1}, 1);
+                assertPending(good, original);
+                // The repeated coordinate flushes the two older entries. Its new batch must wait for their outcome.
+                saveWithLayout(good, replacement, new int[] {0, 1, 2}, 2);
+                assertPending(good, replacement);
+            } finally {
+                ChunkSaveDispatch.finish();
+            }
+            require(ChunkSaveDispatch.pendingCopy(good, WY) == null && ChunkSaveDispatch.pendingCopy(bad, WY) == null,
+                "Drain left completed saves in the pending lookup");
+            try (var query = connection.prepareStatement("""
+                     SELECT c.wx, c.revision, c.payload, b.revision
+                     FROM apocbr_world.map_chunks c
+                     LEFT JOIN apocbr_world.chunk_square_baselines b USING (dataset, wx, wy)
+                     WHERE c.dataset = ? AND c.wy = ? AND c.wx IN (?, ?)
+                     """)) {
+                query.setString(1, dataset);
+                query.setInt(2, WY);
+                query.setInt(3, good);
+                query.setInt(4, bad);
+                try (var rows = query.executeQuery()) {
+                    require(rows.next() && rows.getInt(1) == good && rows.getLong(2) == 2 && rows.getLong(4) == 2
+                            && Arrays.equals(rows.getBytes(3), replacement) && !rows.next(),
+                        "Batch rollback or retry lost the newest valid checkpoint or saved the invalid checkpoint");
+                }
+            }
+        } finally {
+            forgetCheckpoint(good);
+            forgetCheckpoint(bad);
+            mutate("DELETE FROM apocbr_world.map_chunks WHERE dataset = ? AND wy = ? AND wx IN (?, ?)",
+                dataset, WY, good, bad);
+        }
+    }
+
+    private static void assertPending(int x, byte[] expected) {
+        var pending = ChunkSaveDispatch.pendingCopy(x, WY);
+        require(pending != null && Arrays.equals(pending.array(), expected), "Pending read returned the wrong snapshot");
+        pending.put(0, (byte) (pending.get(0) ^ 1));
+        require(Arrays.equals(ChunkSaveDispatch.pendingCopy(x, WY).array(), expected), "Pending read modified the save data");
+    }
 
     private static Map<Integer, SquareRow> squareRows(Connection connection, String dataset, long revision) throws SQLException {
         try (var query = connection.prepareStatement("""
@@ -252,8 +399,12 @@ final class ChunkSingleReadChecks {
     }
 
     private static void saveWithLayout(byte[] bytes, int[] spans, long order) throws Exception {
+        saveWithLayout(WX, bytes, spans, order);
+    }
+
+    private static void saveWithLayout(int x, byte[] bytes, int[] spans, long order) throws Exception {
         var request = new ClientChunkRequest.Chunk();
-        request.wx = WX;
+        request.wx = x;
         request.wy = WY;
         request.bb = ByteBuffer.wrap(bytes).position(bytes.length);
         var squares = Class.forName("cloud.apocalipse.pz.agent.experimental.chunks.PostgresChunkSquares");

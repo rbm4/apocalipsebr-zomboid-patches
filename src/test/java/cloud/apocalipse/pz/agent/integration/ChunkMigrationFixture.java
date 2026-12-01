@@ -26,8 +26,8 @@ public final class ChunkMigrationFixture {
     private static final String EXISTING_DATASET = "existing-integration-map";
     private static final String OTHER_DATASET = "other-integration-map";
     private static final String MAP = "cache/Saves/Multiplayer/agent-integration/map";
-    // One native commit after baseline rejection, followed by four reconciliation checkpoints.
-    private static final int SCRATCH_CHUNK_COMMITS = 5;
+    // Seven committed scratch checkpoints and two identical checkpoints that skip SQL.
+    private static final int SCRATCH_SUCCESSFUL_SAVES = 9;
 
     private ChunkMigrationFixture() {
     }
@@ -70,26 +70,36 @@ public final class ChunkMigrationFixture {
                     && metric(line, "chunkDownloadFallbackQueryCount") == 0
                     && metric(line, "chunkLoadBorrowCount") == expectedCells - 4
                     && metric(line, "chunkLoadLeaseReturnCount") == expectedCells - 4
-                    && verifySaveMetrics(line, expectedReads + SCRATCH_CHUNK_COMMITS));
+                    && verifySaveMetrics(line, expectedReads + SCRATCH_SUCCESSFUL_SAVES));
             } catch (java.io.IOException failure) {
                 throw new java.io.UncheckedIOException(failure);
             }
         });
     }
 
-    private static boolean verifySaveMetrics(String line, int expectedCommits) {
+    private static boolean verifySaveMetrics(String line, int expectedSaves) {
         long leases = metric(line, "chunkSaveBorrowCount");
         long rebuilds = metric(line, "chunkBaselinesPublished");
-        return metric(line, "chunkSaveCommitted") == expectedCommits
-            && metric(line, "chunkSaveCommitCount") == expectedCommits
-            && leases >= (expectedCommits + 15) / 16 && leases < expectedCommits / 4
+        long commits = metric(line, "chunkSaveCommitted");
+        long skips = metric(line, "chunkSaveSqlSkipped");
+        long batchCommits = metric(line, "chunkSaveBatchCommits");
+        long batchKeys = metric(line, "chunkSaveBatchKeys");
+        long transactions = metric(line, "chunkSaveCommitCount");
+        return commits + skips == expectedSaves
+            && batchCommits > 0 && batchKeys > batchCommits && batchKeys <= batchCommits * 16
+            && transactions == batchCommits + (commits - batchKeys)
+            && metric(line, "chunkSaveBatchRetries") == 1
+            && metric(line, "chunkSavePendingBytes") == 0 && metric(line, "chunkSaveBatchesInFlight") == 0
+            && skips >= 2 && metric(line, "chunkSaveDiffHits") >= skips
+            && metric(line, "chunkSaveSquareRowsSent") >= metric(line, "chunkBaselineRowsWritten")
+            && leases >= batchCommits && leases <= transactions + 4
             && metric(line, "chunkSaveLeaseReturnCount") == leases
-            && metric(line, "chunkSaveMaxWritesPerLease") == 16
-            && metric(line, "chunkSaveRevisionQueryCount") == rebuilds + 1
-            && metric(line, "chunkSaveBaselineAdvanceCount") > rebuilds + 1
-            && metric(line, "chunkSaveBaselinePruneCount") == rebuilds
+            && metric(line, "chunkSaveRevisionQueryCount") <= rebuilds
+            && metric(line, "chunkSaveBaselinePruneCount") <= rebuilds
             && metric(line, "chunkBaselineRowsDeleted") >= 1
-            && metric(line, "chunkSavepointRollbackCount") == 1;
+            && metric(line, "chunkSaveFailures") == 3
+            && metric(line, "chunkSaveRollbackCount") == 4
+            && !line.contains("; chunkSavepoint");
     }
 
     private static long metric(String line, String key) {
@@ -278,7 +288,7 @@ public final class ChunkMigrationFixture {
         assertEquals(5 * 256, squareLoads, "Every PostgreSQL reload must exercise the assembled square path");
         assertEquals(5 * 256, nativeLoads + squareLoads, "All PostgreSQL reloads must use a verified database source");
         assertTrue(Long.parseLong(loads[2]) >= 256, "Expected complete square baseline publications");
-        assertEquals(3, Long.parseLong(loads[3]), "Expected two deliberate read rejections and one rejected baseline write");
+        assertEquals(5, Long.parseLong(loads[3]), "Expected two deliberate read rejections and three rejected baseline writes");
         for (var hook : new ChunkSquareMutationsModule().hookChecks()) {
             server.assertHook(hook.targetClass(), hook.method(), hook.helperClass(), hook.helperMethod());
         }

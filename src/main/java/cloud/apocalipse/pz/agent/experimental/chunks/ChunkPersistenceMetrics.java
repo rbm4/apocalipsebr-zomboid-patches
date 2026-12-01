@@ -8,6 +8,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Queue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAccumulator;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -37,9 +38,7 @@ public final class ChunkPersistenceMetrics {
     static final Timing SAVE_BORROW = new Timing();
     static final Timing SAVE_RETURN = new Timing();
     static final Timing SAVE_UPSERT = new Timing();
-    static final Timing SAVEPOINT = new Timing();
-    static final Timing SAVEPOINT_ROLLBACK = new Timing();
-    static final Timing SAVEPOINT_RELEASE = new Timing();
+    static final Timing SAVE_ROLLBACK = new Timing();
     static final Timing SAVE_REVISION = new Timing();
     static final Timing SAVE_BASELINE_ADVANCE = new Timing();
     static final Timing SAVE_BASELINE_PRUNE = new Timing();
@@ -50,6 +49,14 @@ public final class ChunkPersistenceMetrics {
     static final LongAdder PENDING_HITS = new LongAdder();
     static final LongAdder SAVE_COMMITS = new LongAdder();
     static final LongAdder SAVE_FAILURES = new LongAdder();
+    static final LongAdder SAVE_DIFF_HITS = new LongAdder();
+    static final LongAdder SAVE_SQL_SKIPPED = new LongAdder();
+    static final LongAdder SAVE_SQUARE_ROWS_SENT = new LongAdder();
+    static final LongAdder SAVE_BATCH_COMMITS = new LongAdder();
+    static final LongAdder SAVE_BATCH_KEYS = new LongAdder();
+    static final LongAdder SAVE_BATCH_RETRIES = new LongAdder();
+    static final LongAdder SAVE_PENDING_BYTES = new LongAdder();
+    static final AtomicInteger SAVE_BATCH_IN_FLIGHT = new AtomicInteger();
     static final LongAdder BASELINE_ROWS = new LongAdder();
     static final LongAdder BASELINE_DELETES = new LongAdder();
     static final LongAdder DOWNLOAD_HITS = new LongAdder();
@@ -85,6 +92,11 @@ public final class ChunkPersistenceMetrics {
             + PENDING_COPY.fields("chunkPendingLookup") + "; chunkPendingHits=" + PENDING_HITS.sum()
             + SERIALIZE.fields("chunkSaveSerialize") + SAVE.fields("chunkSaveWrite") + COMMIT.fields("chunkSaveCommit")
             + "; chunkSaveCommitted=" + SAVE_COMMITS.sum() + "; chunkSaveFailures=" + SAVE_FAILURES.sum()
+            + "; chunkSaveDiffHits=" + SAVE_DIFF_HITS.sum() + "; chunkSaveSqlSkipped=" + SAVE_SQL_SKIPPED.sum()
+            + "; chunkSaveSquareRowsSent=" + SAVE_SQUARE_ROWS_SENT.sum() + "; chunkSaveDiffCacheBytes=" + ChunkCheckpointCache.bytes()
+            + "; chunkSaveBatchCommits=" + SAVE_BATCH_COMMITS.sum() + "; chunkSaveBatchKeys=" + SAVE_BATCH_KEYS.sum()
+            + "; chunkSaveBatchRetries=" + SAVE_BATCH_RETRIES.sum() + "; chunkSaveBatchesInFlight=" + SAVE_BATCH_IN_FLIGHT.get()
+            + "; chunkSavePendingBytes=" + SAVE_PENDING_BYTES.sum()
             + "; chunkBaselinesPublished=" + base.published() + "; chunkBaselineRowsWritten=" + BASELINE_ROWS.sum()
             + "; chunkBaselineRowsDeleted=" + BASELINE_DELETES.sum() + "; chunkBaselineRejected=" + base.rejected()
             + ChunkSquareMutations.workerFields()
@@ -104,8 +116,7 @@ public final class ChunkPersistenceMetrics {
             + SAVE_BORROW.fields("chunkSaveBorrow") + SAVE_RETURN.fields("chunkSaveLeaseReturn")
             + "; chunkSaveMaxWritesPerLease=" + ChunkSaveConnection.maxWritesPerLease()
             + SAVE_UPSERT.fields("chunkSaveUpsert")
-            + SAVEPOINT.fields("chunkSavepoint") + SAVEPOINT_ROLLBACK.fields("chunkSavepointRollback")
-            + SAVEPOINT_RELEASE.fields("chunkSavepointRelease") + SAVE_REVISION.fields("chunkSaveRevisionQuery")
+            + SAVE_ROLLBACK.fields("chunkSaveRollback") + SAVE_REVISION.fields("chunkSaveRevisionQuery")
             + SAVE_BASELINE_ADVANCE.fields("chunkSaveBaselineAdvance") + SAVE_BASELINE_PRUNE.fields("chunkSaveBaselinePrune")
             + SAVE_BASELINE_UPSERT.fields("chunkSaveBaselineUpsert") + SAVE_BASELINE_BATCH.fields("chunkSaveBaselineBatch");
     }

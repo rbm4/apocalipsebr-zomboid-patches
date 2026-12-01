@@ -237,7 +237,7 @@ public final class ChunkSquareMutations {
                 payload = Arrays.copyOf(BUFFER.array(), BUFFER.position());
                 bytes += payload.length;
             }
-            if (QUEUE.offer(new Change(x, y, z, payload, System.nanoTime(), ChunkCaptureOrder.next()))) {
+            if (QUEUE.offer(new Change(x, y, z, payload, System.nanoTime(), ChunkCaptureOrder.nextSquare(x >> 3, y >> 3)))) {
                 captured++;
                 if (payload == null) tombstones++;
             }

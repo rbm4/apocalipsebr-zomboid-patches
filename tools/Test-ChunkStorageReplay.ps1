@@ -3,10 +3,14 @@ param(
     [Parameter(Mandatory)][string]$StreamingRun,
     [Parameter(Mandatory)][string]$PostgresBin,
     [switch]$VerifyEngineMigration,
+    [switch]$VerifySaveBatches,
     [string[]]$ManagerMigration
 )
 
 $ErrorActionPreference = 'Stop'
+if ($VerifySaveBatches -and !$VerifyEngineMigration) {
+    throw '-VerifySaveBatches requires -VerifyEngineMigration'
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $run = (Resolve-Path -LiteralPath $StreamingRun).Path
 $bin = (Resolve-Path -LiteralPath $PostgresBin).Path
@@ -78,6 +82,11 @@ INSERT INTO player_rel.server VALUES (42, 'integration'), (43, 'other-integratio
                 "-Dpz.it.chunkMigrationSeed=$run" "-Dpz.it.chunkMigrationPort=$port" `
                 "-Dpz.it.chunkManagerSchema=$([bool]$ManagerMigration)"
             if ($LASTEXITCODE -ne 0) { throw 'Engine chunk migration integration failed' }
+            if ($VerifySaveBatches) {
+                $saveReplay = Join-Path $root 'src/test/java/cloud/apocalipse/pz/agent/integration/replay/ChunkSaveBatchReplay.java'
+                & $java --class-path $driver $saveReplay $port | Tee-Object -FilePath (Join-Path $output 'save-batches.log')
+                if ($LASTEXITCODE -ne 0) { throw 'Chunk save batch replay failed' }
+            }
         } finally {
             $env:JAVA_HOME = $previousJavaHome
             Pop-Location

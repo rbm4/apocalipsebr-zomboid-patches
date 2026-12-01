@@ -2,6 +2,7 @@ package cloud.apocalipse.pz.agent.experimental.chunks;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.sql.Connection;
 import java.sql.SQLException;
 import zombie.iso.IsoChunk;
 import zombie.network.ClientChunkRequest;
@@ -108,57 +109,117 @@ public final class PostgresChunks {
 
     public static void writeChunk(Object request) throws IOException {
         var chunk = (ClientChunkRequest.Chunk) request;
+        if (ChunkSaveDispatch.submit(chunk)) return;
         saveX = chunk.wx;
         saveY = chunk.wy;
         long started = System.nanoTime();
         saveStarted = started;
         boolean saved = false;
+        boolean wrote = true;
         try {
-            persist(chunk);
+            wrote = persist(chunk.wx, chunk.wy, chunk.bb.duplicate().flip(), PostgresChunkSquares.takeLayout(chunk));
             saved = true;
         } finally {
             if (!saved) {
                 SAVE_FAILURES.increment();
+                PostgresChunkSquares.release(chunk);
                 ChunkSaveConnection.release();
             }
-            SAVE.finish(started);
+            if (wrote) SAVE.finish(started);
             saveStarted = 0;
         }
     }
 
-    private static void persist(ClientChunkRequest.Chunk chunk) throws IOException {
-        ByteBuffer source = chunk.bb.duplicate().flip();
-        byte[] payload = new byte[source.remaining()];
-        source.get(payload);
+    static void retryDetached(ChunkSaveDispatch.Snapshot snapshot) throws IOException {
+        long started = System.nanoTime();
+        boolean wrote = true;
         try {
-            var connection = ChunkSaveConnection.get();
-            try (var write = connection.prepareStatement("""
-                 INSERT INTO apocbr_world.map_chunks AS previous (dataset, wx, wy, payload)
-                 VALUES (?, ?, ?, ?)
-                 ON CONFLICT (dataset, wx, wy) DO UPDATE SET payload = EXCLUDED.payload
-                 WHERE previous.payload IS DISTINCT FROM EXCLUDED.payload
-                 """)) {
-                write.setString(1, dataset);
-                write.setInt(2, chunk.wx);
-                write.setInt(3, chunk.wy);
-                write.setBytes(4, payload);
-                SAVE_UPSERT.update(write);
-            }
-            var publication = PostgresChunkSquares.publish(connection, dataset, chunk, payload);
+            wrote = persist(snapshot.x(), snapshot.y(), ByteBuffer.wrap(snapshot.payload()), snapshot.layout());
+        } finally {
+            if (wrote) SAVE.finish(started);
+        }
+    }
+
+    static boolean canSkip(int x, int y, PostgresChunkSquares.Layout layout, ChunkCheckpointCache.Entry previous) {
+        return layout == null || layout.order() <= previous.order()
+            || ChunkCaptureOrder.latestSquare(x, y) <= previous.order();
+    }
+
+    private static boolean persist(int wx, int wy, ByteBuffer source, PostgresChunkSquares.Layout layout) throws IOException {
+        long key = ChunkPresence.key(wx, wy);
+        var previous = ChunkCheckpointCache.get(key);
+        boolean same = previous != null && source.equals(ByteBuffer.wrap(previous.payload()));
+        if (previous != null) SAVE_DIFF_HITS.increment();
+        if (same && canSkip(wx, wy, layout, previous)) {
+            SAVE_SQL_SKIPPED.increment();
+            if (layout != null) layout.ready();
+            return false;
+        }
+        byte[] payload;
+        if (same) {
+            payload = previous.payload();
+        } else {
+            payload = new byte[source.remaining()];
+            source.get(payload);
+        }
+        var delta = same ? null : PostgresChunkSquares.diff(layout, payload, previous);
+        Connection connection = null;
+        try {
+            connection = ChunkSaveConnection.get();
+            long revision = same ? 0 : writeNative(connection, wx, wy, payload);
+            var publication = PostgresChunkSquares.publish(connection, dataset, wx, wy, layout,
+                payload, revision, delta);
             long committing = System.nanoTime();
             try {
                 connection.commit();
             } catch (SQLException failure) {
                 ChunkPresence.disable();
+                ChunkCheckpointCache.forget(key);
                 throw failure;
             } finally {
                 COMMIT.finish(committing);
             }
-            ChunkPresence.checkpointCommitted(chunk.wx, chunk.wy);
+            ChunkPresence.checkpointCommitted(wx, wy);
             SAVE_COMMITS.increment();
-            if (publication != null) publication.committed();
+            if (publication != null) {
+                long coveredOrder = same ? Math.max(layout.order(), previous.order()) : layout.order();
+                ChunkCheckpointCache.committed(key, payload, layout.spans(), coveredOrder);
+                publication.committed();
+            } else {
+                ChunkCheckpointCache.forget(key);
+            }
         } catch (SQLException failure) {
-            throw unavailable("write", chunk.wx, chunk.wy, failure);
+            IOException error = unavailable("write", wx, wy, failure);
+            if (connection != null) {
+                long rollback = System.nanoTime();
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    error.addSuppressed(unavailable("rollback", wx, wy, rollbackFailure));
+                } finally {
+                    SAVE_ROLLBACK.finish(rollback);
+                }
+            }
+            throw error;
+        }
+        return true;
+    }
+
+    private static long writeNative(Connection connection, int wx, int wy, byte[] payload) throws SQLException {
+        try (var write = connection.prepareStatement("""
+             INSERT INTO apocbr_world.map_chunks AS previous (dataset, wx, wy, payload)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (dataset, wx, wy) DO UPDATE SET payload = EXCLUDED.payload
+             WHERE previous.payload IS DISTINCT FROM EXCLUDED.payload
+             RETURNING revision
+             """)) {
+            write.setString(1, dataset);
+            write.setInt(2, wx);
+            write.setInt(3, wy);
+            write.setBytes(4, payload);
+            try (var row = SAVE_UPSERT.query(write)) {
+                return row.next() ? row.getLong(1) : 0;
+            }
         }
     }
 

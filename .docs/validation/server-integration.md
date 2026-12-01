@@ -1084,12 +1084,28 @@ The scratch probe compares the startup index scan with commit publication
 for signed coordinates and checks cell invalidation on a square write.
 The native-only batch probe checks window splitting, repeated coordinates,
 prepared native buffers, and a missing coordinate.
-Save checks verify bounded lease reuse, one commit per chunk, revision
-lookups restricted to baseline reconciliation, and native-save recovery when
-a square record fails a database constraint during baseline publication. A
-scratch save sequence checks that metadata-only edits preserve square tuples,
-changed slots update in place, new and removed slots reflect the latest
-snapshot, and identical saves preserve the revision.
+Save checks verify cross-chunk commits, bounded lease use, detached pending
+reads, and whole-checkpoint rollback when a square violates a constraint.
+A scratch batch checks that failing one checkpoint retries its valid peer
+and that a subsequent save of the same coordinate commits in order.
+A scratch save sequence verifies that a metadata-only update sends no square
+payloads, edited slots send only their delta, an identical cached save skips
+JDBC, and a failed save leaves the committed comparison snapshot intact.
+A watermark-only save verifies that earlier square mutations are covered and
+a newer mutation remains visible.
+
+Add `-VerifySaveBatches` to the replay command to benchmark detached
+checkpoint writes after the migration fixture. It copies the captured native
+blobs and square records into scratch tables in the disposable database.
+Every run starts with half the coordinates absent and half with an older
+checkpoint, including changed square bytes and obsolete slots. It compares
+the per-chunk transaction pattern with bulk transactions on one and four
+virtual threads. A transaction contains up to 16 chunks and 8 MiB of
+detached data. The replay checks native bytes, baseline revisions and square
+rows after each measured round. It reports loopback medians and a separate
+64-chunk run with 50 ms injected before each measured JDBC call. This
+experiment measures the SQL handoff after capture. The live queue, connection
+pool contention, unload latency and recovery are outside its scope.
 
 To exercise the manager-owned schema, pass `-ManagerMigration` with the paths to
 the manager's V63 and V64 SQL files in order. The script applies both files in

@@ -2,21 +2,15 @@ package cloud.apocalipse.pz.agent.experimental.chunks;
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.util.Queue;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Owns the pooled lease on the native save worker while it drains a bounded group of writes. */
+/** Holds a save lease on its current writer, including bounded reuse on individual retries. */
 public final class ChunkSaveConnection {
     private static final int MAX_WRITES_PER_LEASE = 16;
     private static final ThreadLocal<Lease> LEASE = new ThreadLocal<>();
     private static final AtomicInteger MAX_OBSERVED_WRITES = new AtomicInteger();
 
     private ChunkSaveConnection() { }
-
-    public static void beforeTake(Queue<?> tasks) {
-        // Producers can add tasks, but this worker is the only consumer.
-        if (tasks.isEmpty()) release();
-    }
 
     static Connection get() throws SQLException {
         Lease lease = LEASE.get();

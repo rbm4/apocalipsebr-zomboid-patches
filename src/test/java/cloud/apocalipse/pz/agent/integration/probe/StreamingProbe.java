@@ -556,7 +556,8 @@ public final class StreamingProbe {
             }
             if (!cellsAbsent(map, cycle.cells)) return;
             if (cycle.detached == 0) cycle.detached = now;
-            if (cycle.count(RELEASE) < cycle.chunks) return;
+            if (cycle.count(RELEASE) < cycle.chunks
+                    || cloud.apocalipse.pz.agent.experimental.chunks.ChunkSaveDispatch.hasPending()) return;
             for (String phase : List.of(LOAD_HANDOFF, RECALC_HANDOFF, LOAD, UNLOAD)) {
                 require(cycle.count(phase) == cycle.cells.size(), "Expected one " + phase + " per fixture cell");
             }
