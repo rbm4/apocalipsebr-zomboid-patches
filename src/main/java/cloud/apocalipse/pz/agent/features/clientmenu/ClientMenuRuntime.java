@@ -3,18 +3,21 @@ package cloud.apocalipse.pz.agent.features.clientmenu;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import com.google.gson.Gson;
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import se.krka.kahlua.vm.JavaFunction;
 import se.krka.kahlua.vm.KahluaTable;
 import se.krka.kahlua.vm.LuaCallFrame;
 import zombie.Lua.LuaManager;
+import zombie.core.znet.ServerBrowser;
 import zombie.core.znet.SteamUser;
 import zombie.core.znet.SteamUtils;
 import zombie.debug.DebugLog;
@@ -24,6 +27,10 @@ import zombie.network.GameServer;
 public final class ClientMenuRuntime {
     private static final String STEAM_AUTH_IDENTITY = "apocalipsebr-auth";
     private static final String STEAM_AUTH_PATH = "/api/v1/client-menu/auth";
+    private static final String USERNAME_PATH = STEAM_AUTH_PATH + "/username";
+    private static final String PROXY_PATH = STEAM_AUTH_PATH + "/proxy";
+    private static final String PLAYER_API_PREFIX = "/api/v1/client-menu/player/";
+    private static final long AUTH_REFRESH_MARGIN_NANOS = TimeUnit.SECONDS.toNanos(3);
     private static final Gson JSON = new Gson();
     private static final int MAX_IN_FLIGHT = 8;
     private static final int MAX_COMPLETED = 32;
@@ -65,6 +72,9 @@ public final class ClientMenuRuntime {
     private final java.util.concurrent.ConcurrentLinkedQueue<String> completedOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final java.util.concurrent.ConcurrentLinkedQueue<String> ticketResultOrder = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final AtomicInteger pending = new AtomicInteger();
+    private final ConcurrentLinkedQueue<AuthorizationExchange> queuedAuthorizations = new ConcurrentLinkedQueue<>();
+    private AuthorizationExchange activeAuthorization;
+    private AuthorizationExchange menuAuthorization;
     private SteamAuthorizationAttempt steamAuthorization;
     private volatile boolean steamReady;
     private volatile String steamId;
@@ -132,6 +142,8 @@ public final class ClientMenuRuntime {
         KahluaTable api = LuaManager.platform.newTable();
         bind(api, "status", 0, frame -> status());
         bind(api, "request", 3, frame -> request(text(frame, 0), text(frame, 1), nullableText(frame, 2)));
+        bind(api, "requestAuthenticated", 3,
+            frame -> requestAuthenticated(text(frame, 0), text(frame, 1), nullableText(frame, 2)));
         bind(api, "poll", 1, frame -> poll(text(frame, 0)));
         bind(api, "requestSteamTicket", 1, frame -> requestSteamTicket(text(frame, 0)));
         bind(api, "pollSteamTicket", 1, frame -> pollSteamTicket(text(frame, 0)));
@@ -139,6 +151,18 @@ public final class ClientMenuRuntime {
         bind(api, "pollSteamAuthorization", 1, frame -> pollSteamAuthorization(text(frame, 0)));
         bind(api, "requestSteamUsername", 2, frame -> requestSteamUsername(text(frame, 0), text(frame, 1)));
         bind(api, "pollSteamUsername", 1, frame -> pollSteamUsername(text(frame, 0)));
+        bind(api, "requestProxyStatus", 2, frame -> requestSteamMenu("GET", PROXY_PATH + "/status",
+                text(frame, 0), text(frame, 1), null));
+        bind(api, "requestProxyActivation", 4, frame -> requestProxyActivation(text(frame, 0), text(frame, 1),
+                frame.get(2), frame.get(3)));
+        bind(api, "pollProxy", 1, frame -> pollProxy(text(frame, 0)));
+        bind(api, "releaseProxyQuery", 2, frame -> {
+            String ip = text(frame, 0);
+            if (frame.get(1) instanceof Double port && validQuoteNumber(port, 1) && port <= 65535) {
+                ServerBrowser.ReleaseServerQuery(ip, port.intValue());
+            }
+            return null;
+        });
         this.environment.rawset("ApocBRClientApi", api);
     }
 
@@ -169,13 +193,63 @@ public final class ClientMenuRuntime {
         return request(method, path, body, null);
     }
 
+    private Object requestAuthenticated(String method, String path, String body) {
+        String steamId = this.steamId;
+        String target = authenticatedPath(path, steamId);
+        if (target == null) return null;
+        return submitRequest(method, target, body,
+            (verb, targetPath, payload) -> authenticatedRequest(steamId, verb, targetPath, payload));
+    }
+
+    private static String authenticatedPath(String path, String steamId) {
+        if (!ClientApiTransport.validPath(path)) return null;
+        int queryIndex = path.indexOf('?');
+        String route = queryIndex < 0 ? path : path.substring(0, queryIndex);
+        if (route.startsWith(PLAYER_API_PREFIX)
+                && route.substring(PLAYER_API_PREFIX.length()).matches("[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")) {
+            return path;
+        }
+        if (!route.equals(USERNAME_PATH) && !route.equals(PROXY_PATH + "/status")
+                && !route.equals(PROXY_PATH + "/activate")) return null;
+        String query = queryIndex < 0 ? "" : "&" + path.substring(queryIndex + 1);
+        return route + "?steamId=" + (steamId == null ? "" : steamId) + query;
+    }
+
     private Object requestSteamUsername(String steamId, String token) {
+        return requestSteamMenu("GET", USERNAME_PATH, steamId, token, null);
+    }
+
+    private Object requestSteamMenu(String method, String path, String steamId, String token, String body) {
         if (!steamId.matches("[0-9]{17,20}")
                 || !token.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) return null;
-        return request("GET", STEAM_AUTH_PATH + "/username?steamId=" + steamId, null, token);
+        return request(method, path + "?steamId=" + steamId, body, token);
+    }
+
+    private Object requestProxyActivation(String steamId, String token, Object hours, Object credits) {
+        if (!(hours instanceof Double duration) || !(credits instanceof Double cost)
+                || !validQuoteNumber(duration, 1) || !validQuoteNumber(cost, 0)) return null;
+        return requestSteamMenu("POST", PROXY_PATH + "/activate", steamId, token,
+                JSON.toJson(new ProxyActivationQuote(duration.intValue(), cost.intValue())));
+    }
+
+    private static boolean validQuoteNumber(double value, int minimum) {
+        return value >= minimum && value <= Integer.MAX_VALUE && value == Math.rint(value);
     }
 
     private Object request(String method, String path, String body, String bearerToken) {
+        return submitRequest(method, path, body, (verb, targetPath, payload) -> {
+            Result result = this.transport.request(verb, targetPath, payload, bearerToken);
+            return bearerToken != null && targetPath.startsWith(USERNAME_PATH + "?")
+                ? steamUsernameResult(result) : result;
+        });
+    }
+
+    @FunctionalInterface
+    private interface HttpCall {
+        Result execute(String method, String path, String body) throws IOException, InterruptedException;
+    }
+
+    private Object submitRequest(String method, String path, String body, HttpCall call) {
         if (this.closed) return null;
         if (method == null || path == null) return null;
         String normalizedMethod = method.toUpperCase(java.util.Locale.ROOT);
@@ -195,7 +269,7 @@ public final class ClientMenuRuntime {
         String requestBody = body == null ? "" : body;
         try {
             Thread.ofVirtual().name("ApocBR-Client-API").inheritInheritableThreadLocals(false)
-                .start(() -> execute(requestId, normalizedMethod, path, requestBody, bearerToken));
+                .start(() -> execute(requestId, normalizedMethod, path, requestBody, call));
         } catch (RuntimeException failure) {
             this.inFlight.remove(requestId);
             this.pending.decrementAndGet();
@@ -204,11 +278,10 @@ public final class ClientMenuRuntime {
         return requestId;
     }
 
-    private void execute(String requestId, String method, String path, String body, String bearerToken) {
+    private void execute(String requestId, String method, String path, String body, HttpCall call) {
         Result result;
         try {
-            result = this.transport.request(method, path, body, bearerToken);
-            if (bearerToken != null) result = steamUsernameResult(result);
+            result = call.execute(method, path, body);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             result = new Result(false, 0, "INTERRUPTED");
@@ -219,6 +292,47 @@ public final class ClientMenuRuntime {
             this.pending.decrementAndGet();
         }
         if (!this.closed) storeResult(requestId, result);
+    }
+
+    private Result authenticatedRequest(String steamId, String method, String path, String body)
+            throws IOException, InterruptedException {
+        String rejectedToken = null;
+        for (int attempt = 0; ; attempt++) {
+            SteamAuthorization credential = menuAuthorization(steamId, rejectedToken).join();
+            if (credential.token() == null) return new Result(false, credential.status(), credential.error());
+            if (!isCurrentSteamUser(steamId)) return new Result(false, 0, "STEAM_UNAVAILABLE");
+            Result result = this.transport.request(method, path, body, credential.token());
+            if (!result.steamChallenge()) return result;
+            rejectedToken = credential.token();
+            if (attempt == 1) {
+                invalidateMenuAuthorization(rejectedToken);
+                return result;
+            }
+        }
+    }
+
+    private boolean isCurrentSteamUser(String id) {
+        return !this.closed && this.steamReady && id != null && id.equals(this.steamId)
+            && id.matches("[0-9]{17,20}");
+    }
+
+    private synchronized CompletableFuture<SteamAuthorization> menuAuthorization(String steamId, String rejectedToken) {
+        if (!isCurrentSteamUser(steamId)) {
+            return CompletableFuture.completedFuture(SteamAuthorization.failed("STEAM_UNAVAILABLE", 0));
+        }
+        if (this.menuAuthorization != null && steamId.equals(this.menuAuthorization.steamId())) {
+            var pending = this.menuAuthorization.result();
+            var cached = pending.getNow(null);
+            if (cached == null || cached.token() != null && !cached.token().equals(rejectedToken)
+                    && cached.expiresAtNanos() - System.nanoTime() > AUTH_REFRESH_MARGIN_NANOS) return pending;
+        }
+        this.menuAuthorization = queueAuthorization(steamId);
+        return this.menuAuthorization.result();
+    }
+
+    private synchronized void invalidateMenuAuthorization(String token) {
+        var cached = this.menuAuthorization == null ? null : this.menuAuthorization.result().getNow(null);
+        if (cached != null && token.equals(cached.token())) this.menuAuthorization = null;
     }
 
     private void storeResult(String requestId, Result result) {
@@ -273,6 +387,30 @@ public final class ClientMenuRuntime {
         return value;
     }
 
+    private Object pollProxy(String requestId) {
+        Result result = takeResult(requestId);
+        if (result == null) return null;
+        KahluaTable value = LuaManager.platform.newTable();
+        value.rawset("status", (double) result.status());
+        value.rawset("ok", false);
+        if (!result.ok()) return value;
+        try {
+            var response = JSON.fromJson(result.body(), ProxyStatusResponse.class);
+            if (response != null && response.state() != null && response.hours() > 0 && response.credits() >= 0) {
+                value.rawset("state", response.state());
+                value.rawset("hours", (double) response.hours());
+                value.rawset("credits", (double) response.credits());
+                if ("ACTIVE".equals(response.state()) && response.ip() != null) {
+                    value.rawset("ip", Inet4Address.ofLiteral(response.ip()).getHostAddress());
+                }
+                value.rawset("ok", true);
+            }
+        } catch (com.google.gson.JsonParseException | IllegalArgumentException ignored) {
+            // A malformed proxy response must not authorize activation or login.
+        }
+        return value;
+    }
+
     private Object requestSteamTicket(String identity) {
         if (this.closed || !this.steamReady || identity.isBlank()) return null;
         String requestId = UUID.randomUUID().toString();
@@ -304,21 +442,58 @@ public final class ClientMenuRuntime {
         return value;
     }
 
-    private Object requestSteamAuthorization() {
-        if (!this.steamReady || this.transport == null || this.steamAuthorization != null) return null;
-        var attempt = new SteamAuthorizationAttempt(UUID.randomUUID().toString(), new CompletableFuture<>());
-        if (!SteamWebApiTicketProbe.requestTicketForExchange(STEAM_AUTH_IDENTITY, ticket -> {
-            if (!ticket.successful()) {
-                attempt.result().complete(SteamAuthorization.failed("STEAM_TICKET_FAILED", ticket.steamResult()));
-            } else if (this.closed) {
-                attempt.result().cancel(false);
-            } else {
-                startSteamExchange(attempt.result(), ticket);
-            }
-            return attempt.result();
-        })) return null;
+    private synchronized Object requestSteamAuthorization() {
+        String steamId = this.steamId;
+        if (!isCurrentSteamUser(steamId) || this.transport == null || this.steamAuthorization != null) return null;
+        var attempt = new SteamAuthorizationAttempt(UUID.randomUUID().toString(), queueAuthorization(steamId).result());
         this.steamAuthorization = attempt;
         return attempt.id();
+    }
+
+    private AuthorizationExchange queueAuthorization(String steamId) {
+        var result = new CompletableFuture<SteamAuthorization>().completeOnTimeout(
+            SteamAuthorization.failed("STEAM_AUTHORIZATION_TIMED_OUT", 0), 90, TimeUnit.SECONDS);
+        var exchange = new AuthorizationExchange(steamId, result);
+        this.queuedAuthorizations.add(exchange);
+        result.whenComplete((credential, failure) -> this.queuedAuthorizations.remove(exchange));
+        return exchange;
+    }
+
+    public static void afterSteamLoop() {
+        SteamWebApiTicketProbe.afterSteamLoop();
+        ClientMenuRuntime runtime = instance;
+        if (runtime != null && !runtime.queuedAuthorizations.isEmpty() && SteamWebApiTicketProbe.isReadyForRequest()) {
+            runtime.pumpAuthorization(SteamWebApiTicketProbe::requestTicketForExchange);
+        }
+    }
+
+    @FunctionalInterface
+    interface TicketRequester {
+        boolean request(String identity,
+            java.util.function.Function<SteamWebApiTicketProbe.TicketResult, CompletableFuture<?>> completion);
+    }
+
+    synchronized void pumpAuthorization(TicketRequester tickets) {
+        if (this.closed || this.activeAuthorization != null && !this.activeAuthorization.result().isDone()) return;
+        this.activeAuthorization = null;
+        AuthorizationExchange exchange = this.queuedAuthorizations.poll();
+        if (exchange == null || exchange.result().isDone()) return;
+        var completion = exchange.result();
+        if (!isCurrentSteamUser(exchange.steamId())) {
+            completion.complete(SteamAuthorization.failed("STEAM_UNAVAILABLE", 0));
+            return;
+        }
+        this.activeAuthorization = exchange;
+        if (!tickets.request(STEAM_AUTH_IDENTITY, ticket -> {
+            if (!ticket.successful()) {
+                completion.complete(SteamAuthorization.failed("STEAM_TICKET_FAILED", ticket.steamResult()));
+            } else if (this.closed) {
+                completion.complete(SteamAuthorization.failed("CLIENT_CLOSED", 0));
+            } else {
+                startSteamExchange(completion, ticket);
+            }
+            return completion;
+        })) completion.complete(SteamAuthorization.failed("STEAM_TICKET_NOT_STARTED", 0));
     }
 
     private void startSteamExchange(CompletableFuture<SteamAuthorization> completion,
@@ -364,7 +539,7 @@ public final class ClientMenuRuntime {
         return SteamAuthorization.failed("INVALID_BACKEND_RESPONSE", 201);
     }
 
-    private Object pollSteamAuthorization(String requestId) {
+    private synchronized Object pollSteamAuthorization(String requestId) {
         SteamAuthorizationAttempt attempt = this.steamAuthorization;
         if (attempt == null || !attempt.id().equals(requestId) || !attempt.result().isDone()) return null;
         this.steamAuthorization = null;
@@ -408,10 +583,16 @@ public final class ClientMenuRuntime {
         if (bridge != null) bridge.close();
     }
 
-    private void close() {
+    private synchronized void close() {
         if (this.closed) return;
         this.closed = true;
-        if (this.steamAuthorization != null) this.steamAuthorization.result().cancel(false);
+        var closed = SteamAuthorization.failed("CLIENT_CLOSED", 0);
+        if (this.activeAuthorization != null) this.activeAuthorization.result().complete(closed);
+        AuthorizationExchange exchange;
+        while ((exchange = this.queuedAuthorizations.poll()) != null) exchange.result().complete(closed);
+        this.activeAuthorization = null;
+        this.menuAuthorization = null;
+        this.steamAuthorization = null;
         if (this.transport != null) this.transport.close();
         this.inFlight.clear();
         this.results.clear();
@@ -420,9 +601,16 @@ public final class ClientMenuRuntime {
         this.ticketResultOrder.clear();
     }
 
-    private record Result(boolean ok, int status, String body) {}
+    private record Result(boolean ok, int status, String body, boolean steamChallenge) {
+        Result(boolean ok, int status, String body) {
+            this(ok, status, body, false);
+        }
+    }
     private record SteamUsernameResponse(String username) {}
+    private record ProxyStatusResponse(String state, int hours, int credits, String ip) {}
+    private record ProxyActivationQuote(int hours, int credits) {}
     private record SteamAuthorizationAttempt(String id, CompletableFuture<SteamAuthorization> result) {}
+    private record AuthorizationExchange(String steamId, CompletableFuture<SteamAuthorization> result) {}
     private record SteamAuthorizationResponse(String token, long expiresInSeconds) {}
     private record SteamAuthorization(String token, long expiresAtNanos, String error, int status) {
         static SteamAuthorization failed(String error, int status) {
@@ -475,9 +663,7 @@ public final class ClientMenuRuntime {
         Result request(String method, String path, String body, String bearerToken)
                 throws IOException, InterruptedException {
             if (this.closed) return new Result(false, 0, "CLIENT_CLOSED");
-            if (!path.matches("/api/v1/[A-Za-z0-9_./?=&%-]{1,512}")
-                    || path.contains("..") || path.contains("//") || path.contains("#"))
-                return new Result(false, 0, "INVALID_PATH");
+            if (!validPath(path)) return new Result(false, 0, "INVALID_PATH");
             URI uri = this.base.resolve(path);
             java.net.http.HttpRequest.Builder builder = java.net.http.HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(10)).header("Accept", "application/json");
@@ -494,9 +680,16 @@ public final class ClientMenuRuntime {
                 byte[] payload = input.readNBytes((int) MAX_RESPONSE_BYTES + 1);
                 if (payload.length > MAX_RESPONSE_BYTES) return new Result(false, response.statusCode(), "RESPONSE_TOO_LARGE");
                 int status = response.statusCode();
+                boolean steamChallenge = status == 401 && response.headers().allValues("WWW-Authenticate")
+                    .stream().anyMatch(value -> "Bearer".equalsIgnoreCase(value));
                 return new Result(status >= 200 && status < 300, status,
-                    new String(payload, java.nio.charset.StandardCharsets.UTF_8));
+                    new String(payload, java.nio.charset.StandardCharsets.UTF_8), steamChallenge);
             }
+        }
+
+        private static boolean validPath(String path) {
+            return path != null && path.matches("/api/v1/[A-Za-z0-9_./?=&%-]{1,512}")
+                && !path.contains("..") && !path.contains("//") && !path.contains("#");
         }
 
         @Override public void close() {

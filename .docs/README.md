@@ -18,6 +18,7 @@ Each session selects one bounded feature; no migration queue is authorized here.
 - [Opt-in client chunk-map cap](features/client-chunk-map.md)
 - [Opt-in client building reconciliation](features/client-building-reconciliation.md)
 - [Client startup skips](features/client-menu-startup-logo-skip.md)
+- [Steam-authenticated client Lua API](features/client-menu-authenticated-api.md)
 - [Steam peer messaging and dedicated server probe](features/steam-peer-messaging.md)
 - [Java game events and local zombie updates](features/java-events.md)
 - [Experimental client Lua preparation](features/async-client-lua-preparation.md)

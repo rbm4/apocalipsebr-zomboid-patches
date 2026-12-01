@@ -22,14 +22,18 @@ class ClientMenuLogoHookTest {
     @TempDir Path directory;
 
     @Test void registeredLogoHookTransformsOriginalSignature() throws Exception {
-        assertStartupHook("startup-logo-skip");
+        assertHook("startup-logo-skip");
     }
 
     @Test void registeredWarningHookTransformsOriginalSignature() throws Exception {
-        assertStartupHook("startup-warning-skip");
+        assertHook("startup-warning-skip");
     }
 
-    private void assertStartupHook(String id) throws Exception {
+    @Test void registeredSteamLoopHookPumpsClientAuthorizationRequests() throws Exception {
+        assertHook("steam-callback-pump");
+    }
+
+    private void assertHook(String id) throws Exception {
         ClientMenuModule module = new ClientMenuModule();
         module.initialize();
         var transformer = module.configure(new AgentBuilder.Default().disableClassFormatChanges()).makeRaw();
