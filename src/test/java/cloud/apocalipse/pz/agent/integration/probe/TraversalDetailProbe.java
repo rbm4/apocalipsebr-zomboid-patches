@@ -1,11 +1,15 @@
 package cloud.apocalipse.pz.agent.integration.probe;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.agent.features.optimization.OptimizationVisitor;
 import gnu.trove.set.hash.TLongHashSet;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
+import net.bytebuddy.jar.asm.MethodVisitor;
+import net.bytebuddy.jar.asm.Opcodes;
 import zombie.iso.IsoGridSquare;
 import zombie.network.ServerMap;
 
@@ -15,17 +19,20 @@ import static net.bytebuddy.matcher.ElementMatchers.named;
 /** Owner-thread counters and one timer per populated square's object loop. */
 public final class TraversalDetailProbe {
     public static final String PROPERTY = "pz.it.traversalDetail";
+    public static final String SKIP_LUA_PROPERTY = "pz.it.skipTraversalLua";
+    private static final boolean SKIP_LUA = Boolean.getBoolean(SKIP_LUA_PROPERTY);
     private static final boolean ENABLED = Boolean.getBoolean(PROPERTY);
     private static final String PAIR = "(Lzombie/iso/IsoGridSquare;Lzombie/iso/IsoGridSquare$GetSquare;)V";
     private static final TLongHashSet pairs = new TLongHashSet(8192);
     private static final StringBuilder rows = new StringBuilder(
         "cycle,passes,collision,uniquePairs,path,vision,nav,perimeterObjectAdds,"
-            + "squareSlots,presentSquares,objects,populatedSquares,objectLoopNs,mapCallbacks,luaEvents,staticMoving\n");
+            + "squareSlots,presentSquares,objects,populatedSquares,objectLoopNs,mapCallbacks,luaEvents,staticMoving,mapCallbacksSkipped,luaEventsSkipped\n");
     private static Thread perimeterOwner;
     private static int originX, originY;
     private static long passes, collision, uniquePairs, path, vision, nav, perimeterObjectAdds;
     private static long squareSlots, presentSquares, objects, populatedSquares, objectLoopNs;
     private static long mapCallbacks, luaEvents, staticMoving, objectLoopStart;
+    private static long luaEventsSkipped;
 
     private TraversalDetailProbe() {}
 
@@ -35,9 +42,12 @@ public final class TraversalDetailProbe {
         static AgentBuilder configure(AgentBuilder builder) {
             // Keep the typed probe unloaded until the original classes have their transformers installed.
             return builder.type(named("zombie.iso.IsoGridSquare")).transform((dynamic, type, loader, module, domain) -> dynamic
-                    .visit(Advice.to(Collision.class).on(named("ReCalculateCollide").and(hasDescriptor(PAIR))))
-                    .visit(Advice.to(PathWork.class).on(named("ReCalculatePathFind").and(hasDescriptor(PAIR))))
-                    .visit(Advice.to(Vision.class).on(named("ReCalculateVisionBlocked").and(hasDescriptor(PAIR))))
+                    .visit(OptimizationVisitor.method("ReCalculateCollide", PAIR,
+                        downstream -> new MatrixWrite(downstream, "collideMatrix", "countCollision")))
+                    .visit(OptimizationVisitor.method("ReCalculatePathFind", PAIR,
+                        downstream -> new MatrixWrite(downstream, "pathMatrix", "countPath")))
+                    .visit(OptimizationVisitor.method("ReCalculateVisionBlocked", PAIR,
+                        downstream -> new MatrixWrite(downstream, "visionMatrix", "countVision")))
                     .visit(Advice.to(Navigation.class).on(named("doGridNav")
                         .and(hasDescriptor("(Lzombie/iso/IsoGridSquare$GetSquare;)Lzombie/iso/IsoGridSquare;")))))
                 .type(named("zombie.iso.IsoObject")).transform((dynamic, type, loader, module, domain) -> dynamic
@@ -110,7 +120,12 @@ public final class TraversalDetailProbe {
     }
 
     public static void mapCallback() { if (StreamingProbe.onStreamingOwner()) mapCallbacks++; }
-    public static void luaEvent() { if (StreamingProbe.onStreamingOwner()) luaEvents++; }
+
+    public static void luaEvent(boolean skipped) {
+        if (!StreamingProbe.onStreamingOwner()) return;
+        luaEvents++;
+        if (skipped) luaEventsSkipped++;
+    }
     public static void staticMoving() { if (StreamingProbe.onStreamingOwner()) staticMoving++; }
 
     static void finishCycle(int cycle, int cells, long perimeterNs, long traversalNs) {
@@ -122,34 +137,68 @@ public final class TraversalDetailProbe {
                 || vision != collision || nav <= 0 || perimeterNs <= 0) {
             throw new IllegalStateException("Incomplete directed perimeter counters");
         }
+        if (AgentConfiguration.cellPerimeterOptimizationEnabled() && AgentConfiguration.cellPerimeterPairReuseEnabled()
+                && uniquePairs != collision) {
+            throw new IllegalStateException("A directed pair wrote its perimeter matrices more than once");
+        }
         if (objects < populatedSquares || populatedSquares <= 0 || presentSquares < populatedSquares
                 || squareSlots < presentSquares || populatedSquares != mapCallbacks || populatedSquares != luaEvents
                 || objectLoopNs <= 0 || objectLoopNs > traversalNs) {
             throw new IllegalStateException("Object loops must fit inside the chunk square traversal");
         }
+        if (luaEventsSkipped != (SKIP_LUA ? luaEvents : 0)) {
+            throw new IllegalStateException("Square callback skips did not match the selected test arm");
+        }
         rows.append(cycle).append(',').append(passes).append(',').append(collision).append(',').append(uniquePairs)
             .append(',').append(path).append(',').append(vision).append(',').append(nav).append(',').append(perimeterObjectAdds)
             .append(',').append(squareSlots).append(',').append(presentSquares).append(',').append(objects)
             .append(',').append(populatedSquares).append(',').append(objectLoopNs)
-            .append(',').append(mapCallbacks).append(',').append(luaEvents).append(',').append(staticMoving).append('\n');
+            .append(',').append(mapCallbacks).append(',').append(luaEvents).append(',').append(staticMoving)
+            .append(',').append(0).append(',').append(luaEventsSkipped).append('\n');
         passes = collision = uniquePairs = path = vision = nav = perimeterObjectAdds = 0;
         squareSlots = presentSquares = objects = populatedSquares = objectLoopNs = mapCallbacks = luaEvents = staticMoving = 0;
+        luaEventsSkipped = 0;
     }
 
     static void write(Path directory) throws IOException {
         if (ENABLED) Files.writeString(directory.resolve("traversal-detail.csv"), rows);
     }
 
-    public static class Collision {
-        @Advice.OnMethodEnter public static void enter(@Advice.This Object from, @Advice.Argument(0) Object to) {
-            countCollision(from, to);
+    // Observe the matrix write in the native body so a skipped method cannot increment the counters.
+    private static final class MatrixWrite extends MethodVisitor {
+        private final String field;
+        private final String counter;
+        private int matches;
+
+        MatrixWrite(MethodVisitor downstream, String field, String counter) {
+            super(Opcodes.ASM9, downstream);
+            this.field = field;
+            this.counter = counter;
         }
-    }
-    public static class PathWork {
-        @Advice.OnMethodEnter public static void enter() { countPath(); }
-    }
-    public static class Vision {
-        @Advice.OnMethodEnter public static void enter() { countVision(); }
+
+        @Override
+        public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
+            if (opcode == Opcodes.PUTFIELD && "zombie/iso/IsoGridSquare".equals(owner)
+                    && field.equals(name) && "I".equals(descriptor)) {
+                matches++;
+                if (field.equals("collideMatrix")) {
+                    mv.visitVarInsn(Opcodes.ALOAD, 0);
+                    mv.visitVarInsn(Opcodes.ALOAD, 1);
+                    OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, counter,
+                        "(Ljava/lang/Object;Ljava/lang/Object;)V");
+                } else {
+                    OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, counter, "()V");
+                }
+            }
+            super.visitFieldInsn(opcode, owner, name, descriptor);
+        }
+
+        @Override public void visitMaxs(int maxStack, int maxLocals) { super.visitMaxs(maxStack + 2, maxLocals); }
+
+        @Override public void visitEnd() {
+            OptimizationVisitor.requireMatches(field + " write", matches, 1);
+            super.visitEnd();
+        }
     }
     public static class Navigation {
         @Advice.OnMethodEnter public static void enter() { countNav(); }

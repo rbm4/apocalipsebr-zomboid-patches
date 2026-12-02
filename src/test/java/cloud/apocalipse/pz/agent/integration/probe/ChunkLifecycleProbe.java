@@ -18,6 +18,7 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
     private static final String SQUARE_ARG = "(L" + SQUARE + ";)V";
     private static final String BUILDINGS = "(IIIIZLjava/util/ArrayList;)V";
     private static final boolean TRAVERSAL_DETAIL = Boolean.getBoolean(TraversalDetailProbe.PROPERTY);
+    private static final boolean SKIP_TRAVERSAL_LUA = Boolean.getBoolean(TraversalDetailProbe.SKIP_LUA_PROPERTY);
     private static final boolean TOTALS_ONLY = (TRAVERSAL_DETAIL || System.getProperty(ObjectRegistrationComparisonProbe.PROPERTY) != null)
         && !Boolean.getBoolean(IntegrationWorkProbe.PROPERTY)
         && !Boolean.getBoolean(ObjectRegistrationComparisonProbe.DETAIL_PROPERTY);
@@ -166,7 +167,7 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
                     case "load.mapObjects" -> OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, "mapCallback", "()V");
                     case "load.staticMoving" -> OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, "staticMoving", "()V");
                     case "load.luaEvents" -> {
-                        if (traversalEnds == 0) OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, "luaEvent", "()V");
+                        if (traversalEnds == 0 && skipSquareLuaEvent()) return;
                     }
                     default -> { }
                 }
@@ -189,6 +190,13 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
             return;
         }
         super.visitMethodInsn(opcode, owner, method, descriptor, itf);
+    }
+
+    private boolean skipSquareLuaEvent() {
+        mv.visitInsn(SKIP_TRAVERSAL_LUA ? ICONST_1 : ICONST_0);
+        OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, "luaEvent", "(Z)V");
+        if (SKIP_TRAVERSAL_LUA) mv.visitInsn(POP2);
+        return SKIP_TRAVERSAL_LUA;
     }
 
     @Override public void visitMaxs(int maxStack, int maxLocals) { super.visitMaxs(maxStack + 1, maxLocals); }

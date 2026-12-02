@@ -149,6 +149,7 @@ public final class CellIntegrationProbe extends MethodVisitor {
         if (nextPhase == Phase.MARK_CHUNKS.ordinal()) PerimeterComparisonProbe.flush();
         if (nextPhase > 0) StreamingProbe.finish(PHASES[nextPhase - 1].metric, started, null);
         if (nextPhase == Phase.MARK_CHUNKS.ordinal()) {
+            ChunkAllocationProbe.finishPerimeter();
             TraversalDetailProbe.finishPerimeter();
             PerimeterComparisonProbe.finish();
         }
@@ -160,6 +161,7 @@ public final class CellIntegrationProbe extends MethodVisitor {
 
     public static void clearPerimeterScope() {
         IntegrationWorkProbe.setPerimeter(false);
+        ChunkAllocationProbe.abortPerimeter();
         TraversalDetailProbe.abortPerimeter();
         PerimeterComparisonProbe.abort();
         ObjectRegistrationComparisonProbe.activationScope(false);
@@ -168,6 +170,7 @@ public final class CellIntegrationProbe extends MethodVisitor {
     public static void beginPerimeterComparison(Object cell) {
         TraversalDetailProbe.beginPerimeter(cell);
         PerimeterComparisonProbe.begin(cell);
+        ChunkAllocationProbe.beginPerimeter();
     }
 
     public static void finishProductionPerimeter() {

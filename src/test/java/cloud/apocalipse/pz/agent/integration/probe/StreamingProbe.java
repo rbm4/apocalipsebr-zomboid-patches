@@ -239,11 +239,17 @@ public final class StreamingProbe {
 
     public static class Timing {
         @Advice.OnMethodEnter
-        public static long enter(@PhaseName String phase) { return start(phase); }
+        public static long enter(@PhaseName String phase, @Advice.Local("allocatedBefore") long allocatedBefore) {
+            long started = start(phase);
+            allocatedBefore = ChunkAllocationProbe.stageBytes(phase, started);
+            return started;
+        }
 
         @Advice.OnMethodExit(onThrowable = Throwable.class)
         public static void exit(@Advice.Enter long started, @PhaseName String phase,
-                                @Advice.Thrown Throwable failure) {
+                                @Advice.Thrown Throwable failure,
+                                @Advice.Local("allocatedBefore") long allocatedBefore) {
+            if (allocatedBefore >= 0) recordAllocation(phase, ChunkAllocationProbe.threadDelta(allocatedBefore));
             finish(phase, started, failure);
         }
     }
@@ -449,6 +455,11 @@ public final class StreamingProbe {
         stats.max = Math.max(stats.max, elapsed);
     }
 
+    public static void recordAllocation(String phase, long bytes) {
+        Cycle cycle = active;
+        if (cycle != null) cycle.recordAllocation(phase, bytes);
+    }
+
     public static void finish(String phase, long started, Throwable failure) {
         Cycle cycle = active;
         if (started != 0 && cycle != null) cycle.record(phase, System.nanoTime() - started, failure);
@@ -506,7 +517,10 @@ public final class StreamingProbe {
                 // Native relevance is cleared by preupdate. Renew before postupdate can cancel loading.
                 renewRelevance(map, cycle.cells);
             } else {
-                if (cycle.released == 0) cycle.released = System.nanoTime();
+                if (cycle.released == 0) {
+                    cycle.released = System.nanoTime();
+                    if (cycle.allocation != null) cycle.allocation.release();
+                }
                 if (workload.vehicleStress()) {
                     int withdrawn = Math.min(cycle.cells.size(), (1 + cycle.churnFrames++ / CHURN_FRAMES) * CHURN_BATCH);
                     renewRelevance(map, cycle.cells.subList(withdrawn, cycle.cells.size()));
@@ -537,6 +551,7 @@ public final class StreamingProbe {
                 }
                 if (cycle.holdFrames == 0) {
                     cycle.loaded = now;
+                    if (cycle.allocation != null) cycle.allocation.loaded();
                     cycle.chunks = chunks;
                     GeneratorCoverageProbe.exercise(map, cycle.index);
                     ObjectRegistrationComparisonProbe.exercise(map, cycle.index);
@@ -696,8 +711,11 @@ public final class StreamingProbe {
             }
             completed.add(cycle);
             active = null;
-            if (storageArm != null) Files.createFile(directory.resolve("storage-drained-" + cycle.index));
             int cycles = storageArm == null ? workload.cycles() : storageArm.cycles(workload);
+            if (cycle.allocation != null) {
+                cycle.allocation.drained(cycle.index == 1 || completed.size() == cycles);
+            }
+            if (storageArm != null) Files.createFile(directory.resolve("storage-drained-" + cycle.index));
             if (movingScenario || movingLoad != null || completed.size() == cycles) {
                 restoreVehicleSettings();
                 writeCsv();
@@ -860,6 +878,7 @@ public final class StreamingProbe {
         GeneratorCoverageProbe.write(directory);
         ObjectRegistrationComparisonProbe.write(directory);
         TraversalDetailProbe.write(directory);
+        if (ChunkAllocationProbe.ENABLED) writeChunkAllocation();
         if (Boolean.getBoolean(IntegrationWorkProbe.PROPERTY)) {
             var perimeter = new StringBuilder("cycle,warmup,operation,calls,distinctSquares,revisitedSquares,maxPerSquare,callsPerSquare,totalNanos,maxNanos\n");
             for (Cycle cycle : completed) {
@@ -911,7 +930,25 @@ public final class StreamingProbe {
         long calls, total, max;
     }
 
+    private static void writeChunkAllocation() throws IOException {
+        var windows = new StringBuilder("cycle,chunks,startMs,loadedMs,releaseMs,drainedMs,loadProcessBytes,"
+            + "saveDrainProcessBytes,postGcHeapBytes,postGcDirectBytes,pendingSaveBytes,batchesInFlight,checkpointBytes\n");
+        var phases = new StringBuilder("cycle,chunks,phase,calls,allocatedBytes\n");
+        for (Cycle cycle : completed) {
+            windows.append(cycle.allocation.csv(cycle.index, cycle.chunks));
+            for (var entry : cycle.allocations.entrySet()) {
+                Stats stats = entry.getValue();
+                phases.append(cycle.index).append(',').append(cycle.chunks).append(',').append(entry.getKey())
+                    .append(',').append(stats.calls).append(',').append(stats.total).append('\n');
+            }
+        }
+        Files.writeString(directory.resolve("chunk-allocation-windows.csv"), windows);
+        Files.writeString(directory.resolve("chunk-allocation-stages.csv"), phases);
+    }
+
     private static final class Cycle {
+        final ChunkAllocationProbe.Window allocation = ChunkAllocationProbe.ENABLED ? new ChunkAllocationProbe.Window() : null;
+        final Map<String, Stats> allocations = new LinkedHashMap<>();
         final int index;
         final List<StreamingWorkload.Cell> cells;
         final Map<Object, Boolean> steadyVehicles = new IdentityHashMap<>();
@@ -936,6 +973,12 @@ public final class StreamingProbe {
             }
             // Native save tasks can legitimately skip writing unchanged chunks.
             metrics.put(WRITE, new Stats());
+        }
+
+        synchronized void recordAllocation(String phase, long bytes) {
+            var stats = allocations.computeIfAbsent(phase, key -> new Stats());
+            stats.calls++;
+            stats.total += bytes;
         }
 
         synchronized void record(String phase, long elapsed, Throwable thrown) {

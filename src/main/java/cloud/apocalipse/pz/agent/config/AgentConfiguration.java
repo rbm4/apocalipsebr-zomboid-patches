@@ -104,6 +104,13 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     /** Server cell perimeter reuse and final pointer rebuild, controlled by {@code -Dapocbr.optimization.cellPerimeter.enabled=false}. */
     public static final String CELL_PERIMETER_OPTIMIZATION = "apocbr.optimization.cellPerimeter.enabled";
 
+    /** Directed perimeter matrix reuse defaults on. Disable with {@code -Dapocbr.optimization.cellPerimeter.pairReuse=false}. */
+    public static final String CELL_PERIMETER_PAIR_REUSE = "apocbr.optimization.cellPerimeter.pairReuse";
+
+    public static boolean cellPerimeterPairReuseEnabled() {
+        return Boolean.parseBoolean(systemProperty(CELL_PERIMETER_PAIR_REUSE, "true"));
+    }
+
     public static boolean cellRelevanceOptimizationEnabled() {
         return Boolean.parseBoolean(systemProperty(CELL_RELEVANCE_OPTIMIZATION, "false"));
     }

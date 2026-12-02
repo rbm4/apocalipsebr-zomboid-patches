@@ -159,6 +159,12 @@ public final class ServerTestContext implements AutoCloseable {
                     + directory.resolve("moving-object-load.jfr").toAbsolutePath());
             }
         }
+        if (childSettings.containsKey(cloud.apocalipse.pz.agent.integration.probe.ChunkAllocationProbe.PROPERTY)) {
+            command.add("-XX:+UseG1GC");
+            command.add("-XX:StartFlightRecording=settings=profile,dumponexit=true,maxsize=128m,"
+                + "jdk.ObjectCountAfterGC#enabled=true,filename="
+                + directory.resolve("chunk-allocation.jfr").toAbsolutePath());
+        }
         command.addAll(List.of(
             "-javaagent:" + agent, "-javaagent:" + probe + "=" + directory.resolve("evidence"),
             "-cp", jarClasspath(probe), PROBE,

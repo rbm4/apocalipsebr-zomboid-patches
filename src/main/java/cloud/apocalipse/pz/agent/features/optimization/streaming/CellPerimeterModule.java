@@ -5,6 +5,7 @@ import cloud.apocalipse.pz.agent.HookCheck;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.features.optimization.OptimizationVisitor;
 import gnu.trove.map.hash.TLongObjectHashMap;
+import gnu.trove.set.hash.TLongHashSet;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -27,6 +28,8 @@ public final class CellPerimeterModule implements AgentModule {
     private static final String CELL = "zombie.network.ServerMap$ServerCell";
     private static final String SQUARE = "zombie.iso.IsoGridSquare";
     private static final String GETTER = "Lzombie/iso/IsoGridSquare$GetSquare;";
+    private static final String MATRIX_DESCRIPTOR = "(Lzombie/iso/IsoGridSquare;" + GETTER + ")V";
+    private static final List<String> MATRIX_METHODS = List.of("ReCalculateCollide", "ReCalculatePathFind", "ReCalculateVisionBlocked");
     private static final Object MISSING = new Object();
     private static final ThreadLocal<Pass> PASS = ThreadLocal.withInitial(Pass::new);
 
@@ -39,22 +42,37 @@ public final class CellPerimeterModule implements AgentModule {
 
     @Override public List<HookCheck> hookChecks() {
         String helper = getClass().getName();
-        return List.of(
+        var checks = new ArrayList<>(List.of(
             new HookCheck("cell-perimeter-begin", CELL, "RecalcAll2", helper, "begin", false),
             new HookCheck("cell-perimeter-finish", CELL, "RecalcAll2", helper, "finish", false),
             new HookCheck("cell-perimeter-cleanup", CELL, "RecalcAll2", helper, "closeOnExit", false),
             new HookCheck("cell-perimeter-getter", SQUARE, "RecalcAllWithNeighbours", helper, "reuseGetter", false),
-            new HookCheck("cell-perimeter-pointers", SQUARE, "setBlockedGridPointers", helper, "defer", false));
+            new HookCheck("cell-perimeter-pointers", SQUARE, "setBlockedGridPointers", helper, "defer", false)));
+        if (AgentConfiguration.cellPerimeterPairReuseEnabled()) {
+            for (String method : MATRIX_METHODS) {
+                checks.add(new HookCheck("cell-perimeter-pair-" + method, SQUARE, method, helper, "skipMatrix", false));
+            }
+        }
+        return List.copyOf(checks);
     }
 
     @Override public AgentBuilder configure(AgentBuilder builder) {
         if (disabledReason() != null) return builder;
-        return builder.type(named(CELL)).transform((dynamic, type, loader, module, domain) -> dynamic
+        builder = builder.type(named(CELL)).transform((dynamic, type, loader, module, domain) -> dynamic
             .visit(OptimizationVisitor.method("RecalcAll2", "()V", PerimeterVisitor::new))
             .visit(Advice.to(CellExit.class).on(named("RecalcAll2").and(hasDescriptor("()V")))))
             .type(named(SQUARE)).transform((dynamic, type, loader, module, domain) -> dynamic
                 .visit(Advice.to(GetterAdvice.class).on(named("RecalcAllWithNeighbours").and(hasDescriptor("(Z" + GETTER + ")V"))))
                 .visit(Advice.to(PointerAdvice.class).on(named("setBlockedGridPointers").and(hasDescriptor("(" + GETTER + ")V")))));
+        if (AgentConfiguration.cellPerimeterPairReuseEnabled()) {
+            for (int index = 0; index < MATRIX_METHODS.size(); index++) {
+                int matrix = index;
+                builder = builder.type(named(SQUARE)).transform((dynamic, type, loader, module, domain) ->
+                    dynamic.visit(Advice.withCustomMapping().bind(MatrixKind.class, matrix)
+                        .to(MatrixAdvice.class).on(named(MATRIX_METHODS.get(matrix)).and(hasDescriptor(MATRIX_DESCRIPTOR)))));
+            }
+        }
+        return builder;
     }
 
     public static void begin(Object receiver) {
@@ -77,6 +95,11 @@ public final class CellPerimeterModule implements AgentModule {
         if (!(getter instanceof Pass pass) || pass.flushing || !onOwner()) return false;
         pass.enqueue((IsoGridSquare) square);
         return true;
+    }
+
+    public static boolean skipMatrix(Object from, Object to, Object getter, int matrix) {
+        if (!(getter instanceof Pass pass) || pass.flushing || to == null || !onOwner()) return false;
+        return pass.repeatedMatrix((IsoGridSquare) from, (IsoGridSquare) to, matrix);
     }
 
     public static void finish(Object receiver) {
@@ -134,6 +157,7 @@ public final class CellPerimeterModule implements AgentModule {
         private final TLongObjectHashMap<Object> squares = new TLongObjectHashMap<>(2048);
         private final IdentityHashMap<IsoGridSquare, Boolean> queued = new IdentityHashMap<>();
         private final ArrayList<IsoGridSquare> pending = new ArrayList<>();
+        private TLongHashSet matrices;
         private ServerMap.ServerCell cell;
         private boolean flushing;
 
@@ -157,7 +181,24 @@ public final class CellPerimeterModule implements AgentModule {
             if (queued.put(square, Boolean.TRUE) == null) pending.add(square);
         }
 
+        private int position(IsoGridSquare square) {
+            long x = (long) square.x - (long) cell.wx * 64 + HALO;
+            long y = (long) square.y - (long) cell.wy * 64 + HALO;
+            int z = square.z + 32;
+            if (x < 0 || x >= WIDTH || y < 0 || y >= WIDTH || z < 0 || z >= 64) return -1;
+            return ((int) x << 13) | ((int) y << 6) | z;
+        }
+
+        boolean repeatedMatrix(IsoGridSquare from, IsoGridSquare to, int matrix) {
+            int a = position(from), b = position(to);
+            if (a < 0 || b < 0) return false;
+            if (matrices == null) matrices = new TLongHashSet(8192);
+            long key = ((long) a << 22) | ((long) b << 2) | matrix;
+            return !matrices.add(key);
+        }
+
         void clear() {
+            if (matrices != null) matrices.clear();
             pending.clear();
             queued.clear();
             squares.clear();
@@ -225,6 +266,17 @@ public final class CellPerimeterModule implements AgentModule {
         @Advice.OnMethodEnter
         public static void enter(@Advice.Argument(value = 1, readOnly = false, typing = Assigner.Typing.DYNAMIC) Object getter) {
             getter = reuseGetter(getter);
+        }
+    }
+
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface MatrixKind {}
+
+    public static class MatrixAdvice {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This Object from, @Advice.Argument(0) Object to,
+                                    @Advice.Argument(1) Object getter, @MatrixKind int matrix) {
+            return skipMatrix(from, to, getter, matrix);
         }
     }
 

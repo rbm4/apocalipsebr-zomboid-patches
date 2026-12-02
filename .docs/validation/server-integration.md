@@ -620,6 +620,27 @@ inline fuel and water accounting. This time is nested inside
 The diagnostic checks that counts reconcile and the object-loop time fits
 within the traversal phase. Run comparisons with matching options.
 
+For the test-only Lua bypass comparison, add `-Dpz.it.skipTraversalLua=true`.
+This enables traversal diagnostics and bypasses only the square loop's
+`LoadGridsquare` event. `MapObjects.loadGridSquare`, `LoadChunk`, and
+new-square handling follow their native paths. The skip columns in
+`traversal-detail.csv` distinguish the two square callback sites.
+
+Directed matrix reuse defaults on. Use
+`-Dapocbr.optimization.cellPerimeter.pairReuse=false` for its control arm. It tracks each
+directed pair and matrix within the existing owner-thread perimeter pass.
+The first calculation calls the original matrix method. Property refresh,
+navigation and final blocked-pointer rebuild still run in their existing
+order. The pair set scope ends at the perimeter boundary, and calculations
+outside that pass use vanilla.
+
+Use `-Dpz.it.perimeterComparison=PRODUCTION` with the matched vanilla
+seam baseline for correctness. Run the seeded
+`-Dpz.it.objectRegistrationComparison=VANILLA` fixture with the pair-reuse flag
+toggled in separate processes to measure phase totals with seam fingerprinting
+off. Use traversal diagnostics separately to count actual matrix writes
+and verify Lua call-through.
+
 ### Detailed unload attribution
 
 Enable `-Dpz.it.unloadBreakdown=true` with the isolated streaming fixture.
@@ -1439,6 +1460,79 @@ precision. Median release-to-save-drained time was 0.80 s for disk and 1.70 s
 for PostgreSQL. The storage-write phase measured 0.51 s and 1.44 s,
 respectively. The PostgreSQL cache preparation logged 534–1,404 warmed
 blocks per reload outside the timed cycles.
+
+### Chunk allocation and retention profiling
+
+Add `-Dpz.it.chunkAllocation=true` to a streaming or chunk-storage benchmark
+run. The child records `chunk-allocation.jfr` with the JDK 25 profile and
+post-GC object counts. The test uses G1. Use the same seed, heap, and profile
+for each comparison arm.
+
+- `chunk-allocation-windows.csv` records process allocation counter deltas
+  from request to loaded and from release to save drain. The timestamps
+  bound matching windows in the JFR recording. The counters cover JVM work
+  on all reported threads, including activity outside chunk code.
+- `chunk-allocation-stages.csv` records platform-thread allocation deltas for
+  cell integration, the synchronous perimeter pass, chunk activation,
+  native load, detach, and save. Nested stage totals overlap. The
+  platform-thread save counters exclude the asynchronous PostgreSQL batch
+  workers. Use JFR stack samples to see allocation from those workers.
+- Post-drain checkpoints after the first warm and final reload force GC
+  outside the load and save windows. The CSV reports the resulting live heap
+  and direct-buffer use. PostgreSQL rows also report pending save bytes,
+  in-flight batches and retained checkpoint bytes. Fresh-only arms have a
+  single post-drain checkpoint.
+- JFR weights estimate allocation at sampled sites. Post-GC heap measures
+  live objects at a checkpoint. Six loads of one footprint exercise drain
+  and reuse. They cannot establish long-running retention under player churn.
+
+```powershell
+mvn verify -Pserver-integration "-Dit.test=ChunkStorageBenchmarkIT" "-Dpz.it.postgresBin=Z:/postgresql/bin" "-Dpz.it.streamingProfile=smoke" "-Dpz.it.heap=6g" "-Dpz.it.chunkAllocation=true"
+```
+
+#### RC1 allocation review on Windows
+
+JDK 25.0.1, G1, 6 GiB maximum heap, original 42.23.0-RC1, and the same
+shaded agent were used in each arm. The four-cell footprint had 256 chunks.
+Warm results cover five reloads, or 20 cell integrations and 1,280 chunk
+operations. All arms passed with graceful shutdown.
+
+| Perimeter configuration | First perimeter pass across four cells | Warm perimeter bytes/cell | Warm cell integration bytes/cell |
+| --- | ---: | ---: | ---: |
+| Entire perimeter module off | 99,504 B | 24,527 B | 259,188 B |
+| Lookup and pointer reuse, pair reuse off | 360,928 B | 24,559 B | 251,640 B |
+| Default, all three enabled | 767,744 B | 13,079 B | 247,904 B |
+
+Pair reuse added 406,816 B in the first measured perimeter cycle versus
+lookup and pointer reuse alone. It lowered warm perimeter allocation on
+every reload. The final post-GC heap was 0.61 MiB above the pair-off arm.
+The pass clears square references and matrix entries at the boundary and
+retains backing capacity on the owner thread.
+
+PostgreSQL 17.6 used the disposable loopback server and prewarmed seeded
+reloads. JVM-wide allocation in the load window was 51,072 B/chunk from
+disk and 86,651 B/chunk from PostgreSQL. In the release-to-save-drain window
+it was 32,722 B/chunk from disk and 60,695 B/chunk from PostgreSQL. On first
+generation, the same save window allocated 31.66 MiB on disk and 46.75 MiB
+on PostgreSQL. Those first-load figures are excluded from the warm averages.
+
+JFR sampled PostgreSQL tuple buffers on the load worker and parameter
+encoding and SQL parsing on the virtual batch-save threads. Sample weights
+estimate allocation, and the stage counters from the native save worker
+only cover that platform thread. The workload passed the drain check
+with zero outstanding save bytes and batches after each PostgreSQL cycle.
+The seeded checkpoint cache used 1.04–1.05 MB over the warm cycles, within
+its 16 MiB cap. Final direct-buffer use was 2.06 MiB on both storage arms.
+The full post-GC heap grew by 12.58 MiB on disk and 13.66 MiB on PostgreSQL
+between the first and final warm checkpoints, so the short run does not
+establish a long-running heap plateau.
+
+Results are in
+[`target/chunk-allocation-perimeter-summary.txt`](../../target/chunk-allocation-perimeter-summary.txt)
+and the
+[storage allocation summary](../../target/chunk-storage-benchmark/run-16701997652588200754/allocation-summary.txt).
+The storage directory includes markers that identify the individual JFR
+recordings and CSVs.
 
 ## Room registration
 

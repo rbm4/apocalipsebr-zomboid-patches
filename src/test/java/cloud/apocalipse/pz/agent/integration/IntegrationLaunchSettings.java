@@ -19,9 +19,11 @@ import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
 import cloud.apocalipse.pz.agent.integration.probe.GeneratorCoverageProbe;
 import cloud.apocalipse.pz.agent.integration.probe.ObjectRegistrationComparisonProbe;
 import cloud.apocalipse.pz.agent.integration.probe.TraversalDetailProbe;
+import cloud.apocalipse.pz.agent.integration.probe.ChunkAllocationProbe;
 import cloud.apocalipse.pz.agent.integration.probe.VehicleCadenceProbe;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
@@ -131,6 +133,11 @@ final class IntegrationLaunchSettings {
         }
         if (streaming) {
             var workload = StreamingWorkload.from(runner);
+            boolean chunkAllocation = Boolean.parseBoolean(runner.getProperty(ChunkAllocationProbe.PROPERTY));
+            if (chunkAllocation) {
+                settings.put(ChunkAllocationProbe.PROPERTY, "true");
+                settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
+            }
             String perimeterMode = runner.getProperty(PerimeterComparisonProbe.PROPERTY);
             if (perimeterMode != null) {
                 var mode = PerimeterComparisonProbe.mode(perimeterMode);
@@ -174,7 +181,7 @@ final class IntegrationLaunchSettings {
                     settings.put(IntegrationWorkProbe.PROPERTY, "true");
                 }
             }
-            if ((generatorMode != null || perimeterMode != null || registrationMode != null)
+            if ((chunkAllocation || generatorMode != null || perimeterMode != null || registrationMode != null)
                     && runner.getProperty(PerimeterComparisonProbe.SEED_PROPERTY) != null) {
                 settings.put(PerimeterComparisonProbe.SEED_PROPERTY, "true");
             }
@@ -184,7 +191,14 @@ final class IntegrationLaunchSettings {
                 settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
                 settings.put(ChunkLifecycleProbe.PROFILE_PROPERTY, "true");
             }
-            if (Boolean.parseBoolean(runner.getProperty(TraversalDetailProbe.PROPERTY))) {
+            for (String key : List.of(AgentConfiguration.CELL_PERIMETER_OPTIMIZATION,
+                    AgentConfiguration.CELL_PERIMETER_PAIR_REUSE)) {
+                String value = runner.getProperty(key);
+                if (value != null) settings.putIfAbsent(key, value);
+            }
+            boolean skipTraversalLua = Boolean.parseBoolean(runner.getProperty(TraversalDetailProbe.SKIP_LUA_PROPERTY));
+            if (skipTraversalLua) settings.put(TraversalDetailProbe.SKIP_LUA_PROPERTY, "true");
+            if (skipTraversalLua || Boolean.parseBoolean(runner.getProperty(TraversalDetailProbe.PROPERTY))) {
                 settings.put(TraversalDetailProbe.PROPERTY, "true");
                 settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
                 settings.put(ChunkLifecycleProbe.PROFILE_PROPERTY, "true");

@@ -18,6 +18,8 @@ class CellPerimeterModuleTest {
     void defaultInstallsEveryDeclaredHookAgainstTheOriginalJarAndCanBeDisabled() throws Exception {
         String property = AgentConfiguration.CELL_PERIMETER_OPTIMIZATION;
         String previous = System.getProperty(property);
+        String pairs = AgentConfiguration.CELL_PERIMETER_PAIR_REUSE;
+        String previousPairs = System.getProperty(pairs);
         boolean windows = System.getProperty("os.name").startsWith("Windows");
         Path game = Path.of(System.getProperty("pz.game.jar", windows
             ? "Z:/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid.jar"
@@ -25,6 +27,7 @@ class CellPerimeterModuleTest {
         var module = new CellPerimeterModule();
         try (var jar = new JarFile(game.toFile())) {
             System.clearProperty(property);
+            System.clearProperty(pairs);
             assertNull(module.disabledReason());
             for (String target : module.hookChecks().stream().map(check -> check.targetClass()).distinct().toList()) {
                 String name = target.replace('.', '/');
@@ -38,6 +41,13 @@ class CellPerimeterModuleTest {
                             assertTrue(calls.contains(check.method() + "/" + check.helperMethod()), check.id());
                         }
                     }
+                    assertTrue(AgentConfiguration.cellPerimeterPairReuseEnabled());
+                    if (target.equals("zombie.iso.IsoGridSquare")) {
+                        System.setProperty(pairs, "false");
+                        var disabledCalls = helperCalls(transform(module, name, input));
+                        assertTrue(disabledCalls.stream().noneMatch(call -> call.endsWith("/skipMatrix")));
+                        System.clearProperty(pairs);
+                    }
                     System.setProperty(property, "false");
                     assertNotNull(module.disabledReason());
                     assertNull(transform(module, name, input));
@@ -45,6 +55,8 @@ class CellPerimeterModuleTest {
                 }
             }
         } finally {
+            if (previousPairs == null) System.clearProperty(pairs);
+            else System.setProperty(pairs, previousPairs);
             if (previous == null) System.clearProperty(property);
             else System.setProperty(property, previous);
         }
