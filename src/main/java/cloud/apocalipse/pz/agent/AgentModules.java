@@ -20,6 +20,7 @@ import cloud.apocalipse.pz.agent.features.optimization.entity.EntityRemovalModul
 import cloud.apocalipse.pz.agent.features.optimization.entity.EntitySimulationModule;
 import cloud.apocalipse.pz.agent.features.optimization.los.ServerLosModule;
 import cloud.apocalipse.pz.agent.features.optimization.streaming.CellBorderModule;
+import cloud.apocalipse.pz.agent.features.optimization.streaming.CellPerimeterModule;
 import cloud.apocalipse.pz.agent.features.optimization.streaming.CellRelevanceModule;
 import cloud.apocalipse.pz.agent.features.optimization.streaming.RegionCellLookupModule;
 import cloud.apocalipse.pz.agent.features.optimization.streaming.ChunkAdjacencyModule;
@@ -61,7 +62,7 @@ public final class AgentModules {
         new ZombiePacketPreparationModule(), new ThermalClothingModule(), new CharacterStatsModule(),
         new ActorUpdateAllocationModule(), new AnimalGrowthGeneModule(), new AnimalPerceptionModule(), new BlendDirectionsModule(),
         new EntityRemovalModule(), new EntitySimulationModule(), new ServerLosModule(), new ZombieAsyncSendModule(),
-        new CellBorderModule(), new CellRelevanceModule(), new RegionCellLookupModule(), new ParkedVehicleModule(), new ChunkContainerModule(),
+        new CellBorderModule(), new CellPerimeterModule(), new CellRelevanceModule(), new RegionCellLookupModule(), new ParkedVehicleModule(), new ChunkContainerModule(),
         new ChunkAdjacencyModule(), new ChunkAsyncSendModule(), new ClientChunkMapModule(), new BuildingReconciliationModule(),
         new RoomIdValidationModule(), new ScopedRoomCommitModule(),
         new NetworkDiagnosticsModule(), new PostgresChunksModule(), new ChunkObjectMutationsModule(), new ChunkSquareMutationsModule(),

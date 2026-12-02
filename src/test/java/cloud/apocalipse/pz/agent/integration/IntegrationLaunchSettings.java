@@ -13,6 +13,9 @@ import cloud.apocalipse.pz.agent.integration.probe.UnloadBreakdownProbe;
 import cloud.apocalipse.pz.agent.integration.probe.UnloadSamplingProbe;
 import cloud.apocalipse.pz.agent.integration.probe.BucketUnloadProbe;
 import cloud.apocalipse.pz.agent.integration.probe.ChunkLifecycleProbe;
+import cloud.apocalipse.pz.agent.integration.probe.CellIntegrationProbe;
+import cloud.apocalipse.pz.agent.integration.probe.IntegrationWorkProbe;
+import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
 import cloud.apocalipse.pz.agent.integration.probe.VehicleCadenceProbe;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -125,6 +128,29 @@ final class IntegrationLaunchSettings {
         }
         if (streaming) {
             var workload = StreamingWorkload.from(runner);
+            String perimeterMode = runner.getProperty(PerimeterComparisonProbe.PROPERTY);
+            if (perimeterMode != null) {
+                var mode = PerimeterComparisonProbe.mode(perimeterMode);
+                if (mode != PerimeterComparisonProbe.Mode.VANILLA
+                        && (runner.getProperty(PerimeterComparisonProbe.SEED_PROPERTY) == null
+                        || runner.getProperty("pz.it.streamingBaseline") == null)) {
+                    throw new IllegalArgumentException("Perimeter candidates need a shared seed and the VANILLA baseline");
+                }
+                settings.put(PerimeterComparisonProbe.PROPERTY, mode.name());
+                settings.put(AgentConfiguration.CELL_PERIMETER_OPTIMIZATION,
+                    Boolean.toString(mode == PerimeterComparisonProbe.Mode.PRODUCTION));
+                if (runner.getProperty(PerimeterComparisonProbe.SEED_PROPERTY) != null) {
+                    settings.put(PerimeterComparisonProbe.SEED_PROPERTY, "true");
+                }
+            }
+            if (perimeterMode != null || Boolean.parseBoolean(runner.getProperty(IntegrationWorkProbe.PROPERTY))) {
+                settings.put(IntegrationWorkProbe.PROPERTY, "true");
+                settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
+                settings.put(ChunkLifecycleProbe.PROFILE_PROPERTY, "true");
+            }
+            for (String property : new String[] {CellIntegrationProbe.PROFILE_PROPERTY, CellIntegrationProbe.CHECK_PROPERTY}) {
+                if (Boolean.parseBoolean(runner.getProperty(property))) settings.put(property, "true");
+            }
             if (workload.chunkComparison()) {
                 if (Boolean.parseBoolean(runner.getProperty(VehicleCadenceProbe.COMPARE_PROPERTY))
                         || runner.getProperty("pz.it.streamingBaseline") != null

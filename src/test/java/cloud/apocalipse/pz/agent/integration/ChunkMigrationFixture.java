@@ -4,6 +4,8 @@ import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.experimental.chunks.ChunkObjectMutationsModule;
 import cloud.apocalipse.pz.agent.experimental.chunks.ChunkSquareMutationsModule;
 import cloud.apocalipse.pz.agent.integration.probe.ChunkStorageArm;
+import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
+import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
@@ -139,6 +141,17 @@ public final class ChunkMigrationFixture {
     }
 
     static void seed(Path run, Properties runner) throws Exception {
+        String perimeterSeed = runner.getProperty(PerimeterComparisonProbe.SEED_PROPERTY);
+        if (perimeterSeed != null) {
+            Path baseline = Path.of(perimeterSeed).toRealPath();
+            assertTrue(Files.isRegularFile(baseline.resolve("streaming-complete")), "Complete perimeter seed run required");
+            var workload = StreamingWorkload.from(runner);
+            var source = map(baseline);
+            var files = chunkFiles(source);
+            assertEquals(workload.cells().size() * 64, files.size(), "Complete perimeter seed chunk coverage");
+            copyFiles(source, map(run), files);
+            return;
+        }
         var arm = ChunkStorageArm.parse(runner.getProperty(ChunkStorageArm.PROPERTY));
         if (!usesManagerSchema(runner) && (runner.getProperty(SEED) != null || arm != null && arm.postgres())) {
             try (var owner = DriverManager.getConnection(url(runner, "chunk_migrator"));

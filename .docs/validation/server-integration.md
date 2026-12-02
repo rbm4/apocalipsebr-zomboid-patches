@@ -408,6 +408,103 @@ fallback, saved reload, unload and save drain.
 Results are in `chunk-lifecycle-comparison.csv` and `streaming.csv`.
 See the [chunk lifecycle report](../reports/2026-11-22-chunk-lifecycle.md).
 
+### Cell integration phases and object registration
+
+On the original 42.23.0-RC1 JAR, add `-Dpz.it.cellIntegration=true` to measure
+the seven phases of `ServerCell.RecalcAll2()` in `streaming.csv`. The probe
+requires one sample per phase and requested cell. With
+`-Dpz.it.chunkLifecycle=true`, `object-registration.csv` also records the
+call count, total nanoseconds, and maximum call time by concrete object class
+at the native `IsoObject.addToWorld()` dispatch site. The callback samples
+are included in the chunk activation phase. The RC1 phase anchors are checked
+against the original JAR by `CellIntegrationProbeTest`.
+
+```powershell
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.streamingProfile=players30" "-Dpz.it.cellIntegration=true" "-Dpz.it.chunkLifecycle=true" "-Dpz.it.heap=8g"
+```
+
+Add `-Dpz.it.cellIntegrationChecks=true` for a correctness run. At the first
+activation boundary, the observer checks the cell and chunk flags, square
+dirty flags, and exact set of distinct unexplored `RoomDef` instances. It
+checks each room counter after load and unload. Use the same profiling flags
+with checks disabled for both sides of a timing comparison. Pass the
+control run directory as `-Dpz.it.streamingBaseline=...` on the candidate
+run to report phase deltas. Keep the JAR, seed, heap, and workload matched.
+The fixture uses synthetic player positions and the objects in the fixture
+world. It exercises neither the user's mod workload nor the production
+PostgreSQL network path.
+
+Add `-Dpz.it.integrationWork=true` to enable cell and chunk profiling and
+collect detail for the two warm integration hotspots. The observer counts
+successful calls to `RecalcProperties()` and
+`setBlockedGridPointers()` on the simulation thread inside the cell's
+perimeter-neighbor phase. `perimeter-work.csv` reports calls, distinct square
+instances, squares visited more than once, maximum visits per square, and
+calls per distinct square. The probe releases the square references when
+the fixture first observes all requested cells loaded.
+
+The `cell.registration.*` rows in `streaming.csv` time the entity lifecycle,
+container setup, container item processing, generator eligibility, and
+generator index updates during the base `IsoObject.addToWorld()` path reached
+from the chunk activation loop. These detail rows time the named native
+implementations. Subtype overrides still appear in the existing whole-object
+class totals. Native method timings are inclusive. The fixture requires
+samples for the unconditional stages and reports zeroes for conditional
+stages with no work. Use the same detail flags in both timing arms. Per-call
+timing and square identity counting add overhead.
+
+### Perimeter lookup and pointer A/B
+
+Use the same 42.23.0-RC1 JAR, streaming profile, heap, seed and agent options
+for all arms. The test-only `pz.it.perimeterComparison` flag enables integration
+detail automatically.
+
+- `VANILLA` calls the original getter on every request and checks whether
+  repeated coordinates return the same square instance, including null reads.
+- `REUSE` caches the default neighborhood getter's results within each
+  synchronous perimeter-neighbor pass. The existing outer edge lookup and
+  the preceding square-creation pass stay on their native paths.
+- `REUSE_AND_FINAL_POINTERS` also queues the squares whose blocked pointers
+  need rebuilding. It calls the native pointer method once per queued square
+  after the pair updates and before chunk marking and activation.
+- `PRODUCTION` observes the installed default-on agent module. Its assertion
+  compares seam fingerprints against the same seeded `VANILLA` control.
+  The other three modes disable the production module in the child JVM.
+
+```powershell
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterComparison=VANILLA"
+$seed = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterComparison=VANILLA" "-Dpz.it.perimeterSeed=$seed"
+$baseline = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterComparison=REUSE" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.streamingBaseline=$baseline"
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterComparison=REUSE_AND_FINAL_POINTERS" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.streamingBaseline=$baseline"
+```
+
+The first run generates the source chunks. Each comparison arm copies those
+same saved chunks into its own disposable world. Independently generated worlds
+can have different square properties even with the same configured seed.
+Add `-Dpz.it.streamingProfile=players30` to every command for the 45-cell
+footprint. For registration and power profiling without the repeat-output
+audit, use `-Dpz.it.integrationWork=true` on the streaming command.
+
+`perimeter-comparison.csv` records requests and native lookups, requested and
+executed pointer rebuilds, equal and changed repeat outputs, and a seam
+fingerprint. The assertions compare each warm cell and cycle against the
+VANILLA arm. The fingerprint includes the touched squares on both sides of the
+seam, selected derived properties, collision/path/vision matrices, adjacency,
+and blocked pointers. The candidate writes any differing cell and cycle IDs
+to `perimeter-seam-differences.txt` and fails the assertion. The instrumentation
+observes and fingerprints repeat outputs, so use the elapsed times for
+diagnosis and the counts for work reduction. Keep equivalence and speed
+acceptance separate when introducing a production hook.
+
+The additional `cell.registration.*` rows cover per-item enqueue, insertion in
+the simulation's process list, piped fuel lookup, and fridge/freezer lookup.
+They overlap their enclosing registration timers. The `cell.power.*` rows
+sample generator update and coverage, food aging, and container and square
+power reads on the simulation thread during the full streaming cycle. These
+rows can include work after activation and can legitimately have zero calls.
+
 ### Detailed unload attribution
 
 Enable `-Dpz.it.unloadBreakdown=true` with the isolated streaming fixture.

@@ -2,6 +2,7 @@ package cloud.apocalipse.pz.agent.integration;
 
 import cloud.apocalipse.pz.agent.integration.probe.HookProbe;
 import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
+import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
 
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
 import cloud.apocalipse.pz.agent.integration.probe.MovingObjectLoad;
@@ -190,6 +191,8 @@ public final class ServerTestContext implements AutoCloseable {
             manifest.setProperty("streaming.cells", Integer.toString(workload.cells().size()));
             manifest.setProperty("streaming.heap", settings.getProperty("pz.it.heap", "2g"));
             manifest.setProperty("streaming.seed", streamingSeed);
+            String perimeterSeed = settings.getProperty(PerimeterComparisonProbe.SEED_PROPERTY);
+            if (perimeterSeed != null) manifest.setProperty("streaming.perimeterSeed", Path.of(perimeterSeed).toRealPath().toString());
             if (workload.vehicleStress()) {
                 manifest.setProperty("streaming.vehicleSeed", workload.vehicleSeed().toString());
                 manifest.setProperty("streaming.carSpawnRate", "5");

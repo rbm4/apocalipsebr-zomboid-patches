@@ -4,6 +4,7 @@ import cloud.apocalipse.pz.agent.features.optimization.OptimizationVisitor;
 import java.util.List;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.jar.asm.MethodVisitor;
+import zombie.iso.IsoObject;
 import static net.bytebuddy.jar.asm.Opcodes.*;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 
@@ -16,6 +17,7 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
     private static final String CHUNK_ARG = "(L" + CHUNK + ";)V";
     private static final String SQUARE_ARG = "(L" + SQUARE + ";)V";
     private static final String BUILDINGS = "(IIIIZLjava/util/ArrayList;)V";
+    private static final boolean PROFILE_OBJECT_TYPES = Boolean.getBoolean(CellIntegrationProbe.PROFILE_PROPERTY);
     private record Site(String phase, boolean load, String owner, String method, String descriptor, int anchors) {
         Site(String phase, boolean load, String owner, String method, String descriptor) {
             this(phase, load, owner, method, descriptor, 1);
@@ -87,6 +89,12 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
             Site site = SITES.get(index);
             if (site.load != load || !site.owner.equals(owner) || !site.method.equals(method) || !site.descriptor.equals(descriptor)) continue;
             matches[index]++;
+            if (PROFILE_OBJECT_TYPES && site.phase.equals("load.objects")) {
+                mv.visitLdcInsn(index);
+                OptimizationVisitor.callStatic(mv, ChunkLifecycleProbe.class, "addObjectToWorld",
+                    "(Lzombie/iso/IsoObject;I)V");
+                return;
+            }
             if (comparison && site.phase.equals("unload.adjacent")) {
                 mv.visitInsn(DUP);
                 OptimizationVisitor.callStatic(mv, ChunkLifecycleComparison.class, "observeUnlink", "(Ljava/lang/Object;)V");
@@ -116,7 +124,22 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
 
     public static void end(int index) {
         if (!StreamingProbe.onStreamingOwner()) return;
-        long elapsed = System.nanoTime() - started;
+        record(index, System.nanoTime() - started);
+    }
+
+    public static void addObjectToWorld(IsoObject object, int index) {
+        if (!StreamingProbe.onStreamingOwner()) {
+            object.addToWorld();
+            return;
+        }
+        long start = System.nanoTime();
+        IntegrationWorkProbe.registerObject(object);
+        long elapsed = System.nanoTime() - start;
+        record(index, elapsed);
+        StreamingProbe.recordObjectRegistration(object.getClass(), elapsed);
+    }
+
+    private static void record(int index, long elapsed) {
         calls[index]++;
         totals[index] += elapsed;
         maxima[index] = Math.max(maxima[index], elapsed);

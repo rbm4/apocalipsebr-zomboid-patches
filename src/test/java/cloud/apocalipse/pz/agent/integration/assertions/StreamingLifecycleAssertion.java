@@ -10,6 +10,7 @@ import cloud.apocalipse.pz.agent.integration.ServerAssertion;
 import cloud.apocalipse.pz.agent.integration.ChunkMigrationFixture;
 import cloud.apocalipse.pz.agent.integration.ServerTestContext;
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
+import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
 import cloud.apocalipse.pz.agent.integration.probe.ChunkDownloadBurst;
 import cloud.apocalipse.pz.agent.integration.probe.MovingObjectLoad;
 import cloud.apocalipse.pz.agent.integration.probe.UnloadBreakdownProbe;
@@ -78,15 +79,20 @@ public final class StreamingLifecycleAssertion implements ServerAssertion {
         if (workload.chunkComparison()) verifyChunkLifecycle(server, workload);
         Map<String, List<Sample>> results = readSamples(directory, workload);
         String baselinePath = System.getProperty("pz.it.streamingBaseline");
+        var perimeterMode = PerimeterComparisonProbe.mode(System.getProperty(PerimeterComparisonProbe.PROPERTY));
         Map<String, List<Sample>> baseline = Map.of();
         if (baselinePath != null) {
             Path previous = Path.of(baselinePath);
-            for (String key : List.of("game.sha256", "streaming.fixture", "streaming.seed")) {
+            for (String key : List.of("game.sha256", "streaming.fixture", "streaming.seed", "streaming.perimeterSeed")) {
                 assertEquals(runtime(previous).getProperty(key), runtime(directory).getProperty(key),
                     "Streaming baseline must match " + key);
             }
             baseline = readSamples(previous, workload);
             assertEquals(baseline.keySet(), results.keySet(), "Comparable streaming phases");
+        }
+        if (perimeterMode != null) {
+            PerimeterComparisonAssertions.verify(directory, baselinePath == null ? null : Path.of(baselinePath),
+                perimeterMode, workload.cells().size(), workload.cycles());
         }
         for (var entry : results.entrySet()) {
             String phase = entry.getKey();
@@ -253,7 +259,8 @@ public final class StreamingLifecycleAssertion implements ServerAssertion {
             assertTrue(calls >= 0 && total >= max && max >= 0, line);
             if (calls == 0) {
                 assertTrue(fields[4].equals("chunk.writeWorker") || fields[4].startsWith("vehicle.")
-                    || fields[4].startsWith("chunk.lifecycle."), line);
+                    || fields[4].startsWith("chunk.lifecycle.") || fields[4].startsWith("cell.registration.")
+                    || fields[4].startsWith("cell.power."), line);
                 assertEquals(0, total, line);
             } else if (!fields[4].equals("chunk.io.openCpu")) {
                 assertTrue(max > 0, line);
@@ -270,7 +277,8 @@ public final class StreamingLifecycleAssertion implements ServerAssertion {
                 samples.computeIfAbsent(fields[4], key -> new ArrayList<>()).add(sample);
             }
         }
-        assertTrue(cold.containsKey("chunk.generate"), "First load must exercise native generation");
+        assertEquals(runtime(directory).getProperty("streaming.perimeterSeed") == null, cold.containsKey("chunk.generate"),
+            "Fresh fixtures must generate chunks and seeded perimeter fixtures must read existing chunks");
         assertFalse(samples.containsKey("chunk.generate"), "Reloads must use saved chunks");
         assertTrue(samples.keySet().containsAll(List.of("chunk.readSave", "chunk.loadWorker",
             "map.preupdate", "map.postupdate", "map.relevance",

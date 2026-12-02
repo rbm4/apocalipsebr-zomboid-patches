@@ -101,6 +101,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Opt-in same-cell perimeter lookups. Enable with {@code -Dapocbr.optimization.cellBorder.enabled=true}. */
     public static final String CELL_BORDER_OPTIMIZATION = "apocbr.optimization.cellBorder.enabled";
+    /** Server cell perimeter reuse and final pointer rebuild, controlled by {@code -Dapocbr.optimization.cellPerimeter.enabled=false}. */
+    public static final String CELL_PERIMETER_OPTIMIZATION = "apocbr.optimization.cellPerimeter.enabled";
 
     public static boolean cellRelevanceOptimizationEnabled() {
         return Boolean.parseBoolean(systemProperty(CELL_RELEVANCE_OPTIMIZATION, "false"));
@@ -108,6 +110,10 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     public static boolean cellBorderOptimizationEnabled() {
         return Boolean.parseBoolean(systemProperty(CELL_BORDER_OPTIMIZATION, "false"));
+    }
+
+    public static boolean cellPerimeterOptimizationEnabled() {
+        return Boolean.parseBoolean(systemProperty(CELL_PERIMETER_OPTIMIZATION, "true"));
     }
 
     /** Engine entity removal index defaults on. Disable with {@code -Dapocbr.optimization.entityRemoval.enabled=false}. */

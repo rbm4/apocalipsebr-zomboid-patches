@@ -155,6 +155,12 @@ public final class StreamingProbe {
         if (compareVehicleCadence) builder = VehicleCadenceProbe.configure(builder);
         if (EXPERIMENTAL_WORLD_SIMULATION) builder = WorldSimulation.configure(builder);
         if (profileChunkLifecycle) builder = ChunkLifecycleProbe.configure(builder, workload.chunkComparison());
+        boolean checkCellIntegration = Boolean.getBoolean(CellIntegrationProbe.CHECK_PROPERTY);
+        if (checkCellIntegration || Boolean.getBoolean(CellIntegrationProbe.PROFILE_PROPERTY)) {
+            builder = CellIntegrationProbe.configure(builder, checkCellIntegration);
+        }
+        builder = IntegrationWorkProbe.configure(builder);
+        builder = PerimeterComparisonProbe.configure(builder);
         builder = UnloadBreakdownProbe.configure(builder);
         builder = UnloadSamplingProbe.configure(builder);
         builder = BucketUnloadProbe.configure(builder);
@@ -414,6 +420,13 @@ public final class StreamingProbe {
         if (cycle != null && ChunkReadProbe.isLoader()) cycle.readBytes.add(bytes);
     }
 
+    static void recordObjectRegistration(Class<?> type, long elapsed) {
+        Stats stats = active.objectRegistrations.computeIfAbsent(type, key -> new Stats());
+        stats.calls++;
+        stats.total += elapsed;
+        stats.max = Math.max(stats.max, elapsed);
+    }
+
     public static void finish(String phase, long started, Throwable failure) {
         Cycle cycle = active;
         if (started != 0 && cycle != null) cycle.record(phase, System.nanoTime() - started, failure);
@@ -503,6 +516,9 @@ public final class StreamingProbe {
                 if (cycle.holdFrames == 0) {
                     cycle.loaded = now;
                     cycle.chunks = chunks;
+                    if (Boolean.getBoolean(IntegrationWorkProbe.PROPERTY)) {
+                        cycle.perimeterWork = IntegrationWorkProbe.finishSquares();
+                    }
                     if (movingScenario) Files.createFile(directory.resolve("moving-object-ready"));
                     if (cycle.index == 0 && new CellBorderModule().disabledReason() == null) {
                         verifyBorderFallbacks(map);
@@ -561,6 +577,10 @@ public final class StreamingProbe {
             for (String phase : List.of(LOAD_HANDOFF, RECALC_HANDOFF, LOAD, UNLOAD)) {
                 require(cycle.count(phase) == cycle.cells.size(), "Expected one " + phase + " per fixture cell");
             }
+            if (Boolean.getBoolean(CellIntegrationProbe.PROFILE_PROPERTY)
+                    || Boolean.getBoolean(CellIntegrationProbe.CHECK_PROPERTY)) {
+                CellIntegrationProbe.verifyCoverage(cycle.cells.size(), cycle::count);
+            }
             for (String phase : List.of(LOAD_WORKER, "chunk.integrate", DETACH, ENQUEUE, SAVE, RELEASE)) {
                 require(cycle.count(phase) == cycle.chunks, phase + " count disagrees with loaded chunks");
             }
@@ -603,12 +623,33 @@ public final class StreamingProbe {
                     "Expected transformed lookups to return both present and missing squares");
             }
             require(generated + saved + buffer == cycle.chunks, "Load path counts disagree with loaded chunks");
-            require(storageArm != null || (cycle.index == 0 ? generated > 0 : generated == 0),
+            boolean firstGeneration = cycle.index == 0 && !Boolean.getBoolean(PerimeterComparisonProbe.SEED_PROPERTY);
+            require(storageArm != null || (firstGeneration ? generated > 0 : generated == 0),
                 "Expected generation only in the first cycle; cycle=" + cycle.index + ", generated=" + generated);
             cycle.record("wall.requestToLoaded", cycle.loaded - cycle.started, null);
             cycle.record("wall.releaseToDetached", cycle.detached - cycle.released, null);
             cycle.record("wall.releaseToSaveDrained", now - cycle.released, null);
             if (profileChunkLifecycle) ChunkLifecycleProbe.drain(cycle::recordSummary);
+            if (Boolean.getBoolean(IntegrationWorkProbe.PROPERTY)) {
+                for (var work : cycle.perimeterWork) {
+                    require(work.distinct() > 0 && work.calls() >= work.distinct()
+                        && work.revisited() <= work.distinct() && work.maxPerSquare() > 0,
+                        "Invalid per-square coverage for " + work.operation());
+                    cycle.recordSummary("cell.perimeter." + work.operation(),
+                        work.calls(), work.totalNanos(), work.maxNanos());
+                }
+                IntegrationWorkProbe.drainRegistration(cycle::recordSummary);
+                for (String phase : List.of("entityLifecycle", "containerSetup", "generatorEligibility")) {
+                    require(cycle.count("cell.registration." + phase) > 0, "Missing native registration phase " + phase);
+                }
+                require(cycle.count("cell.registration.generatorIndex") <= cycle.count("cell.registration.generatorEligibility"),
+                    "Generator index updates exceeded eligibility checks");
+            }
+            if (profileChunkLifecycle && Boolean.getBoolean(CellIntegrationProbe.PROFILE_PROPERTY)) {
+                long count = cycle.objectRegistrations.values().stream().mapToLong(stats -> stats.calls).sum();
+                require(count > 0 && count == cycle.count("chunk.lifecycle.load.objects"),
+                    "Object registration class counts disagree with the native call-site count");
+            }
             if (workload.vehicleStress()) {
                 require(cycle.steadyVehicles.size() >= 15, "Vehicle pressure too low: " + cycle.steadyVehicles.size());
                 if (cycle.index > 0) {
@@ -784,6 +825,32 @@ public final class StreamingProbe {
             }
         }
         Files.writeString(directory.resolve("streaming.csv"), csv);
+        PerimeterComparisonProbe.write(directory);
+        if (Boolean.getBoolean(IntegrationWorkProbe.PROPERTY)) {
+            var perimeter = new StringBuilder("cycle,warmup,operation,calls,distinctSquares,revisitedSquares,maxPerSquare,callsPerSquare,totalNanos,maxNanos\n");
+            for (Cycle cycle : completed) {
+                for (var work : cycle.perimeterWork) {
+                    perimeter.append(cycle.index).append(',').append(cycle.index == 0).append(',')
+                        .append(work.operation()).append(',').append(work.calls()).append(',').append(work.distinct())
+                        .append(',').append(work.revisited()).append(',').append(work.maxPerSquare()).append(',')
+                        .append((double) work.calls() / work.distinct()).append(',').append(work.totalNanos())
+                        .append(',').append(work.maxNanos()).append('\n');
+                }
+            }
+            Files.writeString(directory.resolve("perimeter-work.csv"), perimeter);
+        }
+        if (profileChunkLifecycle && Boolean.getBoolean(CellIntegrationProbe.PROFILE_PROPERTY)) {
+            var registrations = new StringBuilder("cycle,warmup,objectClass,calls,totalNanos,maxNanos\n");
+            for (Cycle cycle : completed) {
+                for (var entry : cycle.objectRegistrations.entrySet()) {
+                    Stats stats = entry.getValue();
+                    registrations.append(cycle.index).append(',').append(cycle.index == 0).append(',')
+                        .append(entry.getKey().getName()).append(',').append(stats.calls).append(',')
+                        .append(stats.total).append(',').append(stats.max).append('\n');
+                }
+            }
+            Files.writeString(directory.resolve("object-registration.csv"), registrations);
+        }
         if (workload.vehicleStress()) {
             var vehicles = new StringBuilder("cycle,cells,steadyFrames,uniqueVehicles,churnFrames\n");
             for (Cycle cycle : completed) {
@@ -814,6 +881,8 @@ public final class StreamingProbe {
         final int index;
         final List<StreamingWorkload.Cell> cells;
         final Map<Object, Boolean> steadyVehicles = new IdentityHashMap<>();
+        final Map<Class<?>, Stats> objectRegistrations = new LinkedHashMap<>();
+        List<IntegrationWorkProbe.SquareSummary> perimeterWork = List.of();
         final long started = System.nanoTime();
         final Map<String, Stats> metrics = new LinkedHashMap<>();
         final List<Integer> readBytes = new ArrayList<>();
