@@ -17,12 +17,23 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
     private static final String CHUNK_ARG = "(L" + CHUNK + ";)V";
     private static final String SQUARE_ARG = "(L" + SQUARE + ";)V";
     private static final String BUILDINGS = "(IIIIZLjava/util/ArrayList;)V";
-    private static final boolean PROFILE_OBJECT_TYPES = Boolean.getBoolean(CellIntegrationProbe.PROFILE_PROPERTY);
+    private static final boolean TRAVERSAL_DETAIL = Boolean.getBoolean(TraversalDetailProbe.PROPERTY);
+    private static final boolean TOTALS_ONLY = (TRAVERSAL_DETAIL || System.getProperty(ObjectRegistrationComparisonProbe.PROPERTY) != null)
+        && !Boolean.getBoolean(IntegrationWorkProbe.PROPERTY)
+        && !Boolean.getBoolean(ObjectRegistrationComparisonProbe.DETAIL_PROPERTY);
+    private static final boolean PROFILE_OBJECT_TYPES =
+        Boolean.getBoolean(CellIntegrationProbe.PROFILE_PROPERTY) && !TOTALS_ONLY;
+
+    static boolean profilesObjectTypes() { return PROFILE_OBJECT_TYPES; }
     private record Site(String phase, boolean load, String owner, String method, String descriptor, int anchors) {
         Site(String phase, boolean load, String owner, String method, String descriptor) {
             this(phase, load, owner, method, descriptor, 1);
         }
     }
+    private static final String[] LOAD_SEGMENTS = {
+        "load.beforeSquareTraversal", "load.squareTraversalAndCallbacks", "load.afterSquareTraversal"
+    };
+
     private static final List<Site> SITES = List.of(
         new Site("load.animalsMeta", true, "zombie/iso/IsoMetaCell", "checkAnimalZonesGenerated", "(II)V"),
         new Site("load.vehicles", true, CHUNK, "AddVehicles", "()V"),
@@ -41,6 +52,11 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
         new Site("load.zombiePopulation", true, "zombie/popman/ZombiePopulationManager", "addChunkToWorld", CHUNK_ARG),
         new Site("load.animalPopulation", true, "zombie/characters/animals/AnimalPopulationManager", "addChunkToWorld", CHUNK_ARG),
         new Site("load.pathfind", true, "zombie/pathfind/PolygonalMap2", "addChunkToWorld", CHUNK_ARG),
+        new Site("load.nativePathfind", true, "zombie/pathfind/nativeCode/PathfindNative", "addChunkToWorld", CHUNK_ARG),
+        new Site("load.globalObjects", true, "zombie/globalObjects/SGlobalObjects", "chunkLoaded", "(II)V"),
+        new Site("load.reanimatedPlayers", true, "zombie/ReanimatedPlayers", "addReanimatedPlayersToChunk", CHUNK_ARG),
+        new Site("load.generatorChunkLoaded", true, "zombie/iso/objects/IsoGenerator", "chunkLoaded", CHUNK_ARG),
+        new Site("load.lootChunkLoaded", true, "zombie/LootRespawn", "chunkLoaded", CHUNK_ARG),
         new Site("load.buildings", true, "zombie/iso/IsoMetaGrid", "getBuildingsIntersecting", BUILDINGS),
         new Site("load.randomizeBuildings", true, CHUNK, "randomizeBuildingsEtc", "(Ljava/util/ArrayList;)V"),
         new Site("load.overlays", true, CHUNK, "loadGridSquareIfNeeded", SQUARE_ARG),
@@ -60,10 +76,16 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
         new Site("unload.adjacent", false, CHUNK, "disconnectFromAdjacentChunks", SQUARE_ARG),
         new Site("unload.softClear", false, SQUARE, "softClear", "()V"));
 
-    private static final long[] calls = new long[SITES.size()];
-    private static final long[] totals = new long[SITES.size()];
-    private static final long[] maxima = new long[SITES.size()];
+    private static final long[] calls = new long[SITES.size() + LOAD_SEGMENTS.length];
+    private static final long[] totals = new long[SITES.size() + LOAD_SEGMENTS.length];
+    private static final long[] maxima = new long[SITES.size() + LOAD_SEGMENTS.length];
     private static long started;
+    private static long segmentStarted;
+    private int waterWrites;
+    private int traversalEnds;
+    private int loadReturns;
+    private int objectLoopEnds;
+    private int squareLookups;
     private final int[] matches = new int[SITES.size()];
     private final boolean load;
     private final boolean comparison;
@@ -84,11 +106,72 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
     }
 
     @Override
+    public void visitCode() {
+        super.visitCode();
+        if (load) segmentBoundary(-1);
+    }
+
+    @Override
+    public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
+        super.visitFieldInsn(opcode, owner, name, descriptor);
+        // The first write resets the counter. The second is the inline increment inside the square loop.
+        if (load && opcode == PUTFIELD && CHUNK.equals(owner) && "numberOfWaterTiles".equals(name)
+                && "I".equals(descriptor) && ++waterWrites == 1) {
+            segmentBoundary(0);
+        }
+    }
+
+    @Override
+    public void visitInsn(int opcode) {
+        if (load && opcode == RETURN) {
+            loadReturns++;
+            segmentBoundary(2);
+        }
+        super.visitInsn(opcode);
+    }
+
+    private void segmentBoundary(int completed) {
+        mv.visitLdcInsn(completed);
+        OptimizationVisitor.callStatic(mv, ChunkLifecycleProbe.class, "loadSegmentBoundary", "(I)V");
+    }
+
+    @Override
     public void visitMethodInsn(int opcode, String owner, String method, String descriptor, boolean itf) {
+        if (TRAVERSAL_DETAIL && load && waterWrites > 0 && traversalEnds == 0 && CHUNK.equals(owner)
+                && "getGridSquare".equals(method) && "(III)Lzombie/iso/IsoGridSquare;".equals(descriptor)) {
+            squareLookups++;
+            super.visitMethodInsn(opcode, owner, method, descriptor, itf);
+            mv.visitInsn(DUP);
+            OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, "squareVisit", "(Ljava/lang/Object;)V");
+            return;
+        }
+        if (TRAVERSAL_DETAIL && load && SQUARE.equals(owner) && "HasTree".equals(method)
+                && "()Z".equals(descriptor)) {
+            objectLoopEnds++;
+            OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, "finishObjectLoop", "()V");
+        }
+        // This unconditional callback follows the loop and its guarded erosion and global-object callbacks.
+        if (load && "zombie/ReanimatedPlayers".equals(owner) && "addReanimatedPlayersToChunk".equals(method)
+                && CHUNK_ARG.equals(descriptor)) {
+            traversalEnds++;
+            segmentBoundary(1);
+        }
         for (int index = 0; index < SITES.size(); index++) {
             Site site = SITES.get(index);
             if (site.load != load || !site.owner.equals(owner) || !site.method.equals(method) || !site.descriptor.equals(descriptor)) continue;
             matches[index]++;
+            if (TRAVERSAL_DETAIL && load) {
+                switch (site.phase) {
+                    case "load.objects" -> OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, "objectVisit", "()V");
+                    case "load.mapObjects" -> OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, "mapCallback", "()V");
+                    case "load.staticMoving" -> OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, "staticMoving", "()V");
+                    case "load.luaEvents" -> {
+                        if (traversalEnds == 0) OptimizationVisitor.callStatic(mv, TraversalDetailProbe.class, "luaEvent", "()V");
+                    }
+                    default -> { }
+                }
+            }
+            if (!tracksSite(site)) break;
             if (PROFILE_OBJECT_TYPES && site.phase.equals("load.objects")) {
                 mv.visitLdcInsn(index);
                 OptimizationVisitor.callStatic(mv, ChunkLifecycleProbe.class, "addObjectToWorld",
@@ -111,11 +194,27 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
     @Override public void visitMaxs(int maxStack, int maxLocals) { super.visitMaxs(maxStack + 1, maxLocals); }
 
     @Override public void visitEnd() {
+        if (load) {
+            OptimizationVisitor.requireMatches("chunk square traversal water writes", waterWrites, 2);
+            OptimizationVisitor.requireMatches("chunk square traversal end", traversalEnds, 1);
+            OptimizationVisitor.requireMatches("chunk load return", loadReturns, 1);
+            if (TRAVERSAL_DETAIL) {
+                OptimizationVisitor.requireMatches("per-square object loop end", objectLoopEnds, 1);
+                OptimizationVisitor.requireMatches("square loop lookup", squareLookups, 1);
+            }
+        }
         for (int index = 0; index < SITES.size(); index++) {
             Site site = SITES.get(index);
             if (site.load == load) OptimizationVisitor.requireMatches(site.phase, matches[index], site.anchors);
         }
         super.visitEnd();
+    }
+
+    private static boolean tracksSite(Site site) {
+        return !TOTALS_ONLY || switch (site.phase) {
+            case "load.pathfind", "load.nativePathfind", "load.collision" -> true;
+            default -> false;
+        };
     }
 
     public static void begin() {
@@ -139,11 +238,18 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
         StreamingProbe.recordObjectRegistration(object.getClass(), elapsed);
     }
 
+    public static void loadSegmentBoundary(int completed) {
+        if (!StreamingProbe.onStreamingOwner()) return;
+        long now = System.nanoTime();
+        if (completed >= 0) record(SITES.size() + completed, now - segmentStarted);
+        segmentStarted = now;
+    }
+
     private static void record(int index, long elapsed) {
         calls[index]++;
         totals[index] += elapsed;
         maxima[index] = Math.max(maxima[index], elapsed);
-        if (SITES.get(index).phase.equals("unload.adjacent")) ChunkLifecycleComparison.sample(false, elapsed);
+        if (index < SITES.size() && SITES.get(index).phase.equals("unload.adjacent")) ChunkLifecycleComparison.sample(false, elapsed);
     }
 
     @FunctionalInterface
@@ -152,8 +258,10 @@ public final class ChunkLifecycleProbe extends MethodVisitor {
     }
 
     static void drain(Samples samples) {
-        for (int index = 0; index < SITES.size(); index++) {
-            samples.accept("chunk.lifecycle." + SITES.get(index).phase, calls[index], totals[index], maxima[index]);
+        for (int index = 0; index < calls.length; index++) {
+            if (index < SITES.size() && !tracksSite(SITES.get(index))) continue;
+            String phase = index < SITES.size() ? SITES.get(index).phase : LOAD_SEGMENTS[index - SITES.size()];
+            samples.accept("chunk.lifecycle." + phase, calls[index], totals[index], maxima[index]);
             calls[index] = totals[index] = maxima[index] = 0;
         }
     }

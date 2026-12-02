@@ -392,6 +392,14 @@ call sites inside `IsoChunk.doLoadGridsquare` and `removeFromWorld`. The
 including object callbacks, erosion and overlays, population, pathfinding,
 and adjacency. Worker execution and file operations keep their own rows.
 
+The three `chunk.lifecycle.load.*Traversal*` rows partition the chunk
+activation body before, during, and after square traversal. The middle
+segment includes the guarded erosion and global-object callbacks that
+follow the square loop. The native pathfinding, global-object, reanimated
+player, generator load, and loot callbacks also have individual rows.
+Callback rows are nested in these segments. Sum only the three segments
+when reconciling them against `chunk.integrate`.
+
 ```powershell
 mvn verify -Pserver-integration "-Dpz.it.streaming=true" "-Dpz.it.streamingProfile=vehicles72" "-Dpz.it.chunkLifecycleComparison=true" "-Dpz.it.heap=8g"
 ```
@@ -498,12 +506,119 @@ observes and fingerprints repeat outputs, so use the elapsed times for
 diagnosis and the counts for work reduction. Keep equivalence and speed
 acceptance separate when introducing a production hook.
 
+Each audit run also records `cell.perimeter.audit.*` in `streaming.csv`.
+The warm summary reconciles the outer `cell.integrate` timer with the
+sum of its named phases. Audit setup and finalization run between phase
+timers. Finalization includes boundary-square collection and fingerprint
+encoding and hashing, which are nested timings. The assertions check
+one sample per cell for each audit timer and report the remaining gap.
+The seam probe also observes repeat outputs inside the perimeter phase.
+Use a run without the seam audit to measure the installed game path.
+
 The additional `cell.registration.*` rows cover per-item enqueue, insertion in
 the simulation's process list, piped fuel lookup, and fridge/freezer lookup.
 They overlap their enclosing registration timers. The `cell.power.*` rows
 sample generator update and coverage, food aging, and container and square
 power reads on the simulation thread during the full streaming cycle. These
 rows can include work after activation and can legitimately have zero calls.
+
+### Generator eligibility A/B
+
+Both arms use the smoke streaming workload and the default production perimeter
+module. A uses the vanilla eligibility check during chunk activation. B defers
+the check for plain objects without mod data or a piped-fuel sprite. The test
+probe records the affected chunk levels on the simulation thread. The original
+generator coverage read builds the index for each pending level it visits and
+uses the vanilla index thereafter. Unload discards pending levels outside that
+coverage. The candidate lives in the integration-test agent.
+
+On the first load, the probe places an unpowered fridge containing food. The
+next five loads recover it from the save. After each integration, the probe
+places a switched-off generator on the other side of the server-cell boundary,
+switches it on, repeats coverage, advances its fuel accounting by one hour,
+then turns it off and removes it. The probe checks fridge power at each
+transition, refrigeration, stable repeated coverage, fuel use and cleanup
+against the baseline. It also checks that the first coverage read materializes
+the deferred fridge and a repeat does not rebuild its index.
+
+Use an unmodified smoke seed, such as the source run of the perimeter A/B.
+Both arms can regenerate the smoke world by omitting the seed argument.
+For timing comparisons use the same saved chunks in both arms.
+
+```powershell
+$seed = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.generatorCoverage=VANILLA" "-Dpz.it.perimeterSeed=$seed"
+$baseline = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.generatorCoverage=LAZY" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.streamingBaseline=$baseline"
+```
+
+`generator-coverage.csv` shows how much eligibility work remains during
+integration and what first coverage pays back, with counts, elapsed times and
+the gameplay results. The standard streaming output retains the same
+registration, activation, food and container measures used by the perimeter
+fixture. These timings describe an isolated smoke world with a forced generator
+demand. Live PostgreSQL workloads and persisted active generators need their
+own acceptance scenarios before adopting the candidate.
+
+### Object registration A/B
+
+The seeded smoke workload runs two independent candidates against a matched
+`VANILLA` arm, with normal production perimeter settings. No seam audit
+runs in these arms. The fixture saves eight containers holding 1,024 food
+items and checks membership, native processing order and unload/reload.
+It also drives duplicate additions and cancellation of a pending removal
+through the transformed native item insertion method.
+
+`SKIP_EMPTY_EVENTS` skips only the `AddedToWorld` event method when the
+object has no receiving components. The hook checks that vanilla has
+already set the lifecycle flag. `INDEX_ITEMS` indexes membership alongside
+the vanilla ordered list for the synchronous chunk activation phase of one
+cell. It measures index builds and cancels native pending removals through
+the existing set. The fixture exercises native writes in this phase.
+Before using an index with arbitrary mods, account for same-size direct
+mutations of the exposed process list.
+
+```powershell
+$seed = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.objectRegistrationComparison=VANILLA"
+$baseline = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.streamingBaseline=$baseline" "-Dpz.it.objectRegistrationComparison=SKIP_EMPTY_EVENTS"
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.streamingBaseline=$baseline" "-Dpz.it.objectRegistrationComparison=INDEX_ITEMS"
+```
+
+The default comparison records event and membership counts alongside total
+cell integration, the perimeter and activation phases, the three chunk
+activation segments, and pathfinding and collision registration. It leaves
+per-call registration timers, per-object class profiling, and square audit
+timers off. The component-recipient and item-order assertions still run.
+
+For a separate diagnostic run, pass `-Dpz.it.objectRegistrationDetail=true`
+to all arms. That adds event and membership times to
+`object-registration-comparison.csv`, including index construction time in
+the membership total, and enables `object-registration.csv` and the detailed
+subphase timers. Compare arms with the same measurement mode. The candidates
+and probes live in test sources.
+
+### Cheap perimeter and square traversal diagnostics
+
+Add `-Dpz.it.traversalDetail=true` to a streaming run. The diagnostic keeps
+the cell and chunk phase timers, records counts in `traversal-detail.csv`,
+and leaves per-call registration timings disabled by default. It does not
+enable the seam fingerprint audit.
+
+Perimeter counts track collision, pathfinding, vision, and navigation.
+Distinct collision pairs are counted per cell pass using a reused primitive
+set. A-to-B and B-to-A are separate entries. A pair shared by two independent
+cell passes is counted once within each pass. There are no per-pair timestamps.
+
+Chunk traversal counts square slots and present squares, object visits,
+map and Lua callbacks, and static moving objects. The object-loop timer
+starts at the first native object registration on each populated square
+and stops before the tree check, covering the entire object loop including
+inline fuel and water accounting. This time is nested inside
+`chunk.lifecycle.load.squareTraversalAndCallbacks` in `streaming.csv`.
+The diagnostic checks that counts reconcile and the object-loop time fits
+within the traversal phase. Run comparisons with matching options.
 
 ### Detailed unload attribution
 

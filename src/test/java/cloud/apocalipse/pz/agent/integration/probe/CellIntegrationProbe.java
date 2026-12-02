@@ -149,18 +149,24 @@ public final class CellIntegrationProbe extends MethodVisitor {
         if (nextPhase == Phase.MARK_CHUNKS.ordinal()) PerimeterComparisonProbe.flush();
         if (nextPhase > 0) StreamingProbe.finish(PHASES[nextPhase - 1].metric, started, null);
         if (nextPhase == Phase.MARK_CHUNKS.ordinal()) {
+            TraversalDetailProbe.finishPerimeter();
             PerimeterComparisonProbe.finish();
         }
         started = 0;
         IntegrationWorkProbe.setPerimeter(nextPhase == Phase.BORDER_NEIGHBORS.ordinal());
+        if (nextPhase == Phase.ACTIVATE_CHUNKS.ordinal()) ObjectRegistrationComparisonProbe.activationScope(true);
+        if (nextPhase == Phase.FINISH_ROOMS.ordinal()) ObjectRegistrationComparisonProbe.activationScope(false);
     }
 
     public static void clearPerimeterScope() {
         IntegrationWorkProbe.setPerimeter(false);
+        TraversalDetailProbe.abortPerimeter();
         PerimeterComparisonProbe.abort();
+        ObjectRegistrationComparisonProbe.activationScope(false);
     }
 
     public static void beginPerimeterComparison(Object cell) {
+        TraversalDetailProbe.beginPerimeter(cell);
         PerimeterComparisonProbe.begin(cell);
     }
 

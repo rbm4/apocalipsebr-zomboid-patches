@@ -23,6 +23,7 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
 /** Matched original-JAR streaming variants. The owner finishes every perimeter synchronously. */
 public final class PerimeterComparisonProbe {
     public static final String PROPERTY = "pz.it.perimeterComparison";
+    public static final String AUDIT_PHASE_PREFIX = "cell.perimeter.audit.";
     public static final String SEED_PROPERTY = "pz.it.perimeterSeed";
     public enum Mode { VANILLA, REUSE, REUSE_AND_FINAL_POINTERS, PRODUCTION }
     private static final Mode MODE = mode(System.getProperty(PROPERTY));
@@ -54,8 +55,10 @@ public final class PerimeterComparisonProbe {
 
     static void begin(Object serverCell) {
         if (MODE == null || !StreamingProbe.onStreamingOwner()) return;
+        long started = System.nanoTime();
         var cell = (ServerMap.ServerCell) serverCell;
         active = new Pass(StreamingProbe.activeCycle(), cell.wx, cell.wy);
+        StreamingProbe.finish(AUDIT_PHASE_PREFIX + "begin", started, null);
     }
 
     public static Object getter(Object source, Object original) {
@@ -117,6 +120,7 @@ public final class PerimeterComparisonProbe {
 
     static void finish() {
         if (active == null) return;
+        long started = System.nanoTime();
         Pass pass = active;
         active = null;
         if (!production() && pass.lookups == 0) throw new IllegalStateException("No native perimeter lookups observed");
@@ -131,6 +135,7 @@ public final class PerimeterComparisonProbe {
             + "," + pass.repeatedLookup + "," + pass.changedLookup + "," + pass.pointerRequests + "," + pass.pointerRebuilds
             + "," + pass.propertySame + "," + pass.propertyChanged + "," + pass.pointerSame + "," + pass.pointerChanged
             + "," + digest(pass));
+        StreamingProbe.finish(AUDIT_PHASE_PREFIX + "finish", started, null);
     }
 
     static void abort() { active = null; }
@@ -145,6 +150,7 @@ public final class PerimeterComparisonProbe {
     }
 
     private static String digest(Pass pass) {
+        long collectStarted = System.nanoTime();
         var sorted = new TreeMap<String, IsoGridSquare>();
         for (IsoGridSquare square : pass.touched) {
             sorted.put(position(square), square);
@@ -154,6 +160,8 @@ public final class PerimeterComparisonProbe {
             }
         }
         try {
+            StreamingProbe.finish(AUDIT_PHASE_PREFIX + "collectSquares", collectStarted, null);
+            long hashStarted = System.nanoTime();
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             for (IsoGridSquare square : sorted.values()) {
                 var row = new StringBuilder(position(square)).append(':').append(properties(square)).append(':')
@@ -162,7 +170,9 @@ public final class PerimeterComparisonProbe {
                 for (IsoDirections direction : DIRECTIONS) row.append(':').append(position(square.getAdjacentSquare(direction)));
                 digest.update(row.append('\n').toString().getBytes(StandardCharsets.UTF_8));
             }
-            return HexFormat.of().formatHex(digest.digest());
+            String fingerprint = HexFormat.of().formatHex(digest.digest());
+            StreamingProbe.finish(AUDIT_PHASE_PREFIX + "encodeAndHash", hashStarted, null);
+            return fingerprint;
         } catch (java.security.NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }

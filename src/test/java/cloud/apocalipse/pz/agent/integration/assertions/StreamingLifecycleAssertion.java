@@ -11,6 +11,9 @@ import cloud.apocalipse.pz.agent.integration.ChunkMigrationFixture;
 import cloud.apocalipse.pz.agent.integration.ServerTestContext;
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
 import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
+import cloud.apocalipse.pz.agent.integration.probe.GeneratorCoverageProbe;
+import cloud.apocalipse.pz.agent.integration.probe.IntegrationWorkProbe;
+import cloud.apocalipse.pz.agent.integration.probe.ObjectRegistrationComparisonProbe;
 import cloud.apocalipse.pz.agent.integration.probe.ChunkDownloadBurst;
 import cloud.apocalipse.pz.agent.integration.probe.MovingObjectLoad;
 import cloud.apocalipse.pz.agent.integration.probe.UnloadBreakdownProbe;
@@ -93,6 +96,19 @@ public final class StreamingLifecycleAssertion implements ServerAssertion {
         if (perimeterMode != null) {
             PerimeterComparisonAssertions.verify(directory, baselinePath == null ? null : Path.of(baselinePath),
                 perimeterMode, workload.cells().size(), workload.cycles());
+        }
+        var generatorMode = GeneratorCoverageProbe.mode(System.getProperty(GeneratorCoverageProbe.PROPERTY));
+        if (generatorMode != null) {
+            GeneratorCoverageAssertions.verify(directory, baselinePath == null ? null : Path.of(baselinePath),
+                generatorMode, workload.cycles());
+        }
+        var registrationMode = ObjectRegistrationComparisonProbe.mode(
+            System.getProperty(ObjectRegistrationComparisonProbe.PROPERTY));
+        if (registrationMode != null) {
+            ObjectRegistrationComparisonAssertions.verify(directory, baselinePath == null ? null : Path.of(baselinePath),
+                registrationMode, workload.cycles(),
+                Boolean.getBoolean(ObjectRegistrationComparisonProbe.DETAIL_PROPERTY)
+                    || Boolean.getBoolean(IntegrationWorkProbe.PROPERTY));
         }
         for (var entry : results.entrySet()) {
             String phase = entry.getKey();
@@ -265,6 +281,8 @@ public final class StreamingLifecycleAssertion implements ServerAssertion {
             } else if (!fields[4].equals("chunk.io.openCpu")) {
                 assertTrue(max > 0, line);
             }
+            // PerimeterComparisonAssertions checks and reports audit timings separately from comparable game phases.
+            if (fields[4].startsWith(PerimeterComparisonProbe.AUDIT_PHASE_PREFIX)) continue;
             var sample = new Sample(Integer.parseInt(fields[0]), Integer.parseInt(fields[3]), total, max);
             if (coldCycle) {
                 cold.put(fields[4], sample);

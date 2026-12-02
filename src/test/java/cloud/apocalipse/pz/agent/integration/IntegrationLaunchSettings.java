@@ -16,6 +16,9 @@ import cloud.apocalipse.pz.agent.integration.probe.ChunkLifecycleProbe;
 import cloud.apocalipse.pz.agent.integration.probe.CellIntegrationProbe;
 import cloud.apocalipse.pz.agent.integration.probe.IntegrationWorkProbe;
 import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
+import cloud.apocalipse.pz.agent.integration.probe.GeneratorCoverageProbe;
+import cloud.apocalipse.pz.agent.integration.probe.ObjectRegistrationComparisonProbe;
+import cloud.apocalipse.pz.agent.integration.probe.TraversalDetailProbe;
 import cloud.apocalipse.pz.agent.integration.probe.VehicleCadenceProbe;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -139,12 +142,50 @@ final class IntegrationLaunchSettings {
                 settings.put(PerimeterComparisonProbe.PROPERTY, mode.name());
                 settings.put(AgentConfiguration.CELL_PERIMETER_OPTIMIZATION,
                     Boolean.toString(mode == PerimeterComparisonProbe.Mode.PRODUCTION));
-                if (runner.getProperty(PerimeterComparisonProbe.SEED_PROPERTY) != null) {
-                    settings.put(PerimeterComparisonProbe.SEED_PROPERTY, "true");
+            }
+            var generatorMode = GeneratorCoverageProbe.mode(runner.getProperty(GeneratorCoverageProbe.PROPERTY));
+            if (generatorMode != null) {
+                if (moving || perimeterMode != null || !"smoke".equals(runner.getProperty(StreamingWorkload.PROFILE, "smoke"))) {
+                    throw new IllegalArgumentException("Generator comparison uses the smoke workload and default perimeter");
+                }
+                if (generatorMode == GeneratorCoverageProbe.Mode.LAZY && runner.getProperty("pz.it.streamingBaseline") == null) {
+                    throw new IllegalArgumentException("LAZY generator coverage needs a matched VANILLA baseline");
+                }
+                settings.put(GeneratorCoverageProbe.PROPERTY, generatorMode.name());
+            }
+            var registrationMode = ObjectRegistrationComparisonProbe.mode(
+                runner.getProperty(ObjectRegistrationComparisonProbe.PROPERTY));
+            if (registrationMode != null) {
+                if (moving || perimeterMode != null || generatorMode != null
+                        || !"smoke".equals(runner.getProperty(StreamingWorkload.PROFILE, "smoke"))
+                        || runner.getProperty(PerimeterComparisonProbe.SEED_PROPERTY) == null) {
+                    throw new IllegalArgumentException("Registration comparison needs the seeded smoke workload");
+                }
+                if (registrationMode != ObjectRegistrationComparisonProbe.Mode.VANILLA
+                        && runner.getProperty("pz.it.streamingBaseline") == null) {
+                    throw new IllegalArgumentException("Registration candidates need the matched VANILLA baseline");
+                }
+                settings.put(ObjectRegistrationComparisonProbe.PROPERTY, registrationMode.name());
+                settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
+                settings.put(ChunkLifecycleProbe.PROFILE_PROPERTY, "true");
+                if (Boolean.parseBoolean(runner.getProperty(ObjectRegistrationComparisonProbe.DETAIL_PROPERTY))
+                        || Boolean.parseBoolean(runner.getProperty(IntegrationWorkProbe.PROPERTY))) {
+                    settings.put(ObjectRegistrationComparisonProbe.DETAIL_PROPERTY, "true");
+                    settings.put(IntegrationWorkProbe.PROPERTY, "true");
                 }
             }
-            if (perimeterMode != null || Boolean.parseBoolean(runner.getProperty(IntegrationWorkProbe.PROPERTY))) {
+            if ((generatorMode != null || perimeterMode != null || registrationMode != null)
+                    && runner.getProperty(PerimeterComparisonProbe.SEED_PROPERTY) != null) {
+                settings.put(PerimeterComparisonProbe.SEED_PROPERTY, "true");
+            }
+            if (generatorMode != null || perimeterMode != null
+                    || Boolean.parseBoolean(runner.getProperty(IntegrationWorkProbe.PROPERTY))) {
                 settings.put(IntegrationWorkProbe.PROPERTY, "true");
+                settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
+                settings.put(ChunkLifecycleProbe.PROFILE_PROPERTY, "true");
+            }
+            if (Boolean.parseBoolean(runner.getProperty(TraversalDetailProbe.PROPERTY))) {
+                settings.put(TraversalDetailProbe.PROPERTY, "true");
                 settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
                 settings.put(ChunkLifecycleProbe.PROFILE_PROPERTY, "true");
             }

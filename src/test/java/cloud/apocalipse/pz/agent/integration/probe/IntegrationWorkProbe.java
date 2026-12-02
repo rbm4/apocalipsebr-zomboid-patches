@@ -75,9 +75,14 @@ public final class IntegrationWorkProbe {
         for (int index = 0; index < TARGETS.size(); index++) {
             Target target = TARGETS.get(index);
             int stage = index;
-            builder = builder.type(named(target.type())).transform((dynamic, type, loader, module, domain) -> dynamic
-                .visit(Advice.withCustomMapping().bind(Phase.class, stage)
-                    .to(RegistrationPhase.class).on(named(target.method()).and(hasDescriptor(target.descriptor())))));
+            builder = builder.type(named(target.type())).transform((dynamic, type, loader, module, domain) -> {
+                var method = named(target.method()).and(hasDescriptor(target.descriptor()));
+                var instrumented = dynamic.visit(Advice.withCustomMapping().bind(Phase.class, stage)
+                    .to(RegistrationPhase.class).on(method));
+                return System.getProperty(GeneratorCoverageProbe.PROPERTY) != null && target.method().equals("couldBePoweredByGenerator")
+                    ? instrumented.visit(Advice.to(GeneratorCoverageProbe.Eligibility.class).on(method))
+                    : instrumented;
+            });
         }
         return builder;
     }
@@ -107,6 +112,10 @@ public final class IntegrationWorkProbe {
 
     public static void endBaseRegistration(boolean active) {
         if (active) baseRegistrationDepth--;
+    }
+
+    static boolean inBaseRegistration() {
+        return baseRegistrationDepth > 0 && StreamingProbe.onStreamingOwner();
     }
 
     public static long beginRegistrationPhase(int phase) {
