@@ -30,6 +30,16 @@ Set `-Dapocbr.profile=local` to apply the
 telemetry and restart base URLs at localhost. Feature guides describe activation
 flags and service prerequisites.
 
+Set `-Dapocbr.apiKey=<credential>` on the dedicated-server JVM to authenticate
+telemetry, Workshop restart requests, the server Lua API bridge, radio delivery,
+and Steam login redemption. The credential must be accepted by each enabled
+endpoint. Replace the old `apocbr.telemetry.apiKey`, `apocbr.restart.apiKey`,
+`apocbr.bridge.apiKey`, `apocbr.steamLogin.apiKey`, and
+`apocbr.bridge.serverKey` credential settings and their environment overrides
+`APOCBR_TELEMETRY_API_KEY`, `PZMANAGER_MOD_UPDATE_TOKEN`, and
+`APOCBR_BRIDGE_API_KEY`. For radio capture or delivery, set the public event
+identifier with `-Dapocbr.bridge.radioServerKey=<server-identifier>`.
+
 ## What's in the agent
 
 | Area | Implemented scope |

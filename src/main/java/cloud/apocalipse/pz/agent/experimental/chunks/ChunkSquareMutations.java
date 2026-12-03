@@ -150,6 +150,9 @@ public final class ChunkSquareMutations {
         if (square == null || !onOwner()) return;
         var chunk = writableChunk(square);
         if (chunk == null) return;
+        var publication = PostgresChunkDownloads.publication(chunk);
+        // Native square saves use the current format. The next full checkpoint upgrades the baseline.
+        if (publication != null && publication.awaitingUpgrade) return;
         marks++;
         switch (source) {
             case "AddTileObject", "AddSpecialObject" -> placementMarks++;

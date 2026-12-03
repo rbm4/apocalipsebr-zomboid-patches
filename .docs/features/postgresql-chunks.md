@@ -258,6 +258,14 @@ a fallback query fetches the native blob for the original revision. A
 revision change triggers one retry of the combined read. A database miss
 uses vanilla fallback.
 
+The assembler keeps the stored format version. Vanilla decodes older chunks
+with that version, then writes the current format on the next native save.
+PostgreSQL commits the resulting blob and its new baseline through the usual
+checkpoint path. For a legacy baseline, only square mutations from the same
+writer epoch are applied because older mutation rows carry no format version.
+Incremental square capture resumes after a current-format baseline commits.
+The full native save persists live changes made before that checkpoint.
+
 The assembler allocates one output buffer at the stored length. Recording
 reuses primitive span arrays on the save threads and keeps at most 64
 pending layouts. The JDBC writer streams slices from the existing detached
@@ -273,7 +281,7 @@ A loaded chunk with a published square baseline bypasses the vanilla
 `SaveLoadedChunk()` call in `PlayerDownloadServer.update()`. The existing
 per-connection worker acquires the committed baseline and newer captured
 square records for a window of up to 16 queued chunks in one statement, assembles native
-251-format bytes, updates level masks, length and CRC, and uses the
+native bytes in the baseline's format, updates level masks, length and CRC, and uses the
 existing CRC comparison, compression and packet transport. Workers have
 no reference to the live world and retain no chunk payload cache.
 The server thread keeps only weak per-incarnation publication markers.

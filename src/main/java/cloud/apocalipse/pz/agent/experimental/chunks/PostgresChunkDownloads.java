@@ -21,11 +21,22 @@ public final class PostgresChunkDownloads {
     static final class Published {
         final short loadId;
         volatile boolean ready;
-        Published(short loadId, boolean ready) { this.loadId = loadId; this.ready = ready; }
+        volatile boolean awaitingUpgrade;
+
+        Published(short loadId, boolean ready, boolean awaitingUpgrade) {
+            this.loadId = loadId;
+            this.ready = ready && !awaitingUpgrade;
+            this.awaitingUpgrade = awaitingUpgrade;
+        }
+
+        void checkpointPublished() {
+            awaitingUpgrade = false;
+            ready = true;
+        }
     }
 
-    static synchronized void loaded(IsoChunk chunk, boolean ready) {
-        PUBLISHED.put(chunk, new Published(chunk.getLoadID(), ready));
+    static synchronized void loaded(IsoChunk chunk, boolean ready, boolean awaitingUpgrade) {
+        PUBLISHED.put(chunk, new Published(chunk.getLoadID(), ready, awaitingUpgrade));
     }
 
     static synchronized Published publication(IsoChunk chunk) {

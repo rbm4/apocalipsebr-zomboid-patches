@@ -81,15 +81,30 @@ final class ChunkSingleReadChecks {
                       FROM apocbr_world.chunk_square_base_records WHERE dataset = ? AND wx = ? AND wy = ?
                     """, WX, WY, dataset, sourceX, sourceY);
                 mutate("""
+                    UPDATE apocbr_world.chunk_square_baselines SET prefix = set_byte(prefix, 4, 251)
+                    WHERE dataset = ? AND wx = ? AND wy = ?
+                    """, dataset, WX, WY);
+                mutate("""
                     INSERT INTO apocbr_world.chunk_square_mutations(dataset, x, y, z, payload, captured_order)
                     SELECT r.dataset, r.wx * 8 + r.slot / 512, r.wy * 8 + (r.slot / 64) % 8, r.slot % 64 - 32,
-                           NULL, b.captured_order + 1
+                           NULL, b.captured_order + (1::bigint << 40) + 1
                     FROM apocbr_world.chunk_square_base_records r
                     JOIN apocbr_world.chunk_square_baselines b USING (dataset, wx, wy)
                     WHERE r.dataset = ? AND r.wx = ? AND r.wy = ?
                     """, dataset, WX, WY);
+                ByteBuffer legacy = bytes(read.invoke(null, connection, dataset, WX, WY, stages));
+                byte[] expectedLegacy = original.clone();
+                ByteBuffer.wrap(expectedLegacy).putInt(1, 251);
+                require(Arrays.equals(legacy.array(), expectedLegacy),
+                    "Legacy baseline must preserve its version and exclude mutations from a different writer epoch");
+                mutate("""
+                    UPDATE apocbr_world.chunk_square_mutations
+                    SET captured_order = captured_order - (1::bigint << 40)
+                    WHERE dataset = ? AND wx = ? AND wy = ?
+                    """, dataset, WX, WY);
                 ByteBuffer empty = bytes(read.invoke(null, connection, dataset, WX, WY, stages));
-                require(empty.limit() == prefixBytes + 512 + suffixBytes && IsoChunk.validateByteBufferHeader(empty),
+                require(empty.limit() == prefixBytes + 512 + suffixBytes && empty.getInt(1) == 251
+                    && IsoChunk.validateByteBufferHeader(empty),
                     "All removed squares must produce a valid empty native record set");
                 for (int offset = prefixBytes; offset < prefixBytes + 512; offset += Long.BYTES) {
                     require(empty.getLong(offset) == 0, "A removed square remained in a column mask");
@@ -123,7 +138,7 @@ final class ChunkSingleReadChecks {
                 var fields = stagesType.getDeclaredMethod("fields");
                 fields.setAccessible(true);
                 String timings = (String) fields.invoke(stages);
-                require(calls[0] == 1 && calls[1] == 1 && timings.contains("fixtureCombinedQueryCount=6;"),
+                require(calls[0] == 1 && calls[1] == 1 && timings.contains("fixtureCombinedQueryCount=7;"),
                     "Revision change did not retry the combined query: " + timings);
                 verifySaveRollback(connection, dataset, original, replacement);
                 synchronized (IsoChunk.WriteLock) {

@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicLongArray;
 
 /** One persisted epoch per process and a shared ordering for native saves and square captures. */
 final class ChunkCaptureOrder {
-    private static final int EPOCH_SHIFT = 40;
+    static final int EPOCH_SHIFT = 40;
     // Collisions can cause a needless watermark update, never a skipped update.
     private static final AtomicLongArray squareOrders = new AtomicLongArray(4096);
     private static long order;

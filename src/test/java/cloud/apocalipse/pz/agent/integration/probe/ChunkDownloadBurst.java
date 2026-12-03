@@ -195,7 +195,7 @@ public final class ChunkDownloadBurst {
         var header = ByteBuffer.wrap(bytes);
         var crc = new CRC32();
         crc.update(bytes, HEADER_SIZE, length - HEADER_SIZE);
-        require(header.get() == 0 && header.getInt() == 251 && header.getInt() == length
+        require(header.get() == 0 && header.getInt() == 253 && header.getInt() == length
             && header.getLong() == crc.getValue(), "Invalid vanilla chunk envelope for " + request);
         if (checkCommittedSquare) {
             boolean found = false;

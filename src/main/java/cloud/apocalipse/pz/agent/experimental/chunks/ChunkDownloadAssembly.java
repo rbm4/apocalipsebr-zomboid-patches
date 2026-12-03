@@ -4,10 +4,13 @@ import java.nio.ByteBuffer;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.zip.CRC32;
+import zombie.iso.IsoWorld;
 
-/** Builds a native 251-format payload from one committed baseline and its newer square records. */
+/** Rebuilds a native payload in the format of its committed baseline. */
 final class ChunkDownloadAssembly {
     private static final int HEADER_BYTES = 17;
+    // These versions share the chunk layout. Square payloads still need their original version.
+    private static final int OLDEST_SQUARE_FORMAT = IsoWorld.WorldVersion_AttemptedKeyDrop;
     private static final int COLUMNS = 64;
     private static final int LEVELS = 64;
     static final int MASK_BYTES = COLUMNS * Long.BYTES;
@@ -15,6 +18,7 @@ final class ChunkDownloadAssembly {
     static final String READ_SQL = statement("c.dataset = ? AND c.wx = ? AND c.wy = ?");
 
     static String statement(String key) {
+        // A legacy baseline can only use unversioned mutations proven to share its writer.
         return """
         WITH chunk AS (
             SELECT c.dataset, c.wx, c.wy, c.revision, b.prefix, b.suffix, b.captured_order,
@@ -29,6 +33,8 @@ final class ChunkDownloadAssembly {
             JOIN apocbr_world.chunk_square_mutations m
               ON (m.dataset, m.wx, m.wy) = (chunk.dataset, chunk.wx, chunk.wy)
             WHERE m.captured_order > chunk.captured_order AND m.z BETWEEN -32 AND 31
+              AND (substring(chunk.prefix from 2 for 4) = int4send(%d)
+                   OR (m.captured_order >> %d) = (chunk.captured_order >> %d))
         ), baseline AS (
             SELECT b.slot, b.payload
             FROM chunk
@@ -57,17 +63,24 @@ final class ChunkDownloadAssembly {
         WHERE payload IS NOT NULL
           AND (SELECT octet_length(prefix)::bigint + %d + octet_length(suffix) + record_bytes FROM metadata) <= ?
         ORDER BY slot
-        """.formatted(key, MASK_BYTES);
+        """.formatted(key, IsoWorld.WorldVersion, ChunkCaptureOrder.EPOCH_SHIFT,
+            ChunkCaptureOrder.EPOCH_SHIFT, MASK_BYTES);
     }
 
     private ChunkDownloadAssembly() { }
+
+    static boolean needsUpgrade(ByteBuffer payload) {
+        return payload != null && payload.remaining() >= HEADER_BYTES
+            && payload.getInt(payload.position() + 1) < IsoWorld.WorldVersion;
+    }
 
     /** Consumes the square rows after the metadata row. */
     static ByteBuffer assemble(ResultSet rows, byte[] prefix, byte[] suffix, long recordBytes, boolean changed, int recordCount)
             throws SQLException {
         if (prefix.length < HEADER_BYTES + 7 || suffix == null) return null;
         ByteBuffer header = ByteBuffer.wrap(prefix);
-        if (header.get(0) != 0 || header.getInt(1) != 251) return null;
+        int version = header.getInt(1);
+        if (header.get(0) != 0 || version < OLDEST_SQUARE_FORMAT || version > IsoWorld.WorldVersion) return null;
         long bytes = (long) prefix.length + MASK_BYTES + suffix.length + recordBytes;
         if (bytes > MAX_BYTES || recordCount < 0 || recordCount > COLUMNS * LEVELS) return null;
         if (!changed && bytes != header.getInt(5)) return null;

@@ -128,7 +128,8 @@ final class IntegrationLaunchSettings {
                 .forEach(key -> settings.put(key, runner.getProperty(key)));
         } else {
             settings.put(AgentConfiguration.TELEMETRY_ENDPOINT_PROPERTY, localEndpoint + "/api/v1/telemetry");
-            settings.put(AgentConfiguration.TELEMETRY_API_KEY_PROPERTY, "integration-only");
+            settings.put(AgentConfiguration.API_KEY_PROPERTY, "integration-only");
+            settings.put(AgentConfiguration.APOCBR_BRIDGE_API_ENABLED_PROPERTY, "false");
             settings.put(AgentConfiguration.RESTART_URL_PROPERTY, localEndpoint + "/restart");
         }
         if (streaming) {
@@ -263,9 +264,8 @@ final class IntegrationLaunchSettings {
         });
         if (Boolean.parseBoolean(properties.getProperty(TASK_CONFIGURATION, "false"))) {
             for (String key : java.util.List.of(AgentConfiguration.POSTGRES_URL_ENVIRONMENT,
-                    AgentConfiguration.TELEMETRY_ENDPOINT_ENVIRONMENT, AgentConfiguration.TELEMETRY_API_KEY_ENVIRONMENT,
-                    AgentConfiguration.RESTART_API_KEY_ENVIRONMENT, AgentConfiguration.RESTART_URL_ENVIRONMENT,
-                    "APOCBR_BRIDGE_API_KEY")) {
+                    AgentConfiguration.TELEMETRY_ENDPOINT_ENVIRONMENT, AgentConfiguration.RESTART_URL_ENVIRONMENT,
+                    AgentConfiguration.BRIDGE_ENDPOINT_ENVIRONMENT)) {
                 if (runner.containsKey(key)) child.put(key, runner.get(key));
             }
         }

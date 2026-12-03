@@ -39,7 +39,7 @@ public final class PostgresChunkSquares {
     public record Stats(long nativeLoads, long squareLoads, long published, long rejected) { }
     record Read(ByteBuffer bytes, boolean fromSquares) { }
     record Layout(int prefixEnd, int suffixStart, int[] spans, long order, PostgresChunkDownloads.Published target) {
-        void ready() { if (target != null) target.ready = true; }
+        void ready() { if (target != null) target.checkpointPublished(); }
     }
     record Delta(BitSet changed, boolean removed) { }
     record Publication(boolean refreshed, int rows, int deleted, PostgresChunkDownloads.Published target) {
@@ -47,7 +47,7 @@ public final class PostgresChunkSquares {
             if (refreshed) PUBLISHED.incrementAndGet();
             ChunkPersistenceMetrics.BASELINE_ROWS.add(rows);
             ChunkPersistenceMetrics.BASELINE_DELETES.add(deleted);
-            if (target != null) target.ready = true;
+            if (target != null) target.checkpointPublished();
         }
     }
 
@@ -70,13 +70,15 @@ public final class PostgresChunkSquares {
             else NATIVE_LOADS.incrementAndGet();
         }
         long decoding = System.nanoTime();
+        ByteBuffer payload = result == null ? null : result.bytes();
+        boolean awaitingUpgrade = ChunkDownloadAssembly.needsUpgrade(payload);
         boolean loaded;
         try {
-            loaded = chunk.LoadChunk(wx, wy, result == null ? null : result.bytes());
+            loaded = chunk.LoadChunk(wx, wy, payload);
         } finally {
             ChunkPersistenceMetrics.LOAD_DECODE.finish(decoding);
         }
-        if (loaded) PostgresChunkDownloads.loaded(chunk, result != null && result.fromSquares());
+        if (loaded) PostgresChunkDownloads.loaded(chunk, result != null && result.fromSquares(), awaitingUpgrade);
         return loaded;
     }
 

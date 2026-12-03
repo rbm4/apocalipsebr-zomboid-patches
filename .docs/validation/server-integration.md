@@ -138,9 +138,9 @@ The global file `C:\Users\ricar\AppData\Roaming\Code\User\tasks.json` contains
 **Integration test ApocBR agent - configured services**, also the default test
 task. Use VS Code's **Tasks: Run Test Task**, or select that label from **Run Task**.
 It runs Maven `verify -Pserver-integration` from this repository, with the original
-JAR, Java 25, streamed output and colors. It copies the PostgreSQL properties,
-database connection, local profile, shared API credential and bridge environment
-credential from the existing dedicated-server task, and explicitly enables the
+JAR, Java 25, streamed output and colors. Use the dedicated-server task as the
+template for the PostgreSQL properties, database connection, local profile,
+and shared API credential. The integration task explicitly enables the
 account hooks with `apocbr.postgres.serverDatabase.enabled=true`.
 
 The task sets `pz.it.useTaskConfiguration=true`. `IntegrationLaunchSettings`
@@ -148,13 +148,10 @@ then forwards its `apocbr.*` properties into the child JVM instead of forcing
 PostgreSQL off or replacing the API endpoint/credential with the local receiver.
 The task explicitly sets `apocbr.telemetry.endpoint` to
 `https://plataforma.apocalipse.cloud/api/v1/telemetry`, overriding the local
-profile's localhost default. The shared bridge server key remains the telemetry
-credential fallback. Edit the telemetry endpoint/API-key settings in this task
-when changing its configured telemetry service.
-Recognized PostgreSQL, telemetry and restart environment overrides retain their
-normal runtime precedence. The legacy `APOCBR_BRIDGE_API_KEY` is carried from the
-template; active telemetry uses the declared telemetry key or bridge server-key
-property, not that legacy environment name.
+profile's localhost default. Configure the shared credential with
+`-Dapocbr.apiKey=...` in both local tasks. Recognized PostgreSQL and HTTP endpoint
+environment overrides retain their runtime precedence. The isolated fixture
+sets its own synthetic API key and disables the server Lua API bridge.
 
 Edit database/API settings in this global task, following the run-task template.
 The JDBC URL belongs in `options.env.APOCBR_POSTGRES_URL`, not a command-line

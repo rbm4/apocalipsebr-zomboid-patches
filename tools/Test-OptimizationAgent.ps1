@@ -64,7 +64,7 @@ function Invoke-OptimizationFixture([string]$State, [bool]$CheckHotspots = $fals
         '-Dapocbr.postgres.enabled=false',
         '-Dapocbr.npc.enabled=false',
         '-Dapocbr.restart.enabled=false',
-        '-Dapocbr.telemetry.apiKey=',
+        '-Dapocbr.apiKey=',
         ('-javaagent:' + $agent),
         ('-javaagent:' + $probe + '=' + $evidence),
         '-cp', ($classpath + [IO.Path]::PathSeparator + $classes), $smokeMain,

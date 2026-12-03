@@ -12,6 +12,8 @@ such as `YYYY-MM-DD-<feature>-validation.md`.
 
 [PostgreSQL streaming and cell integration after a teleport](2026-12-01-postgresql-cell-integration.md) compares the production return tick and traces where to test an integration budget.
 
+[Build 42 perk modifier map for BeyondTen](2026-12-03-beyondten-perk-modifier-map.md) traces native skill reads and the server mastery handoff before implementation.
+
 ## Historical references
 
 Pre-port audit: [2026-11-21 bot engine vanilla dependency map](2026-11-21-npc-dependency-map.md), with a hashed source/API inventory, original-JAR compile probe and required native hook contracts. Report only; no NPC port implemented.

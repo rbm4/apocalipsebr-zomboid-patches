@@ -8,6 +8,13 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 public record AgentConfiguration(String profile, URI telemetryEndpoint, URI restartEndpoint, boolean restartEnabled) {
+    /** BeyondMastery server bridge and carry experiment. Disable with {@code -Dapocbr.beyondMastery.enabled=false}. */
+    public static final String BEYOND_MASTERY_ENABLED = "apocbr.beyondMastery.enabled";
+
+    public static boolean beyondMasteryEnabled() {
+        return Boolean.parseBoolean(systemProperty(BEYOND_MASTERY_ENABLED, "true"));
+    }
+
     /** Per-kind scheduler callback timing. Enable with {@code -Dapocbr.telemetry.movingObjects.enabled=true}. */
     public static final String MOVING_OBJECT_TELEMETRY_PROPERTY = "apocbr.telemetry.movingObjects.enabled";
 
@@ -225,10 +232,11 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** JVM argument {@code -Dapocbr.profile}; selects the YAML profile loaded by the agent. */
     public static final String PROFILE_PROPERTY = "apocbr.profile";
+    /** JVM argument {@code -Dapocbr.apiKey=...}; shared credential for telemetry, Workshop restart,
+     * server Lua API requests, radio delivery, and Steam login redemption. */
+    public static final String API_KEY_PROPERTY = "apocbr.apiKey";
     /** JVM argument {@code -Dapocbr.telemetry.endpoint}; overrides the telemetry endpoint. */
     public static final String TELEMETRY_ENDPOINT_PROPERTY = "apocbr.telemetry.endpoint";
-    /** JVM argument {@code -Dapocbr.telemetry.apiKey}; supplies the telemetry API credential. */
-    public static final String TELEMETRY_API_KEY_PROPERTY = "apocbr.telemetry.apiKey";
     /** JVM argument {@code -Dapocbr.telemetry.gameVersion}; overrides the telemetry game-version label. */
     public static final String TELEMETRY_GAME_VERSION_PROPERTY = "apocbr.telemetry.gameVersion";
     /** Callback telemetry: JVM argument {@code -Dapocbr.telemetry.lua.enabled=false} disables Kahlua attribution. */
@@ -237,12 +245,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     public static final String WORKSHOP_ASYNC_CHECK_PROPERTY = "apocbr.workshop.asyncCheck.enabled";
     /** JVM argument {@code -Dapocbr.restart.enabled}; overrides the YAML restart-notifier setting. */
     public static final String RESTART_ENABLED_PROPERTY = "apocbr.restart.enabled";
-    /** JVM argument {@code -Dapocbr.restart.apiKey}; supplies the restart API credential. */
-    public static final String RESTART_API_KEY_PROPERTY = "apocbr.restart.apiKey";
     /** JVM argument {@code -Dapocbr.restart.url}; overrides the restart endpoint. */
     public static final String RESTART_URL_PROPERTY = "apocbr.restart.url";
-    /** JVM argument {@code -Dapocbr.bridge.serverKey}; shared fallback credential for agent APIs. */
-    public static final String BRIDGE_SERVER_KEY_PROPERTY = "apocbr.bridge.serverKey";
 
     /** PostgreSQL feature: JVM argument {@code -Dapocbr.postgres.enabled=true}. */
     public static final String POSTGRES_ENABLED_PROPERTY = "apocbr.postgres.enabled";
@@ -425,10 +429,6 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Telemetry endpoint environment override; takes precedence over its corresponding JVM property. */
     public static final String TELEMETRY_ENDPOINT_ENVIRONMENT = "APOCBR_TELEMETRY_ENDPOINT";
-    /** Telemetry API credential environment override; takes precedence over its corresponding JVM property. */
-    public static final String TELEMETRY_API_KEY_ENVIRONMENT = "APOCBR_TELEMETRY_API_KEY";
-    /** Restart API credential environment override, used before the shared bridge credential. */
-    public static final String RESTART_API_KEY_ENVIRONMENT = "PZMANAGER_MOD_UPDATE_TOKEN";
     /** Restart endpoint environment fallback, overridden by the corresponding JVM property. */
     public static final String RESTART_URL_ENVIRONMENT = "PZMANAGER_RESTART_URL";
 
@@ -460,8 +460,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     /** Server Lua feature: JVM argument {@code -Dapocbr.bridge.endpoint=...}; startup setting. */
     public static final String APOCBR_BRIDGE_ENDPOINT_PROPERTY = "apocbr.bridge.endpoint";
 
-    /** Server Lua feature: JVM argument {@code -Dapocbr.bridge.apiKey=...}; startup setting. */
-    public static final String APOCBR_BRIDGE_API_KEY_PROPERTY = "apocbr.bridge.apiKey";
+    /** Radio HTTP feature: JVM argument {@code -Dapocbr.bridge.radioServerKey=...}; public event scope. */
+    public static final String RADIO_SERVER_KEY_PROPERTY = "apocbr.bridge.radioServerKey";
 
     /** Server Lua feature: JVM argument {@code -Dapocbr.bridge.connectTimeoutMs=...}; startup setting. */
     public static final String APOCBR_BRIDGE_CONNECT_TIMEOUT_MS_PROPERTY = "apocbr.bridge.connectTimeoutMs";
@@ -477,22 +477,17 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Radio HTTP feature: endpoint environment override. */
     public static final String BRIDGE_ENDPOINT_ENVIRONMENT = "APOCBR_BRIDGE_ENDPOINT";
-    /** Radio HTTP feature: credential environment override. */
-    public static final String BRIDGE_API_KEY_ENVIRONMENT = "APOCBR_BRIDGE_API_KEY";
 
     /** Server Steam login redemption endpoint. Override with {@code -Dapocbr.steamLogin.redeemUrl=...}. */
     public static final String STEAM_LOGIN_REDEEM_URL_PROPERTY = "apocbr.steamLogin.redeemUrl";
-
-    /** Server-scoped backend integration credential. Set with {@code -Dapocbr.steamLogin.apiKey=...}. */
-    public static final String STEAM_LOGIN_API_KEY_PROPERTY = "apocbr.steamLogin.apiKey";
 
     public static String steamLoginRedeemUrl() {
         return systemProperty(STEAM_LOGIN_REDEEM_URL_PROPERTY,
             "https://plataforma.apocalipse.cloud/api/v1/client-menu/auth/redeem");
     }
 
-    public static String steamLoginApiKey() {
-        return systemProperty(STEAM_LOGIN_API_KEY_PROPERTY, "");
+    public static String apiKey() {
+        return systemProperty(API_KEY_PROPERTY, "");
     }
     /** Server Lua subsystem master switch; JVM argument {@code -Dapocbr.lua.enabled=false}. */
     public static final String LUA_ENABLED_PROPERTY = "apocbr.lua.enabled";

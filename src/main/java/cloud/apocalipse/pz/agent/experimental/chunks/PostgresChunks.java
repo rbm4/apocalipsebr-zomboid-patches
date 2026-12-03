@@ -30,13 +30,14 @@ public final class PostgresChunks {
             if (pending == null) {
                 loaded = PostgresChunkSquares.load(dataset, chunk, wx, wy);
             } else {
+                boolean awaitingUpgrade = ChunkDownloadAssembly.needsUpgrade(pending);
                 long started = System.nanoTime();
                 try {
                     loaded = chunk.LoadChunk(wx, wy, pending);
                 } finally {
                     LOAD_DECODE.finish(started);
                 }
-                if (loaded) PostgresChunkDownloads.loaded(chunk, false);
+                if (loaded) PostgresChunkDownloads.loaded(chunk, false, awaitingUpgrade);
             }
             if (!loaded) LOAD_FAILURES.increment();
             return loaded;
