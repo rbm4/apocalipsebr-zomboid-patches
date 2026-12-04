@@ -108,12 +108,12 @@ public final class ChunkObjectMutations {
     }
 
     private static void enqueue(UUID id, Pending pending) {
-        marks++;
+        if (ChunkPersistenceMetrics.VERBOSE) marks++;
         if (dirty.size() >= MAX_DIRTY && !dirty.containsKey(id)) {
             writer.recordGap();
             return;
         }
-        if (dirty.put(id, pending) != null) coalesced++;
+        if (dirty.put(id, pending) != null && ChunkPersistenceMetrics.VERBOSE) coalesced++;
     }
 
     public static void captureFrame() {

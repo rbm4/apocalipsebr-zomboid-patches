@@ -22,7 +22,18 @@ final class PlayerMetrics {
     void incomplete(List<String> issues){incompleteGraphs++;for(String issue:issues){String code=issue.matches("[A-Za-z0-9_]{1,100}")?issue:"UNSUPPORTED_STATE";if(incompleteReasons.size()>=64&&!incompleteReasons.containsKey(code))code="OTHER";add(incompleteReasons,code);}}
     void borrowed(long nanos,boolean failed){if(failed)borrowFailures.incrementAndGet();else leases.incrementAndGet();borrowNanos.addAndGet(nanos);maxBorrowNanos.accumulateAndGet(nanos,Math::max);}
     private long lastReport=System.nanoTime();
-    Connection connection(Connection delegate) {
+    Connection connection(PlayerDatabase.Connections connections) throws SQLException {
+        long started = System.nanoTime();
+        try {
+            Connection delegate = connections.open();
+            borrowed(System.nanoTime() - started, false);
+            return instrument(delegate);
+        } catch (SQLException failure) {
+            borrowed(System.nanoTime() - started, true);
+            throw failure;
+        }
+    }
+    private Connection instrument(Connection delegate) {
         class Transaction {boolean wrote;}
         Transaction tx=new Transaction();
         return (Connection)Proxy.newProxyInstance(Connection.class.getClassLoader(),new Class<?>[]{Connection.class},(proxy,method,args)->{

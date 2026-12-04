@@ -1,5 +1,6 @@
 package cloud.apocalipse.pz.agent.features.postgres;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration.PostgresSettings;
 import cloud.apocalipse.pz.agent.features.postgres.dictionary.DictionaryOrigin;
 import java.lang.reflect.*;
@@ -75,8 +76,13 @@ class PlayerJournalTest {
         var pool = new PostgresConnections(source, () -> { });
         PostgresRuntime.installForTest(new PostgresSettings(true, true, "jdbc:postgresql://fixture/unused", 1, 5000, 3000), pool);
         var operation = snapshot();
+        var reports = new AtomicInteger();
         try {
-            PlayerJournal.start(directory); UUID id = PlayerJournal.submit(operation);
+            PlayerJournal.start(directory, () -> {
+                reports.incrementAndGet();
+                return "";
+            });
+            UUID id = PlayerJournal.submit(operation);
             assertFalse(PlayerJournal.readable(operation.playerKey())); PlayerJournal.shutdown();
             PlayerJournal.start(directory); assertFalse(PlayerJournal.readable(operation.playerKey())); jdbc.online = true;
             PlayerJournal.drain();
@@ -85,6 +91,8 @@ class PlayerJournalTest {
             assertTrue(PlayerJournal.readable(operation.playerKey())); assertEquals(Set.of(id), jdbc.receipts);
             assertEquals(1, jdbc.writes.get(), "receipt must suppress the retry after a committed-but-unacknowledged transaction");
         } finally { PlayerJournal.shutdown(); PostgresRuntime.shutdown(); }
+        assertEquals(Boolean.getBoolean(AgentConfiguration.POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY), reports.get() > 0,
+            "the journal evaluates the verbose metrics supplier only when opted in");
     }
 
     @Test void restartArchivesTheRejectedHeadAndCommitsAllDurableSuccessorsInOrder() throws Exception {

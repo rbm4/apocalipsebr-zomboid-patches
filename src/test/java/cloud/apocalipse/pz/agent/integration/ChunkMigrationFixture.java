@@ -133,6 +133,7 @@ public final class ChunkMigrationFixture {
         child.put(AgentConfiguration.DICTIONARY_ENABLED_PROPERTY, "false");
         child.put(AgentConfiguration.PLAYER_ENABLED_PROPERTY, "false");
         child.put(AgentConfiguration.POSTGRES_CHUNKS_ENABLED_PROPERTY, "true");
+        child.put(AgentConfiguration.POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY, "true");
         child.put(AgentConfiguration.APOCBR_POSTGRES_SERVER_ID_PROPERTY, Integer.toString(SERVER_ID));
         child.put(AgentConfiguration.POSTGRES_URL_PROPERTY, engineUrl(runner));
         if (!usesManagerSchema(runner)) {

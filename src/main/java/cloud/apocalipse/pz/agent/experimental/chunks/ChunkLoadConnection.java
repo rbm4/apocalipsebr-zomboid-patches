@@ -30,7 +30,7 @@ public final class ChunkLoadConnection {
         Connection connection = LEASE.get();
         if (connection == null) return;
         LEASE.remove();
-        long started = System.nanoTime();
+        long started = ChunkPersistenceMetrics.measurementStart();
         try {
             connection.close();
         } catch (SQLException failure) {

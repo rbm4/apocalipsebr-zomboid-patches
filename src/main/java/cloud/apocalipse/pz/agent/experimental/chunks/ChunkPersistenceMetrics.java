@@ -1,5 +1,6 @@
 package cloud.apocalipse.pz.agent.experimental.chunks;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.features.postgres.PostgresRuntime;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -14,6 +15,7 @@ import java.util.concurrent.atomic.LongAdder;
 
 /** Process-lifetime counters sampled by the PostgreSQL journal heartbeat. */
 public final class ChunkPersistenceMetrics {
+    static final boolean VERBOSE = AgentConfiguration.postgresVerboseDiagnostics();
     static final Timing LOAD_READ = new Timing();
     static final Timing LOAD_DECODE = new Timing();
     static final Timing PENDING_COPY = new Timing();
@@ -23,17 +25,17 @@ public final class ChunkPersistenceMetrics {
     static final ReadStages LOAD = new ReadStages("chunkLoad");
     static final Timing LOAD_INDEX_WARM = new Timing();
     static final Timing LOAD_BATCH_QUERY = new Timing();
-    static final LongAdder LOAD_INDEX_SKIPS = new LongAdder();
-    static final LongAdder LOAD_BATCH_KEYS = new LongAdder();
-    static final LongAdder LOAD_BATCH_FAILURES = new LongAdder();
-    static final LongAdder LOAD_BATCH_INVALIDATED = new LongAdder();
+    static final Counter LOAD_INDEX_SKIPS = new Counter();
+    static final Counter LOAD_BATCH_KEYS = new Counter();
+    static final Counter LOAD_BATCH_FAILURES = new Counter();
+    static final Counter LOAD_BATCH_INVALIDATED = new Counter();
     static final ReadStages DOWNLOAD = new ReadStages("chunkDownload");
     static final Timing DOWNLOAD_NATIVE_QUERY = new Timing();
     static final Timing DOWNLOAD_BATCH_QUERY = new Timing();
     static final Timing DOWNLOAD_NATIVE_BATCH_QUERY = new Timing();
-    static final LongAdder DOWNLOAD_BATCH_KEYS = new LongAdder();
-    static final LongAdder DOWNLOAD_NATIVE_BATCH_KEYS = new LongAdder();
-    static final LongAdder DOWNLOAD_BATCH_FAILURES = new LongAdder();
+    static final Counter DOWNLOAD_BATCH_KEYS = new Counter();
+    static final Counter DOWNLOAD_NATIVE_BATCH_KEYS = new Counter();
+    static final Counter DOWNLOAD_BATCH_FAILURES = new Counter();
     static final Timing LOAD_RETURN = new Timing();
     static final Timing SAVE_BORROW = new Timing();
     static final Timing SAVE_RETURN = new Timing();
@@ -44,37 +46,39 @@ public final class ChunkPersistenceMetrics {
     static final Timing SAVE_BASELINE_PRUNE = new Timing();
     static final Timing SAVE_BASELINE_UPSERT = new Timing();
     static final Timing SAVE_BASELINE_BATCH = new Timing();
-    static final LongAdder LOAD_MISSES = new LongAdder();
-    static final LongAdder LOAD_FAILURES = new LongAdder();
-    static final LongAdder PENDING_HITS = new LongAdder();
-    static final LongAdder SAVE_COMMITS = new LongAdder();
-    static final LongAdder SAVE_FAILURES = new LongAdder();
-    static final LongAdder SAVE_DIFF_HITS = new LongAdder();
-    static final LongAdder SAVE_SQL_SKIPPED = new LongAdder();
-    static final LongAdder SAVE_SQUARE_ROWS_SENT = new LongAdder();
-    static final LongAdder SAVE_BATCH_COMMITS = new LongAdder();
-    static final LongAdder SAVE_BATCH_KEYS = new LongAdder();
-    static final LongAdder SAVE_BATCH_RETRIES = new LongAdder();
-    static final LongAdder SAVE_PENDING_BYTES = new LongAdder();
+    static final Counter LOAD_MISSES = new Counter();
+    static final Counter LOAD_FAILURES = new Counter();
+    static final Counter PENDING_HITS = new Counter();
+    static final Counter SAVE_COMMITS = new Counter();
+    static final Counter SAVE_FAILURES = new Counter();
+    static final Counter SAVE_DIFF_HITS = new Counter();
+    static final Counter SAVE_SQL_SKIPPED = new Counter();
+    static final Counter SAVE_SQUARE_ROWS_SENT = new Counter();
+    static final Counter SAVE_BATCH_COMMITS = new Counter();
+    static final Counter SAVE_BATCH_KEYS = new Counter();
+    static final Counter SAVE_BATCH_RETRIES = new Counter();
+    static final Counter SAVE_PENDING_BYTES = new Counter();
     static final AtomicInteger SAVE_BATCH_IN_FLIGHT = new AtomicInteger();
-    static final LongAdder BASELINE_ROWS = new LongAdder();
-    static final LongAdder BASELINE_DELETES = new LongAdder();
-    static final LongAdder DOWNLOAD_HITS = new LongAdder();
-    static final LongAdder DOWNLOAD_MISSES = new LongAdder();
-    static final LongAdder DOWNLOAD_FAILURES = new LongAdder();
+    static final Counter BASELINE_ROWS = new Counter();
+    static final Counter BASELINE_DELETES = new Counter();
+    static final Counter DOWNLOAD_HITS = new Counter();
+    static final Counter DOWNLOAD_MISSES = new Counter();
+    static final Counter DOWNLOAD_FAILURES = new Counter();
     private static volatile Queue<?> loadQueue, saveQueue;
-    private static volatile boolean enabled;
+    private static volatile boolean reportingChunks;
     static volatile long loadStarted, saveStarted;
     static int loadX, loadY, saveX, saveY;
 
     private ChunkPersistenceMetrics() {
     }
 
-    static void enable() { enabled = true; }
+    static void enable() { reportingChunks = VERBOSE; }
 
-    public static void bindLoadQueue(Queue<?> queue) { loadQueue = queue; }
+    public static long measurementStart() { return VERBOSE ? System.nanoTime() : 0; }
 
-    public static void bindSaveQueue(Queue<?> queue) { saveQueue = queue; }
+    public static void bindLoadQueue(Queue<?> queue) { if (VERBOSE) loadQueue = queue; }
+
+    public static void bindSaveQueue(Queue<?> queue) { if (VERBOSE) saveQueue = queue; }
 
     public static void pendingCopy(long started, boolean hit) {
         PENDING_COPY.finish(started);
@@ -82,7 +86,7 @@ public final class ChunkPersistenceMetrics {
     }
 
     public static String journalFields() {
-        if (!enabled) return "";
+        if (!reportingChunks) return "";
         var base = PostgresChunkSquares.stats();
         return "; chunkLoadQueuedCells=" + size(loadQueue) + "; chunkSaveQueuedTasks=" + size(saveQueue)
             + active("chunkLoad", loadStarted, loadX, loadY) + active("chunkSave", saveStarted, saveX, saveY)
@@ -146,12 +150,21 @@ public final class ChunkPersistenceMetrics {
         }
     }
 
+    static final class Counter {
+        private final LongAdder value = VERBOSE ? new LongAdder() : null;
+
+        void increment() { if (VERBOSE) value.increment(); }
+        void add(long amount) { if (VERBOSE) value.add(amount); }
+        long sum() { return VERBOSE ? value.sum() : 0; }
+    }
+
     static final class Timing {
-        private final LongAdder count = new LongAdder();
-        private final LongAdder total = new LongAdder();
-        private final LongAccumulator max = new LongAccumulator(Long::max, 0);
+        private final LongAdder count = VERBOSE ? new LongAdder() : null;
+        private final LongAdder total = VERBOSE ? new LongAdder() : null;
+        private final LongAccumulator max = VERBOSE ? new LongAccumulator(Long::max, 0) : null;
 
         void finish(long started) {
+            if (!VERBOSE) return;
             long elapsed = System.nanoTime() - started;
             count.increment();
             total.add(elapsed);
@@ -159,7 +172,7 @@ public final class ChunkPersistenceMetrics {
         }
 
         Connection borrow(int isolation) throws SQLException {
-            long started = System.nanoTime();
+            long started = measurementStart();
             try {
                 return isolation == Connection.TRANSACTION_NONE ? PostgresRuntime.borrowBackground()
                     : PostgresRuntime.borrowBackground(isolation);
@@ -169,33 +182,36 @@ public final class ChunkPersistenceMetrics {
         }
 
         Connection borrowChunkRead() throws SQLException {
-            long started = System.nanoTime();
+            long started = measurementStart();
             try { return PostgresRuntime.borrowChunkRead(); } finally { finish(started); }
         }
 
         Connection borrowChunkWrite() throws SQLException {
-            long started = System.nanoTime();
+            long started = measurementStart();
             try { return PostgresRuntime.borrowChunkWrite(); } finally { finish(started); }
         }
 
         ResultSet query(PreparedStatement statement) throws SQLException {
-            long started = System.nanoTime();
+            long started = measurementStart();
             try { return statement.executeQuery(); } finally { finish(started); }
         }
 
         int update(PreparedStatement statement) throws SQLException {
-            long started = System.nanoTime();
+            long started = measurementStart();
             try { return statement.executeUpdate(); } finally { finish(started); }
         }
 
         int[] batch(PreparedStatement statement) throws SQLException {
-            long started = System.nanoTime();
+            long started = measurementStart();
             try { return statement.executeBatch(); } finally { finish(started); }
         }
 
         String fields(String prefix) {
-            return "; " + prefix + "Count=" + count.sum() + "; " + prefix + "Ms=" + millis(total.sum())
-                + "; " + prefix + "MaxMs=" + millis(max.get());
+            long calls = VERBOSE ? count.sum() : 0;
+            long totalNanos = VERBOSE ? total.sum() : 0;
+            long maxNanos = VERBOSE ? max.get() : 0;
+            return "; " + prefix + "Count=" + calls + "; " + prefix + "Ms=" + millis(totalNanos)
+                + "; " + prefix + "MaxMs=" + millis(maxNanos);
         }
     }
 
@@ -204,6 +220,7 @@ public final class ChunkPersistenceMetrics {
         private volatile long changed, skipped, unknown;
 
         void committed(int[] counts) {
+            if (!VERBOSE) return;
             long changedRows = 0, skippedEntries = 0, unknownEntries = 0;
             for (int count : counts) {
                 if (count > 0) changedRows += count;

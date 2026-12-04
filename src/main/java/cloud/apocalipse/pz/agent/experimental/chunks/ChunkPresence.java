@@ -15,7 +15,7 @@ final class ChunkPresence {
     private ChunkPresence() { }
 
     static void initialize(String dataset) {
-        long started = System.nanoTime();
+        long started = ChunkPersistenceMetrics.measurementStart();
         try {
             index = readIndex(dataset);
         } catch (SQLException failure) {

@@ -209,7 +209,7 @@ final class PlayerCapture {
             if(target==null)target=ownedIds.get(reference.target());
             Row row=rows.get(reference.row());
             if(target==null){
-                externalRefsSkipped.incrementAndGet();
+                if (AgentConfiguration.postgresVerboseDiagnostics()) externalRefsSkipped.incrementAndGet();
                 rows.set(reference.row(),row.with("value_kind","null"));
             } else rows.set(reference.row(),row.with("reference_object_id",target));
         }
@@ -306,7 +306,7 @@ final class PlayerCapture {
             // Native IsoPlayer.save writes indexOf(savedInventoryItems), i.e. -1 for
             // unreachable hand/worn pointers; load ignores that link. Never invent
             // ownership, or bind a different object just because its native ID matches.
-            equipmentRefsSkipped.incrementAndGet();
+            if (AgentConfiguration.postgresVerboseDiagnostics()) equipmentRefsSkipped.incrementAndGet();
             long now=System.nanoTime(),last=lastEquipmentWarning.get();
             if(zombie.network.GameServer.server&&(last==0||now-last>=30_000_000_000L)&&lastEquipmentWarning.compareAndSet(last,now)) {
                 int nativeId=number(get(item,"id"));
@@ -346,7 +346,7 @@ final class PlayerCapture {
             // Projection order is inventory order, descending into bags/attachments in place.
             // Do not alias this distinct object to the retained item, overwrite its state,
             // or traverse a rejected bag/weapon's children into the retained ownership tree.
-            duplicateItemsSkipped.incrementAndGet();
+            if (AgentConfiguration.postgresVerboseDiagnostics()) duplicateItemsSkipped.incrementAndGet();
             long now=System.nanoTime(),last=lastDuplicateWarning.get();
             if(zombie.network.GameServer.server&&(last==0||now-last>=30_000_000_000L)&&lastDuplicateWarning.compareAndSet(last,now))
                 zombie.debug.DebugLog.log("[ApocBR][PlayerRelational] DUPLICATE_NATIVE_ITEM_SKIPPED; nativeItemId="+nativeId

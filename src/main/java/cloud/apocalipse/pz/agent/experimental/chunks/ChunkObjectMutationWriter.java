@@ -52,7 +52,7 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
 
     void offer(Change change) {
         if (closing || !queue.offer(change)) dropped.incrementAndGet();
-        else accepted++;
+        else if (ChunkPersistenceMetrics.VERBOSE) accepted++;
     }
 
     void recordGap() {
@@ -77,7 +77,6 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
                     Change first = queue.poll(100, TimeUnit.MILLISECONDS);
                     if (first == null) continue;
                     batch.add(first);
-                    inFlight = batch.size();
                     long deadline = System.nanoTime() + BATCH_NANOS;
                     while (batch.size() < BATCH_SIZE) {
                         long remaining = deadline - System.nanoTime();
@@ -85,16 +84,16 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
                             ? queue.poll() : queue.poll(remaining, TimeUnit.NANOSECONDS);
                         if (next == null) break;
                         batch.add(next);
-                        inFlight = batch.size();
                     }
+                    if (ChunkPersistenceMetrics.VERBOSE) inFlight = batch.size();
                 }
                 try {
                     write(batch);
-                    committed += batch.size();
+                    if (ChunkPersistenceMetrics.VERBOSE) committed += batch.size();
                     batch.clear();
-                    inFlight = 0;
+                    if (ChunkPersistenceMetrics.VERBOSE) inFlight = 0;
                 } catch (SQLException | RuntimeException failure) {
-                    retries++;
+                    if (ChunkPersistenceMetrics.VERBOSE) retries++;
                     long now = System.nanoTime();
                     if (nextFailureLog == 0 || now - nextFailureLog >= 0) {
                         String state = failure instanceof SQLException sql ? sql.getSQLState() : null;
@@ -108,8 +107,13 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } finally {
-            System.out.println("[ApocBR-Agent][ChunkObjects] committed=" + committed
-                + " dropped=" + dropped.get() + " uncommitted=" + (inFlight + queue.size()));
+            int uncommitted = batch.size() + queue.size();
+            if (ChunkPersistenceMetrics.VERBOSE) {
+                System.out.println("[ApocBR-Agent][ChunkObjects] committed=" + committed
+                    + " dropped=" + dropped.get() + " uncommitted=" + uncommitted);
+            } else if (dropped.get() != 0 || uncommitted != 0) {
+                System.err.println("[ApocBR-Agent][ChunkObjects] dropped=" + dropped.get() + " uncommitted=" + uncommitted);
+            }
         }
     }
 
@@ -131,7 +135,7 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
                 query.addBatch();
             }
             int[] results = batchSql.batch(query);
-            long committing = System.nanoTime();
+            long committing = ChunkPersistenceMetrics.measurementStart();
             try { connection.commit(); } finally { commit.finish(committing); }
             dbChanges.committed(results);
         }

@@ -104,16 +104,16 @@ public final class ChunkSaveDispatch {
                 for (var item : batch) {
                     if (item.previous() != null) item.previous().join();
                 }
-                SAVE_BATCH_IN_FLIGHT.incrementAndGet();
+                if (VERBOSE) SAVE_BATCH_IN_FLIGHT.incrementAndGet();
                 try {
                     ChunkSaveBatch.persist(batch.stream().map(Pending::snapshot).toList());
                 } finally {
-                    SAVE_BATCH_IN_FLIGHT.decrementAndGet();
+                    if (VERBOSE) SAVE_BATCH_IN_FLIGHT.decrementAndGet();
                 }
             } finally {
                 for (var item : batch) {
                     pending.remove(item.snapshot().key(), item);
-                    SAVE_PENDING_BYTES.add(-item.snapshot().bytes());
+                    if (VERBOSE) SAVE_PENDING_BYTES.add(-item.snapshot().bytes());
                     item.ready().complete(null);
                 }
                 finished.complete(null);

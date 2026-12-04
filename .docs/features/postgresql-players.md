@@ -103,13 +103,18 @@ source server. Cross-server loading of generic payloads remains outside this
 contract. If encoding fails, the live save retains the last committed inventory
 and logs the failure while applying independent character changes.
 
-Progress and health reports are limited to one every 30 seconds during a steady
-state. The worker also logs startup, the first retry and recovery immediately.
-Reports include shared Hikari active, idle, total and waiting counts, and reuse
-the relational player's transaction, JDBC-call and changed-row metrics. These
-relational metrics cover initial and live graph writes. The pool gauges cover all
-users of the shared pool. Gathering metrics adds no database queries. A shutdown
-drain reports its starting, completed or timed-out backlog separately.
+Verbose persistence diagnostics are off by default. Set
+`-Dapocbr.postgres.verboseDiagnostics=true` on the server JVM at startup to
+collect and print the detailed player and chunk heartbeat at most once every
+30 seconds in steady state. In this mode the relational player path instruments
+JDBC calls and reports transaction, call, and changed-row metrics for initial
+and live graph writes. The heartbeat's Hikari gauges cover the shared pool.
+Collecting these metrics adds no database queries.
+
+The player journal logs startup, the first retry, recovery and shutdown drain
+outcomes in both modes. Repeated retry reports remain rate limited. The
+readiness probe and journal replay run in both modes. Server and Lua telemetry
+have their own settings.
 
 Creating a replacement while a dead character still occupies the slot first
 journals the final relational graph and the native mirror. After durable capture,

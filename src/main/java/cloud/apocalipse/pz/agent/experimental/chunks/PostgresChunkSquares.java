@@ -12,7 +12,6 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.BitSet;
-import java.util.concurrent.atomic.AtomicLong;
 import zombie.iso.IsoChunk;
 import zombie.iso.IsoGridSquare;
 import zombie.network.ClientChunkRequest;
@@ -29,10 +28,10 @@ public final class PostgresChunkSquares {
     private static final Semaphore LAYOUT_SLOTS = new Semaphore(MAX_PENDING_LAYOUTS);
     private static final ThreadLocal<Spans> CAPTURE = new ThreadLocal<>();
     private static final ThreadLocal<Spans> SCRATCH = ThreadLocal.withInitial(Spans::new);
-    private static final AtomicLong NATIVE_LOADS = new AtomicLong();
-    private static final AtomicLong SQUARE_LOADS = new AtomicLong();
-    private static final AtomicLong PUBLISHED = new AtomicLong();
-    private static final AtomicLong REJECTED = new AtomicLong();
+    private static final ChunkPersistenceMetrics.Counter NATIVE_LOADS = new ChunkPersistenceMetrics.Counter();
+    private static final ChunkPersistenceMetrics.Counter SQUARE_LOADS = new ChunkPersistenceMetrics.Counter();
+    private static final ChunkPersistenceMetrics.Counter PUBLISHED = new ChunkPersistenceMetrics.Counter();
+    private static final ChunkPersistenceMetrics.Counter REJECTED = new ChunkPersistenceMetrics.Counter();
 
     private PostgresChunkSquares() { }
 
@@ -44,7 +43,7 @@ public final class PostgresChunkSquares {
     record Delta(BitSet changed, boolean removed) { }
     record Publication(boolean refreshed, int rows, int deleted, PostgresChunkDownloads.Published target) {
         void committed() {
-            if (refreshed) PUBLISHED.incrementAndGet();
+            if (refreshed) PUBLISHED.increment();
             ChunkPersistenceMetrics.BASELINE_ROWS.add(rows);
             ChunkPersistenceMetrics.BASELINE_DELETES.add(deleted);
             if (target != null) target.checkpointPublished();
@@ -52,12 +51,12 @@ public final class PostgresChunkSquares {
     }
 
     public static Stats stats() {
-        return new Stats(NATIVE_LOADS.get(), SQUARE_LOADS.get(), PUBLISHED.get(), REJECTED.get());
+        return new Stats(NATIVE_LOADS.sum(), SQUARE_LOADS.sum(), PUBLISHED.sum(), REJECTED.sum());
     }
 
     static boolean load(String dataset, IsoChunk chunk, int wx, int wy) throws IOException {
         Read result;
-        long reading = System.nanoTime();
+        long reading = ChunkPersistenceMetrics.measurementStart();
         try {
             result = ChunkLoadBatch.read(dataset, wx, wy);
         } catch (SQLException failure) {
@@ -66,10 +65,10 @@ public final class PostgresChunkSquares {
             ChunkPersistenceMetrics.LOAD_READ.finish(reading);
         }
         if (result != null) {
-            if (result.fromSquares()) SQUARE_LOADS.incrementAndGet();
-            else NATIVE_LOADS.incrementAndGet();
+            if (result.fromSquares()) SQUARE_LOADS.increment();
+            else NATIVE_LOADS.increment();
         }
-        long decoding = System.nanoTime();
+        long decoding = ChunkPersistenceMetrics.measurementStart();
         ByteBuffer payload = result == null ? null : result.bytes();
         boolean awaitingUpgrade = ChunkDownloadAssembly.needsUpgrade(payload);
         boolean loaded;
@@ -111,7 +110,7 @@ public final class PostgresChunkSquares {
         long order = ChunkCaptureOrder.next();
         var target = PostgresChunkDownloads.publication(chunk);
         CAPTURE.set(spans);
-        long started = System.nanoTime();
+        long started = ChunkPersistenceMetrics.measurementStart();
         try {
             chunk.SaveLoadedChunk(request, crc);
             ByteBuffer bytes = request.bb;
@@ -168,7 +167,7 @@ public final class PostgresChunkSquares {
         try {
             return publishBaseline(connection, dataset, wx, wy, layout, bytes, revision, delta);
         } catch (SQLException failure) {
-            REJECTED.incrementAndGet();
+            REJECTED.increment();
             throw failure;
         }
     }
@@ -232,7 +231,7 @@ public final class PostgresChunkSquares {
                     byte[] prefix = row.getBytes(3);
                     if (prefix == null) return new Read(checked(row.getBytes(2), wx, wy), false);
                     revision = row.getLong(5);
-                    long started = System.nanoTime();
+                    long started = ChunkPersistenceMetrics.measurementStart();
                     try {
                         ByteBuffer assembled = ChunkDownloadAssembly.assemble(row, prefix, row.getBytes(4),
                             row.getLong(6), row.getBoolean(7), row.getInt(8));
@@ -241,7 +240,7 @@ public final class PostgresChunkSquares {
                         stages.assembly.finish(started);
                     }
                 }
-                REJECTED.incrementAndGet();
+                REJECTED.increment();
                 try (var fallback = connection.prepareStatement("""
                          SELECT payload FROM apocbr_world.map_chunks
                          WHERE dataset = ? AND wx = ? AND wy = ? AND revision = ?
@@ -325,8 +324,10 @@ public final class PostgresChunkSquares {
 
     private static int writeSquareBatch(PreparedStatement record) throws SQLException {
         // INSERT ... SELECT prevents pgJDBC batch rewriting from obscuring the affected row counts.
+        int[] counts = ChunkPersistenceMetrics.SAVE_BASELINE_BATCH.batch(record);
+        if (!ChunkPersistenceMetrics.VERBOSE) return 0;
         int written = 0;
-        for (int count : ChunkPersistenceMetrics.SAVE_BASELINE_BATCH.batch(record)) {
+        for (int count : counts) {
             if (count > 0) written += count;
         }
         return written;

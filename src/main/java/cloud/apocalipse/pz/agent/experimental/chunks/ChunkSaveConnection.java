@@ -32,14 +32,14 @@ public final class ChunkSaveConnection {
         Lease lease = LEASE.get();
         if (lease == null) return;
         LEASE.remove();
-        long started = System.nanoTime();
+        long started = ChunkPersistenceMetrics.measurementStart();
         try {
             lease.connection.close();
         } catch (SQLException failure) {
             System.err.println("[ApocBR-Agent][PostgresChunks] Save connection return failed; SQLState="
                 + PostgresChunks.sqlState(failure));
         } finally {
-            MAX_OBSERVED_WRITES.accumulateAndGet(lease.writes, Math::max);
+            if (ChunkPersistenceMetrics.VERBOSE) MAX_OBSERVED_WRITES.accumulateAndGet(lease.writes, Math::max);
             ChunkPersistenceMetrics.SAVE_RETURN.finish(started);
         }
     }

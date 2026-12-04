@@ -1,9 +1,13 @@
 package cloud.apocalipse.pz.agent.experimental.chunks;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import java.lang.reflect.Proxy;
 import java.net.JarURLConnection;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.sql.PreparedStatement;
 import java.sql.Types;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
 import javax.sql.rowset.RowSetMetaDataImpl;
 import javax.sql.rowset.RowSetProvider;
@@ -44,6 +48,24 @@ class PostgresChunkHookTest {
             byte[] unsupported = ByteBuffer.allocate(32).put((byte) 0).putInt(254).array();
             assertNull(ChunkDownloadAssembly.assemble(rows, unsupported, new byte[0], square.length, true, 1));
         }
+    }
+
+    @Test void diagnosticTimingAndCountersDoNotControlJdbcExecution() throws Exception {
+        boolean verbose = Boolean.getBoolean(AgentConfiguration.POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY);
+        var timing = new ChunkPersistenceMetrics.Timing();
+        var counter = new ChunkPersistenceMetrics.Counter();
+        var calls = new AtomicInteger();
+        var statement = (PreparedStatement) Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[] {PreparedStatement.class}, (proxy, method, args) -> {
+                assertEquals("executeUpdate", method.getName());
+                calls.incrementAndGet();
+                return 3;
+            });
+
+        counter.add(timing.update(statement));
+        assertEquals(1, calls.get());
+        assertEquals(verbose ? 3 : 0, counter.sum());
+        assertTrue(timing.fields("update").startsWith("; updateCount=" + (verbose ? 1 : 0) + ";"));
     }
 
     @Test void postgresChunkHooksMatchOriginalArchive() throws Exception {

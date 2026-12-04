@@ -15,6 +15,13 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
         return Boolean.parseBoolean(systemProperty(BEYOND_MASTERY_ENABLED, "true"));
     }
 
+    /** PostgreSQL persistence diagnostics. Enable with {@code -Dapocbr.postgres.verboseDiagnostics=true}. */
+    public static final String POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY = "apocbr.postgres.verboseDiagnostics";
+    private static final boolean POSTGRES_VERBOSE_DIAGNOSTICS =
+        Boolean.parseBoolean(systemProperty(POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY, "false"));
+
+    public static boolean postgresVerboseDiagnostics() { return POSTGRES_VERBOSE_DIAGNOSTICS; }
+
     /** Per-kind scheduler callback timing. Enable with {@code -Dapocbr.telemetry.movingObjects.enabled=true}. */
     public static final String MOVING_OBJECT_TELEMETRY_PROPERTY = "apocbr.telemetry.movingObjects.enabled";
 

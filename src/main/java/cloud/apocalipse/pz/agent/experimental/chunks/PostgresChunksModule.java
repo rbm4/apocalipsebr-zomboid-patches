@@ -152,7 +152,7 @@ public final class PostgresChunksModule implements AgentModule {
 
     public static class PendingCopy {
         @Advice.OnMethodEnter
-        public static long enter() { return System.nanoTime(); }
+        public static long enter() { return ChunkPersistenceMetrics.measurementStart(); }
 
         @Advice.OnMethodExit
         public static void exit(@Advice.Enter long started, @Advice.Argument(0) int x, @Advice.Argument(1) int y,

@@ -95,7 +95,7 @@ final class ChunkReadBatch {
                         byte[] nativeBytes = rows.getBytes(2);
                         payload = nativeBytes == null ? null : ByteBuffer.wrap(nativeBytes);
                     } else {
-                        long started = System.nanoTime();
+                        long started = ChunkPersistenceMetrics.measurementStart();
                         try {
                             payload = ChunkDownloadAssembly.assemble(rows, prefix, rows.getBytes(4),
                                 rows.getLong(6), rows.getBoolean(7), rows.getInt(8));

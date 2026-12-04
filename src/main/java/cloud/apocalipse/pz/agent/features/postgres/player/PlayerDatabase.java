@@ -26,17 +26,25 @@ final class PlayerDatabase {
         Receipt { aliases=Map.copyOf(aliases); }
     }
     private final Connections connections;
-    private final PlayerMetrics sqlMetrics=new PlayerMetrics();
-    PlayerDatabase(Connections connections) { this.connections=()->{
-        long started=System.nanoTime();
-        try{Connection raw=connections.open();sqlMetrics.borrowed(System.nanoTime()-started,false);return sqlMetrics.connection(raw);}
-        catch(SQLException failure){sqlMetrics.borrowed(System.nanoTime()-started,true);throw failure;}
-    }; }
+    private final PlayerMetrics sqlMetrics;
+
+    PlayerDatabase(Connections connections) {
+        sqlMetrics = AgentConfiguration.postgresVerboseDiagnostics() ? new PlayerMetrics() : null;
+        this.connections = sqlMetrics == null ? connections : () -> sqlMetrics.connection(connections);
+    }
     static UUID named(String value) { return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8)); }
     private record Cached(UUID head,long revision,Map<PlayerDelta.Key,PlayerCapture.Row> rows,long bytes) {}
     private final Map<UUID,Cached> cache=new LinkedHashMap<>(16,.75f,true);
     private long cacheBytes,cacheMisses,createdRows,updatedRows,deletedRows,unchangedGraphs;
-    String mutationMetrics(){return sqlMetrics.report(System.nanoTime())+"; deltaCreated="+createdRows+"; deltaUpdated="+updatedRows+"; deltaDeleted="+deletedRows+"; unchangedGraphs="+unchangedGraphs+"; cacheMisses="+cacheMisses+"; cacheBytes="+cacheBytes+"; equipmentRefsSkipped="+PlayerCapture.skippedEquipmentReferences()+"; duplicateItemsSkipped="+PlayerCapture.skippedDuplicateItems()+"; externalRefsSkipped="+PlayerCapture.skippedExternalReferences()+"; nativeIdChanges="+PlayerSnapshot.nativeIdChanges();}
+    String mutationMetrics() {
+        if (sqlMetrics == null) return "";
+        return sqlMetrics.report(System.nanoTime()) + "; deltaCreated=" + createdRows + "; deltaUpdated=" + updatedRows
+            + "; deltaDeleted=" + deletedRows + "; unchangedGraphs=" + unchangedGraphs + "; cacheMisses=" + cacheMisses
+            + "; cacheBytes=" + cacheBytes + "; equipmentRefsSkipped=" + PlayerCapture.skippedEquipmentReferences()
+            + "; duplicateItemsSkipped=" + PlayerCapture.skippedDuplicateItems()
+            + "; externalRefsSkipped=" + PlayerCapture.skippedExternalReferences()
+            + "; nativeIdChanges=" + PlayerSnapshot.nativeIdChanges();
+    }
     private static final long CACHE_LIMIT=Math.max(1,Math.min(512,AgentConfiguration.playerMutationCacheMiB()))*1024*1024;
     PlayerCapture.Graph projectLive(PlayerMutations.Batch batch)throws SQLException {
         Map<Integer,UUID> aliases=new HashMap<>();var ids=PlayerSnapshot.nativeItemIds(batch.snapshot());
@@ -198,7 +206,9 @@ final class PlayerDatabase {
                     }
                     if(candidate.newLife()!=null)deletePreviousLives(connection,slotId,graph.character(),deadline);
                 }
-                connection.commit();sqlMetrics.imported(graph.rows().size());return true;
+                connection.commit();
+                if (sqlMetrics != null) sqlMetrics.imported(graph.rows().size());
+                return true;
             } catch(SQLException|RuntimeException error) {
                 try{connection.rollback();}catch(SQLException ignored){}
                 throw error;
@@ -240,7 +250,7 @@ final class PlayerDatabase {
         if(graph!=null&&!graph.character().equals(batch.character()))throw new SQLException("Live graph life mismatch","40001");
         boolean retainInventory=graph!=null&&graph.canRetainInventory();
         if(graph!=null&&!graph.issues().isEmpty()){
-            sqlMetrics.incomplete(graph.issues());
+            if(sqlMetrics!=null)sqlMetrics.incomplete(graph.issues());
             if(!retainInventory)PlayerCapture.requireComplete(graph,"live_fields");
         }
         Candidate candidate=batch.candidate();
@@ -278,10 +288,21 @@ final class PlayerDatabase {
                 List<PlayerDelta.Change> changes=null;
                 if(graph!=null) {
                     if(cached!=null&&cached.head.equals(head)&&cached.revision==revision)baseline=cached.rows;
-                    else {cacheMisses++;baseline=PlayerDelta.load(connection,head,deadline);}
+                    else {
+                        if (sqlMetrics != null) cacheMisses++;
+                        baseline = PlayerDelta.load(connection, head, deadline);
+                    }
                     updated=retainInventory?PlayerDelta.retainInventory(baseline,graph.rows()):PlayerDelta.index(graph.rows());
                     changes=PlayerDelta.diff(baseline,updated);
-                    if(changes.isEmpty()&&batch.fields().isEmpty()){connection.commit();sqlMetrics.changed(batch,List.of());unchangedGraphs++;remember(character,head,revision,updated,retainInventory?PlayerDelta.retainedBytes(updated):graph.bytes());return true;}
+                    if (changes.isEmpty() && batch.fields().isEmpty()) {
+                        connection.commit();
+                        if (sqlMetrics != null) {
+                            sqlMetrics.changed(batch, List.of());
+                            unchangedGraphs++;
+                        }
+                        remember(character, head, revision, updated, retainInventory ? PlayerDelta.retainedBytes(updated) : graph.bytes());
+                        return true;
+                    }
                 }
                 if(!"live_fields".equals(reason)) {
                     UUID live=UUID.randomUUID();
@@ -341,9 +362,16 @@ final class PlayerDatabase {
                 try(PreparedStatement update=statement(connection,"UPDATE player_rel.character_head SET snapshot_id=?,revision=revision+1,published_at=CURRENT_TIMESTAMP WHERE character_id=? AND revision=?")) {
                     update.setObject(1,head);update.setObject(2,character);update.setLong(3,revision);if(update.executeUpdate()!=1)throw new SQLException("Stale live head","40001");
                 }
-                connection.commit();sqlMetrics.changed(batch,changes,baseline,updated);
+                connection.commit();
+                if (sqlMetrics != null) {
+                    sqlMetrics.changed(batch, changes, baseline, updated);
+                    if (changes != null) for (var change : changes) {
+                        if (change.before() == null) createdRows++;
+                        else if (change.after() == null) deletedRows++;
+                        else updatedRows++;
+                    }
+                }
                 // Update only after commit. A rollback must leave the comparison baseline unchanged.
-                if(changes!=null)for(var change:changes){if(change.before()==null)createdRows++;else if(change.after()==null)deletedRows++;else updatedRows++;}
                 if(graph!=null||cached!=null&&cached.revision==revision&&cached.head.equals(head)) {
                     var next=updated!=null?new LinkedHashMap<>(updated):new LinkedHashMap<>(cached.rows);
                     for(var field:batch.fields().entrySet()) {

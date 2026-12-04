@@ -49,7 +49,7 @@ final class ChunkSaveBatch {
     private ChunkSaveBatch() { }
 
     static void persist(List<ChunkSaveDispatch.Snapshot> snapshots) {
-        long started = System.nanoTime();
+        long started = measurementStart();
         var work = new ArrayList<Work>(snapshots.size());
         for (var snapshot : snapshots) {
             var previous = ChunkCheckpointCache.get(snapshot.key());
@@ -106,7 +106,7 @@ final class ChunkSaveBatch {
             rows = writeSquares(connection, dataset, refreshed);
             deleted = prune(connection, dataset,
                 refreshed.stream().filter(item -> item.delta == null || item.delta.removed()).toList());
-            long started = System.nanoTime();
+            long started = measurementStart();
             try {
                 connection.commit();
             } catch (SQLException failure) {
@@ -117,7 +117,7 @@ final class ChunkSaveBatch {
                 COMMIT.finish(started);
             }
         } catch (SQLException failure) {
-            long started = System.nanoTime();
+            long started = measurementStart();
             try {
                 connection.rollback();
             } catch (SQLException rollbackFailure) {

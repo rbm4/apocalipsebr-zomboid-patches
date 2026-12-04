@@ -22,16 +22,18 @@ public final class PostgresChunks {
     }
 
     public static boolean loadChunk(IsoChunk chunk, int wx, int wy, ByteBuffer pending) throws IOException {
-        loadX = wx;
-        loadY = wy;
-        loadStarted = System.nanoTime();
+        if (VERBOSE) {
+            loadX = wx;
+            loadY = wy;
+            loadStarted = measurementStart();
+        }
         try {
             boolean loaded;
             if (pending == null) {
                 loaded = PostgresChunkSquares.load(dataset, chunk, wx, wy);
             } else {
                 boolean awaitingUpgrade = ChunkDownloadAssembly.needsUpgrade(pending);
-                long started = System.nanoTime();
+                long started = measurementStart();
                 try {
                     loaded = chunk.LoadChunk(wx, wy, pending);
                 } finally {
@@ -46,7 +48,7 @@ public final class PostgresChunks {
             ChunkLoadConnection.release();
             throw failure;
         } finally {
-            loadStarted = 0;
+            if (VERBOSE) loadStarted = 0;
         }
     }
 
@@ -111,10 +113,12 @@ public final class PostgresChunks {
     public static void writeChunk(Object request) throws IOException {
         var chunk = (ClientChunkRequest.Chunk) request;
         if (ChunkSaveDispatch.submit(chunk)) return;
-        saveX = chunk.wx;
-        saveY = chunk.wy;
-        long started = System.nanoTime();
-        saveStarted = started;
+        long started = measurementStart();
+        if (VERBOSE) {
+            saveX = chunk.wx;
+            saveY = chunk.wy;
+            saveStarted = started;
+        }
         boolean saved = false;
         boolean wrote = true;
         try {
@@ -127,12 +131,12 @@ public final class PostgresChunks {
                 ChunkSaveConnection.release();
             }
             if (wrote) SAVE.finish(started);
-            saveStarted = 0;
+            if (VERBOSE) saveStarted = 0;
         }
     }
 
     static void retryDetached(ChunkSaveDispatch.Snapshot snapshot) throws IOException {
-        long started = System.nanoTime();
+        long started = measurementStart();
         boolean wrote = true;
         try {
             wrote = persist(snapshot.x(), snapshot.y(), ByteBuffer.wrap(snapshot.payload()), snapshot.layout());
@@ -170,7 +174,7 @@ public final class PostgresChunks {
             long revision = same ? 0 : writeNative(connection, wx, wy, payload);
             var publication = PostgresChunkSquares.publish(connection, dataset, wx, wy, layout,
                 payload, revision, delta);
-            long committing = System.nanoTime();
+            long committing = measurementStart();
             try {
                 connection.commit();
             } catch (SQLException failure) {
@@ -192,7 +196,7 @@ public final class PostgresChunks {
         } catch (SQLException failure) {
             IOException error = unavailable("write", wx, wy, failure);
             if (connection != null) {
-                long rollback = System.nanoTime();
+                long rollback = measurementStart();
                 try {
                     connection.rollback();
                 } catch (SQLException rollbackFailure) {

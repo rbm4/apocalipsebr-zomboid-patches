@@ -486,11 +486,11 @@ final class PlayerSnapshot {
                 UUID id=seen==null?UUID.randomUUID():seen.id!=null?seen.id:aliases.getOrDefault(seen.nativeId,PlayerDatabase.named("item:"+character+":"+seen.nativeId));
                 Node node=(Node)copy.copies.get(item);if(node==null)throw new IllegalStateException("Missing owned snapshot item");
                 copy.charge(64);node.persistentItemId=id;next.add(new Seen(new java.lang.ref.WeakReference<>(item),nativeId,id));
-                if(seen!=null&&seen.nativeId!=nativeId)changed++;
+                if(AgentConfiguration.postgresVerboseDiagnostics()&&seen!=null&&seen.nativeId!=nativeId)changed++;
             }
             // A successful detached capture ends every absent lifecycle, even if later coalesced.
             previous=List.copyOf(next);
-            nativeIdChanges.addAndGet(changed);
+            if(AgentConfiguration.postgresVerboseDiagnostics())nativeIdChanges.addAndGet(changed);
         }
     }
     /** Inventory ownership only: equipment/mod-data references never add owners. */

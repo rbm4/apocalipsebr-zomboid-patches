@@ -1,6 +1,8 @@
 package cloud.apocalipse.pz.agent.experimental.chunks;
 
 import cloud.apocalipse.pz.agent.features.postgres.PlayerJournal;
+import static cloud.apocalipse.pz.agent.experimental.chunks.ChunkPersistenceMetrics.VERBOSE;
+import static cloud.apocalipse.pz.agent.experimental.chunks.ChunkPersistenceMetrics.measurementStart;
 import cloud.apocalipse.pz.agent.features.postgres.PostgresRuntime;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -42,7 +44,7 @@ public final class ChunkSquareMutations {
     private static final ChunkPersistenceMetrics.Timing BATCH = new ChunkPersistenceMetrics.Timing();
     private static final ChunkPersistenceMetrics.Timing COMMIT = new ChunkPersistenceMetrics.Timing();
     private static final ChunkPersistenceMetrics.BatchChanges DB_CHANGES = new ChunkPersistenceMetrics.BatchChanges();
-    private static final SquarePayloadSample PAYLOAD_SAMPLE = new SquarePayloadSample();
+    private static final SquarePayloadSample PAYLOAD_SAMPLE = VERBOSE ? new SquarePayloadSample() : null;
 
     private static String dataset;
     private static Thread worker;
@@ -94,7 +96,7 @@ public final class ChunkSquareMutations {
             + "; chunkSquareGaps=" + gaps + "; chunkSquareDirtyAfterFrame=" + dirtyAfterFrame
             + "; chunkSquareMaxDirtyAtFrameStart=" + maxDirtyAtFrameStart
             + BORROW.fields("chunkSquareBorrow") + BATCH.fields("chunkSquareBatchSql")
-            + COMMIT.fields("chunkSquareCommit") + DB_CHANGES.fields("chunkSquare") + PAYLOAD_SAMPLE.fields();
+            + COMMIT.fields("chunkSquareCommit") + DB_CHANGES.fields("chunkSquare") + (VERBOSE ? PAYLOAD_SAMPLE.fields() : "");
     }
 
     static void initialize(String configuredDataset) {
@@ -128,11 +130,12 @@ public final class ChunkSquareMutations {
         if (square == null) return;
         if (removalSize(square, corpse) < before) {
             mark(square, corpse ? "removeCorpse" : "removeFromSquare");
-        } else if (corpse) {
-            corpseRemovalsSkipped++;
-        } else if (!(object instanceof IsoDeadBody)) {
-            if (object instanceof IsoMovingObject) movingRemovalsSkipped++;
-            else objectRemovalsSkipped++;
+        } else if (VERBOSE) {
+            if (corpse) corpseRemovalsSkipped++;
+            else if (!(object instanceof IsoDeadBody)) {
+                if (object instanceof IsoMovingObject) movingRemovalsSkipped++;
+                else objectRemovalsSkipped++;
+            }
         }
     }
 
@@ -153,23 +156,25 @@ public final class ChunkSquareMutations {
         var publication = PostgresChunkDownloads.publication(chunk);
         // Native square saves use the current format. The next full checkpoint upgrades the baseline.
         if (publication != null && publication.awaitingUpgrade) return;
-        marks++;
-        switch (source) {
-            case "AddTileObject", "AddSpecialObject" -> placementMarks++;
-            case "flagForHotSave" -> squareHotSaveMarks++;
-            case "objectHotSave" -> objectHotSaveMarks++;
-            case "setSprite" -> spriteMarks++;
-            case "setCustomColor" -> colorMarks++;
-            case "removeFromSquare" -> removalMarks++;
-            case "removeCorpse" -> {
-                removalMarks++;
-                corpseRemovalMarks++;
+        if (VERBOSE) {
+            marks++;
+            switch (source) {
+                case "AddTileObject", "AddSpecialObject" -> placementMarks++;
+                case "flagForHotSave" -> squareHotSaveMarks++;
+                case "objectHotSave" -> objectHotSaveMarks++;
+                case "setSprite" -> spriteMarks++;
+                case "setCustomColor" -> colorMarks++;
+                case "removeFromSquare" -> removalMarks++;
+                case "removeCorpse" -> {
+                    removalMarks++;
+                    corpseRemovalMarks++;
+                }
             }
         }
         short loadId = chunk.getLoadID();
         Short pending = DIRTY.get(square);
         if (pending != null && pending == loadId) {
-            coalesced++;
+            if (VERBOSE) coalesced++;
             return;
         }
         if (pending != null || DIRTY.size() < MAX_DIRTY) DIRTY.put(square, loadId);
@@ -178,6 +183,10 @@ public final class ChunkSquareMutations {
 
     public static void captureFrame() {
         if (closing) return;
+        if (!VERBOSE) {
+            if (!DIRTY.isEmpty()) captureDirty();
+            return;
+        }
         frames++;
         long frameMarks = marks - previousFrameMarks;
         previousFrameMarks = marks;
@@ -211,9 +220,11 @@ public final class ChunkSquareMutations {
             }
         } finally {
             capturing = false;
-            long elapsed = System.nanoTime() - started;
-            captureNanos += elapsed;
-            maxCaptureNanos = Math.max(maxCaptureNanos, elapsed);
+            if (VERBOSE) {
+                long elapsed = System.nanoTime() - started;
+                captureNanos += elapsed;
+                maxCaptureNanos = Math.max(maxCaptureNanos, elapsed);
+            }
         }
     }
 
@@ -221,7 +232,7 @@ public final class ChunkSquareMutations {
         captureDirty();
         gaps += DIRTY.size();
         DIRTY.clear();
-        dirtyAfterFrame = 0;
+        if (VERBOSE) dirtyAfterFrame = 0;
     }
 
     private static void capture(IsoGridSquare square, short loadId) {
@@ -238,11 +249,13 @@ public final class ChunkSquareMutations {
                 BUFFER.clear();
                 square.save(BUFFER, null, false);
                 payload = Arrays.copyOf(BUFFER.array(), BUFFER.position());
-                bytes += payload.length;
+                if (VERBOSE) bytes += payload.length;
             }
-            if (QUEUE.offer(new Change(x, y, z, payload, System.nanoTime(), ChunkCaptureOrder.nextSquare(x >> 3, y >> 3)))) {
-                captured++;
-                if (payload == null) tombstones++;
+            if (QUEUE.offer(new Change(x, y, z, payload, measurementStart(), ChunkCaptureOrder.nextSquare(x >> 3, y >> 3)))) {
+                if (VERBOSE) {
+                    captured++;
+                    if (payload == null) tombstones++;
+                }
             }
             else gaps++;
         } catch (IOException | RuntimeException failure) {
@@ -260,20 +273,22 @@ public final class ChunkSquareMutations {
                     if (first == null) continue;
                     batch.add(first);
                     QUEUE.drainTo(batch, BATCH_SIZE - 1);
-                    inFlight = batch.size();
+                    if (VERBOSE) inFlight = batch.size();
                 }
                 try {
-                    long start = System.nanoTime();
+                    long start = measurementStart();
                     write(batch);
-                    long end = System.nanoTime();
-                    commitNanos += end - start;
-                    for (Change change : batch) {
-                        maxCommitLagNanos = Math.max(maxCommitLagNanos, end - change.capturedAt());
+                    if (VERBOSE) {
+                        long end = System.nanoTime();
+                        commitNanos += end - start;
+                        for (Change change : batch) {
+                            maxCommitLagNanos = Math.max(maxCommitLagNanos, end - change.capturedAt());
+                        }
+                        batches++;
+                        committed += batch.size();
                     }
-                    batches++;
-                    committed += batch.size();
                     batch.clear();
-                    inFlight = 0;
+                    if (VERBOSE) inFlight = 0;
                 } catch (SQLException | RuntimeException failure) {
                     retries++;
                     Thread.sleep(250);
@@ -282,7 +297,15 @@ public final class ChunkSquareMutations {
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } finally {
-            System.out.println("[ApocBR-Agent][ChunkSquares] " + stats() + " inFlight=" + inFlight);
+            if (VERBOSE) {
+                System.out.println("[ApocBR-Agent][ChunkSquares] " + stats() + " inFlight=" + batch.size());
+            } else {
+                int uncommitted = batch.size() + QUEUE.size();
+                if (gaps != 0 || retries != 0 || uncommitted != 0) {
+                    System.err.println("[ApocBR-Agent][ChunkSquares] gaps=" + gaps + " retries=" + retries
+                        + " uncommitted=" + uncommitted);
+                }
+            }
         }
     }
 
@@ -298,7 +321,7 @@ public final class ChunkSquareMutations {
                 query.addBatch();
             }
             int[] results = BATCH.batch(query);
-            long committing = System.nanoTime();
+            long committing = measurementStart();
             try {
                 connection.commit();
             } catch (SQLException failure) {
@@ -311,7 +334,7 @@ public final class ChunkSquareMutations {
             for (int i = 0; i < Math.min(results.length, batch.size()); i++) {
                 Change change = batch.get(i);
                 if (results[i] != 0) ChunkPresence.squareCommitted(change.x() >> 3, change.y() >> 3);
-                if (results[i] > 0) PAYLOAD_SAMPLE.record(change.x(), change.y(), change.z(), change.payload());
+                if (VERBOSE && results[i] > 0) PAYLOAD_SAMPLE.record(change.x(), change.y(), change.z(), change.payload());
             }
         }
     }

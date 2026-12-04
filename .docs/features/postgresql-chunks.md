@@ -96,9 +96,16 @@ storage key and requires no rewrite of the chunk rows.
 
 ### PostgreSQL journal heartbeat
 
-The `[Player-Journal]` heartbeat appends `chunk*` fields when PostgreSQL
-chunks are enabled. With player persistence disabled, the square writer
-emits the same heartbeat with `state=CHUNK_WORKERS`. Queue depths and active
+Set `-Dapocbr.postgres.verboseDiagnostics=true` on the server JVM at startup
+to collect chunk diagnostic timings, detailed counters, and the payload
+fingerprint sample. The setting defaults to false and is independent of
+chunk persistence and server/Lua telemetry. Failure reporting remains active.
+
+When diagnostics and PostgreSQL chunks are enabled, the `[Player-Journal]`
+heartbeat appends `chunk*` fields. With player persistence disabled, the square
+writer emits the same heartbeat with `state=CHUNK_WORKERS`. The isolated
+chunk migration and PostgreSQL benchmark fixtures opt in for their counter
+assertions and reports. Queue depths and active
 coordinates are point-in-time samples. Counts, elapsed milliseconds, and
 maxima are cumulative since startup. The load queue counts cells and the
 save queue counts native tasks. Neither includes the task already taken by
