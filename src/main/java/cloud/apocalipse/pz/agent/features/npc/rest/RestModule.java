@@ -12,9 +12,9 @@ import cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating;
 public final class RestModule implements HumanModule {
     private final RestSettings settings;
     private final RandomGenerator random;
-    private final Set<Token> refused=new HashSet<>();
+    private final Set<FurnitureSelector.Choice> refused=new HashSet<>();
     private HumanSeating.Execution execution;
-    private Token target;
+    private FurnitureSelector.Choice target;
     private long nextAttempt,forgetRefused;
     private boolean scheduled,suspended,stopped,safe;
     public RestModule(RestSettings settings){this(settings,new Random());}
@@ -39,9 +39,9 @@ public final class RestModule implements HumanModule {
         if(!HealingModule.safe(o,settings.clearTiles())){cancel();defer(now,settings.retryMs());return;}
         if(execution==null){
             var selected=choice(o);if(selected==null)return;
-            target=selected.candidate().token();
+            target=selected;
             long duration=random.nextLong(settings.minSeatMs(),settings.maxSeatMs()+1);
-            execution=actuator.seating().begin(new HumanSeating.Request(target,selected.approach().side(),duration),now);
+            execution=actuator.seating().begin(new HumanSeating.Request(target.target(),target.side(),duration),now);
             if(execution==null){failed(now);return;}
         }
         var result=execution.update(now);
@@ -53,9 +53,9 @@ public final class RestModule implements HumanModule {
     }
     private void defer(long now,long ms){scheduled=true;nextAttempt=now+ms*1_000_000L;}
     private void failed(long now){
-        if(refused.size()==32)refused.clear();
+        if(refused.size()==96)refused.clear();
         refused.add(target);forgetRefused=now+settings.retryMs()*1_000_000L;
-        // Try another observed seat before yielding the whole retry interval.
+        // Try another permitted side or seat before yielding the whole retry interval.
         defer(now,1000);
     }
     private void cancel(){if(execution!=null)execution.cancel();execution=null;target=null;}

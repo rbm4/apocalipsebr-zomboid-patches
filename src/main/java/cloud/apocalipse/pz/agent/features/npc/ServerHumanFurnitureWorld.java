@@ -120,7 +120,7 @@ final class ServerHumanFurnitureWorld {
     Candidate candidate(Token token,long now){
         check();var object=resolve(token);if(object==null)return null;
         var stamp=(Stamp)bindings.revision(token);
-        return new Candidate(token,Kind.SIT,List.of(),stamp.descriptor.facing(),!occupancyComplete||occupied.contains(object),now,stamp.descriptor.seat());
+        return new Candidate(token,Kind.SIT,stamp.descriptor.facing(),!occupancyComplete||occupied.contains(object),now,stamp.descriptor.seat());
     }
     final class View implements FurnitureScanner.World {
         private final IsoCell actorCell;private final int assignedZ;private final Area area;
@@ -153,7 +153,7 @@ final class ServerHumanFurnitureWorld {
             if(description==null)return null;
             var token=bindings.bind(object,new Stamp(square,objects,index,object,description),area,x,y,z,description.facing());
             // Discovery exposes native entry-side metadata, not guessed animation/collision geometry.
-            return new Candidate(token,Kind.SIT,List.of(),description.facing(),!occupancyComplete||occupied.contains(object),now,description.seat());
+            return new Candidate(token,Kind.SIT,description.facing(),!occupancyComplete||occupied.contains(object),now,description.seat());
         }
     }
 }

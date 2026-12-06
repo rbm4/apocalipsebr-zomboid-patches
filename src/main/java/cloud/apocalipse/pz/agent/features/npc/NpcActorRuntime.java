@@ -29,6 +29,7 @@ final class NpcActorRuntime {
                 var directory=Path.of(AgentConfiguration.systemProperty(AgentConfiguration.NPC_JOURNAL_DIRECTORY_PROPERTY,
                     Path.of(ZomboidFileSystem.instance.getCacheDir(),"apocbr-agent","npc-journal").toString())).resolve(scope);
                 NpcPersistence.start(directory);
+                NpcKillQuests.start(server, Core.gameSaveWorld());
             }
             ServerHumanFactory.startSession(planner);world=current;started=true;
         }
@@ -36,6 +37,7 @@ final class NpcActorRuntime {
     }
     static void shutdown(){
         if(!started&&!NpcPersistence.enabled())return;
+        NpcKillQuests.stop();
         try{ServerHumanFactory.shutdown();}
         finally{
             try{ApocBRNpcStore.shutdown();}

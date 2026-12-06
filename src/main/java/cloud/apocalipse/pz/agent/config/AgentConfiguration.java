@@ -222,6 +222,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     public static final String NPC_ARG_APOCBR_NPC_PERSISTENCE_CHECKPOINTMS = "apocbr.npc.persistence.checkpointMs";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.persistence.enabled=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_PERSISTENCE_ENABLED = "apocbr.npc.persistence.enabled";
+    /** NPC kill quests: supported JVM argument {@code -Dapocbr.npc.quests.enabled=true}; requires NPC and PostgreSQL persistence. */
+    public static final String NPC_ARG_APOCBR_NPC_QUESTS_ENABLED = "apocbr.npc.quests.enabled";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.playerHitTrace=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_PLAYERHITTRACE = "apocbr.npc.playerHitTrace";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.serverKey=...}; legacy-compatible setting. */

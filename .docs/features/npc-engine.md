@@ -44,6 +44,25 @@ All installation contracts are declared in `hookChecks()` for automatic discover
 
 ## Furniture token lifetime
 
+For profiles with the `rest` module, the `GameServer.main` simulation hook
+captures nearby seating metadata before the actor update. Rest selects the
+nearest fresh, unoccupied seat on the actor's floor and tries its advertised
+entry sides in front, left, right order. The seating adapter resolves the
+token and validates the live room, occupancy, approach and exit before
+starting movement. A refused entry side is temporarily skipped so another
+side of the same seat can be tried. Profiles can keep walking when all
+observed seats are unavailable.
+
+The regression test covers the handoff from metadata-only observations to the
+seating request through the modular scheduler, including interruption of
+walking, retry on another side, and cancellation when threat observations
+become unavailable. On Windows with JDK 25, the 10 focused NPC tests and shaded
+NPC linkage smoke passed against the original 42.23.0-RC1 archive
+(`99e9d7c5f055ca66de6bdf8d415734b2dfa9b436fd17762dfd02763f3b5b98fc`).
+Live acceptance for Sargento G still needs his published
+`rest` profile loaded in the military tent, a reachable seat with native
+seating metadata, and an observing client to verify sitting and standing.
+
 The NPC observer creates a detached token after discovery finds a usable
 furniture candidate. The server-owned binding table indexes only issued
 tokens, by native identity, generation and server cell. Observers and
@@ -100,6 +119,35 @@ The decoder recognizes relocated legacy sales, including the older record withou
 
 The agent queries existing backend-owned tables; it performs no schema migration. The administrator bootstrap [grant script](../../src/main/resources/db/npc-engine-grants.sql) covers `public`, `player_rel`, `npc_engine`, existing tables/sequences and future objects created by `apocalipsebr`. Run only after objects exist, as an authorized grantor. Other object creators need their own default privileges. Grants do not confer ownership/DDL rights. No grants or database changes were applied in this session.
 
+## Kill quests
+
+The existing NPC actor lifecycle starts and stops the kill quest worker when
+NPC persistence and `-Dapocbr.npc.quests.enabled=true` are enabled. The v5
+server Lua bridge exposes additive quest calls. Offer, status and turn-in
+require the authenticated visitor, an arrived dialogue session, proximity,
+and an exact pending choice action. Use the stable scoped NPC key in the
+configuration and the Steam account ID for progress.
+
+ExtractionMapUtils forwards the original game `OnZombieDead` callback from
+`IsoZombie.onKilled` and clears pooled-zombie deduplication on
+`VirtualZombieManager`'s `OnZombieCreate`. The engine verifies the live
+owner of the attributed player and captures death coordinates before
+queuing detached values. The existing operation service remains independent.
+The periodic quest-area catalog filters ordinary deaths before JDBC work.
+The worker checks the accepted run's rectangle and floor again in PostgreSQL,
+and claims a death receipt in the same transaction as the increment.
+Committed counts survive process restart; evidence waiting in the bounded
+worker queue does not. Rejected jobs and database failures are logged. Test
+queue drain under the planned event load before deploying.
+
+Turn-in requires the live player's authoritative runtime character binding.
+PostgreSQL records the payout before the wallet bridge is called. The wallet
+receives the same `npc-quest:<run UUID>` key at each retry. The worker marks
+payment complete only on a matching successful wallet receipt. Offline pending
+payouts retry after the reservation expires. A paid run remains readable.
+
+See [manager setup and role grants](../../../apocalipsebr-manager/manager/docs/npc-kill-quests.md).
+
 ## Startup configuration
 
 All settings are declared/read through `AgentConfiguration`.
@@ -112,6 +160,7 @@ All settings are declared/read through `AgentConfiguration`.
 | `-Dapocbr.guide.enabled=true` | Guide bootstrap; default false. |
 | `apocbr.guide.name/x/y/z/facing/female/outfit/profile` | Legacy-compatible settings; defaults include profile `lobby-guide`, position `14294,11862,0`, facing `E`. |
 | `-Dapocbr.npc.persistence.enabled=true` | Default false; requires PostgreSQL, NPC schema/grants and pool budget. |
+| `-Dapocbr.npc.quests.enabled=true` | Default false; requires NPC persistence and V67 in the game-runtime database. Credit delivery also requires the server API bridge and a runtime character binding. |
 | `apocbr.npc.serverKey` | Native server name fallback; combined with native world name. |
 | `apocbr.npc.journalDirectory` | `<cache>/apocbr-agent/npc-journal`; SHA-256 server/world scope directory appended. |
 | `apocbr.npc.persistence.checkpointMs` | 30000, clamped to 1000–60000. |
