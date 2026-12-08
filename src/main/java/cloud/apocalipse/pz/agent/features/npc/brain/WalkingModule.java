@@ -6,7 +6,7 @@ public final class WalkingModule implements HumanModule {
     private HumanActionExecution execution;
     private boolean suspended,stopped,scheduled;
     public WalkingModule(long pause){if(pause<0||pause>86400000000000L)throw new IllegalArgumentException("Invalid roam pause");this.pause=pause;}
-    public boolean eligible(HumanObservation observation){return !suspended&&!stopped&&observation.movementAvailable();}
+    public boolean eligible(HumanObservation observation){return !suspended&&!stopped&&(execution!=null||observation.movementAvailable());}
     public boolean available(){return !stopped;}
     public void update(HumanObservation observation,HumanActuator actuator) {
         if(suspended||stopped)return;

@@ -232,6 +232,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     public static final String NPC_ARG_APOCBR_NPC_SERVERKEY = "apocbr.npc.serverKey";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.zombieControl=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_ZOMBIECONTROL = "apocbr.npc.zombieControl";
+    /** NPC encounters: {@code -Dapocbr.npc.zombieControl.nativeSimulation=false} selects the previous movement driver. */
+    public static final String NPC_NATIVE_ZOMBIE_SIMULATION = "apocbr.npc.zombieControl.nativeSimulation";
     public static boolean booleanProperty(String name) { return Boolean.parseBoolean(systemProperty(name, "true")); }
 
     public record NpcSettings(boolean enabled, boolean asynchronous) { }

@@ -39,8 +39,80 @@ All installation contracts are declared in `hookChecks()` for automatic discover
 | `Hit.roll/process`, `BodyPart.ReduceHealth` | Retain rolled body-part/force data and pre-clamp NPC health scaling; bypass only delayed-disconnect handling. The separate PvP logging check remains native. Authored committed-hit subclasses retain no-reroll behavior. |
 | `NetworkZombieManager.updateAuth/moveZombie` | Acquire/retain NPC/corpse control using native ownership-list bookkeeping and reject conflicting reassignment. |
 | Packer `updateAuth/applyZombie/getZombieData`, `ZombiePacket.set`, character `hitConsequences` | Preserve frame ordering, accepted-owner receive handling and native packet preparation; append eligible controlled relays and NPC/corpse overlays. Frame relay selection is shared across viewers. |
+| `MovingObjectUpdateScheduler.startFrame()`, `IsoGameCharacter` and `IsoZombie` simulation guards | Schedule only the live NPC encounter's controlled zombie in the vanilla full-update bucket. Give it local pathfinding, a private animation variable source and full animation cadence on the simulation thread. |
+| `IsoZombie.setTarget/isTargetVisible`, `LungeState.execute`, `AttackState.enter/triggerPlayerReaction` | Limit targeting to the current encounter NPC, account for its detached line of sight, preserve facing at coincident positions and route the native attack animation's contact event through the NPC damage port once per attack. |
 
 `NpcChat` constructs native say/shout messages with original channel/member/range eligibility, without fake accounts or arbitrary broadcasts. Factory ticks reinstall trusted `ApocBRHumanAPI` version 5 and the seating facade when the Lua environment changes. Announcements use the existing agent Lua/events provider. These trusted server APIs do not authorize arbitrary client commands.
+
+## Indoor roaming routine
+
+The `indoor-wander` pattern uses the NPC's home building and the game's
+room definitions. During the day it favors a living room, dining room or
+kitchen. From 20:00 to 07:00 it favors a bedroom. It chooses a reachable
+standable candidate tile from loaded room squares within the profile's movement area
+and uses the existing navigation path, including stairs.
+If the vanilla backend cannot return an end-to-end indoor route, the
+walker can use a loaded flight within the home building and use its
+ordinary door-aware movement for the approach and departure.
+
+The resident dwells in the preferred room and periodically checks a
+different room during the day. It favors rooms that have gone longest
+without a check and returns to the day room afterward. A failed visit
+puts that room on a 30-second cooldown. If an interaction displaces the
+resident from its settled room, it can choose its routine destination again
+after the interaction ends. Room preferences and visit state belong to
+the active pattern instance. The `walk` module owns the movement request
+and cancels it when a higher-priority activity takes over. Existing profiles
+keep their `indoor-wander` ID and movement area. If loaded room metadata
+cannot supply a destination, the pattern can use its local same-floor
+wandering. The rest module continues to own furniture use.
+
+## NPC stair movement
+
+An authored `MOVE_TO` can request a loaded destination on another floor.
+The NPC owner submits a bounded request through the configured vanilla pathfinder
+using a per-actor mover. Vanilla owns its search worker and scratch state. The
+callback consumes a pooled result on the server owner and extracts the first
+standard north- or west-facing flight. ApocBR's ordinary mover handles the
+approach and the walk from the landing to the destination. The engine requests
+another route at a landing when more floors remain.
+
+The stair step validates live squares, profile scope, occupancy and the native
+collision edge before committing X, Y, the native apparent height and current
+square. Its authoritative movement packet carries fractional Z. Flat
+extrapolation pauses on the flight. Cancellation or obstruction holds the last
+valid position, and another move order can resume the flight toward either
+landing. Checkpoints on the stairs retain the entry landing for restoration.
+Both explicit move tasks and the indoor roaming routine use this capability.
+Authored patrol circuits and combat keep their existing floor policies.
+
+## Native zombie simulation
+
+`apocbr.npc.zombieControl.nativeSimulation` defaults to `true` and requires
+`apocbr.npc.zombieControl`. Set it to `false` to use legacy steering and
+strike timing. Control belongs to the existing encounter session on the
+simulation thread. Admission requires a valid live zombie and an eligible
+NPC. Vanilla ownership bookkeeping clears the client connection before the
+session can use native simulation.
+
+The session installs the native character and zombie animation callbacks in
+its private variable source and handles the native animation's set and clear
+variable events there. It then refreshes the NPC pursuit intent and uses
+encounter geometry and accumulates native target-seen time because detached
+NPCs have no player visibility cache. The full scheduler bucket drives
+vanilla pathfinding, animation state transitions and
+root motion using the loaded animation assets. The native attack callback
+revalidates target identity and contact before applying NPC damage. Native
+mode supplies ordinary zombie movement and prediction fields to the bounded
+relay. The encounter ends on invalid actors, range or target loss, a native
+reaction or traversal handoff, or a stalled pursuit. Release discards the
+animation variable source, clears pursuit, and returns reassignment to
+vanilla. When threaded debug animation is enabled, newly acquired encounters
+use the legacy driver.
+
+The [isolated zombie scenario](../validation/server-integration.md#npc-zombie-simulation)
+exercises movement, combat and release. Connected-client playback and
+reassignment to a real client require separate live validation.
 
 ## Furniture token lifetime
 

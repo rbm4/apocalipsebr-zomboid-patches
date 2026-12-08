@@ -26,8 +26,8 @@ public final class WalkingPatternRegistry {
     public static WalkingPatternRegistry builtins() {
         var registry = new WalkingPatternRegistry();
         Consumer<WalkingPatternSpec> wander = spec -> { if (!spec.points().isEmpty()) throw new IllegalArgumentException("Wandering does not accept waypoints"); };
-        registry.register("indoor-wander", wander, spec -> new Wander(spec, true));
-        registry.register("area-wander", wander, spec -> new Wander(spec, false));
+        registry.register("indoor-wander", wander, spec -> new Wander(spec,new IndoorRoomRoutine()));
+        registry.register("area-wander", wander, spec -> new Wander(spec,null));
         registry.register("waypoint-circuit", spec -> {
             if (spec.points().isEmpty() || spec.points().stream().map(WalkingPatternSpec.Point::z).distinct().count() != 1)
                 throw new IllegalArgumentException("Circuit requires 1-32 same-floor waypoints");
@@ -43,9 +43,9 @@ public final class WalkingPatternRegistry {
             public int traversalCost(Tile from, Tile to) { return walkable(from) && walkable(to) ? context.world().traversalCost(from, to) : 0; }
         };
     }
-    private record Wander(WalkingPatternSpec spec, boolean indoors) implements WalkingPattern {
+    private record Wander(WalkingPatternSpec spec, IndoorRoomRoutine roomRoutine) implements WalkingPattern {
         public MovementGrid scope(Context context) {
-            return restrict(context, tile -> (spec.area()==null||spec.area().contains(tile.x(),tile.y())) && (indoors ? context.world().sameBuilding(context.home(), tile)
+            return restrict(context, tile -> (spec.area()==null||spec.area().contains(tile.x(),tile.y())) && (roomRoutine!=null ? context.world().sameBuilding(context.home(), tile)
                 : Math.abs((long)tile.x()-context.home().x()) <= spec.radiusTiles() && Math.abs((long)tile.y()-context.home().y()) <= spec.radiusTiles()));
         }
         public List<Tile> plan(Context context) {

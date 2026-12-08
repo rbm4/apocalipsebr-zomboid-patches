@@ -3,6 +3,9 @@ package cloud.apocalipse.pz.agent.integration;
 import cloud.apocalipse.pz.agent.integration.probe.HookProbe;
 import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
 import cloud.apocalipse.pz.agent.integration.probe.NpcSeatingProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcZombieSimulationProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcStairsProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcIndoorRoutineProbe;
 import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
 
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
@@ -87,7 +90,8 @@ public final class ServerTestContext implements AutoCloseable {
         Path cache = Files.createDirectories(directory.resolve("cache"));
         ChunkMigrationFixture.seed(directory, settings);
         var mods = java.util.stream.Stream.of(SteamPeerWorkshopFixture.stage(settings, cache),
-            NpcSeatingModFixture.stage(settings, cache), NpcSeatingModFixture.stageLifestyleGetUp(settings, cache))
+            NpcSeatingModFixture.stage(settings, cache), NpcSeatingModFixture.stageLifestyleGetUp(settings, cache),
+            NpcZombieAnimationFixture.stage(settings, cache))
             .filter(value -> !value.isBlank()).collect(java.util.stream.Collectors.joining(";"));
         Path config = Files.createDirectories(cache.resolve("Server"));
         int port = availablePort();
@@ -114,7 +118,10 @@ public final class ServerTestContext implements AutoCloseable {
             Files.writeString(config.resolve("agent-integration_SandboxVars.lua"),
                 "SandboxVars = { VERSION = 6, EnableVehicles = true, CarSpawnRate = 5 }\n");
         }
-        if (Boolean.parseBoolean(settings.getProperty(NpcSeatingProbe.PROPERTY))) {
+        if (Boolean.parseBoolean(settings.getProperty(NpcSeatingProbe.PROPERTY))
+                || Boolean.parseBoolean(settings.getProperty(NpcStairsProbe.PROPERTY))
+                || Boolean.parseBoolean(settings.getProperty(NpcIndoorRoutineProbe.PROPERTY))
+                || Boolean.parseBoolean(settings.getProperty(NpcZombieSimulationProbe.PROPERTY))) {
             Files.writeString(config.resolve("agent-integration_SandboxVars.lua"),
                 "SandboxVars = { VERSION = 6, Zombies = 6, ZombieConfig = { PopulationMultiplier = 0 } }\n");
         }

@@ -74,7 +74,7 @@ public final class AssignedTaskModule implements HumanModule {
         if(here==null||goal==null){finish(Status.FAILED,"target_unavailable",actuator);return;}
         int distance=command.kind()==HumanTaskCommand.Kind.FOLLOW_PLAYER?command.distanceTiles():0;
         long dx=(long)here.x()-goal.x(),dy=(long)here.y()-goal.y();
-        if(here.z()==goal.z()&&dx*dx+dy*dy<=(long)distance*distance){
+        if(world.positionSettled()&&here.z()==goal.z()&&dx*dx+dy*dy<=(long)distance*distance){
             if(moving)actuator.stopMoving();moving=false;routeGoal=null;
             if(command.kind()==HumanTaskCommand.Kind.MOVE_TO)finish(Status.SUCCEEDED,"destination_reached",actuator);
             return;

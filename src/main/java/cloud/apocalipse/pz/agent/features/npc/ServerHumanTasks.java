@@ -3,7 +3,6 @@ package cloud.apocalipse.pz.agent.features.npc;
 import cloud.apocalipse.pz.agent.features.npc.brain.*;
 import cloud.apocalipse.pz.agent.features.npc.tasks.*;
 import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
-import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile;
 import zombie.characters.IsoPlayer;
 import zombie.network.GameServer;
 
@@ -38,6 +37,7 @@ final class ServerHumanTasks implements HumanTaskWorld {
         HumanLog.log(HumanLog.Level.DEBUG,()->"task accepted key="+human.definition.key()+"; kind="+command.kind());
     }
     public Point position(){return new Point(human.player.getXi(),human.player.getYi(),human.player.getZi());}
+    @Override public boolean positionSettled(){return human.movement.heldStairs()==null;}
     public Point locate(HumanObservation.Identity target){
         var player=target==null?null:GameServer.IDToPlayerMap.get(target.onlineId());
         if(player==null||player.getID()!=target.instanceId()||player.isDead())return null;
@@ -46,7 +46,7 @@ final class ServerHumanTasks implements HumanTaskWorld {
         return new Point(player.getXi(),player.getYi(),player.getZi());
     }
     public boolean permitted(Point destination){
-        return destination.z()==human.player.getZi()&&human.walking.permitted(new Tile(destination.x(),destination.y()));
+        return human.walking.permitted(destination);
     }
     public void changed(AssignedTaskModule.Snapshot snapshot){
         HumanLog.log(HumanLog.Level.DEBUG,()->"task key="+human.definition.key()+"; kind="+snapshot.command().kind()+"; status="+snapshot.status()+"; reason="+snapshot.reason());

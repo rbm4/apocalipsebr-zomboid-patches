@@ -8,6 +8,9 @@ import java.util.List;
 import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieVictimPort.Victim;
 import cloud.apocalipse.pz.agent.features.npc.HumanLog;
 import zombie.characters.IsoZombie;
+import zombie.characters.IsoGameCharacter;
+import zombie.core.skinnedmodel.advancedanimation.AnimationVariableSource;
+import zombie.debug.DebugOptions;
 import zombie.network.GameServer;
 import zombie.network.ServerMap;
 import zombie.network.NetworkVariables.ZombieState;
@@ -18,6 +21,7 @@ import zombie.popman.NetworkZombieManager;
 public final class ServerZombieController {
     private static final ServerZombieController INSTANCE=new ServerZombieController();
     private static final boolean ENABLED=Boolean.parseBoolean(AgentConfiguration.systemProperty(AgentConfiguration.NPC_ARG_APOCBR_NPC_ZOMBIECONTROL,"true"));
+    private static final boolean NATIVE_SIMULATION=AgentConfiguration.booleanProperty(AgentConfiguration.NPC_NATIVE_ZOMBIE_SIMULATION);
     private static final int MAX_SESSIONS=128, MAX_OBSERVATIONS=512;
     private final IdentityHashMap<IsoZombie,ServerZombieSession> sessions=new IdentityHashMap<>();
     private final IdentityHashMap<IsoZombie,Motion> observations=new IdentityHashMap<>();
@@ -37,15 +41,70 @@ public final class ServerZombieController {
         return GameServer.server && session!=null && session.nativeBody.onlineId==zombie.onlineId
             && session.nativeBody.instanceId==zombie.getID();
     }
+    public boolean nativeSimulation(IsoZombie zombie) {
+        if(!NATIVE_SIMULATION || !GameServer.server || zombie.getOwner()!=null)return false;
+        var session=sessions.get(zombie);
+        return session!=null && session.nativeSimulation && controls(zombie);
+    }
+    public AnimationVariableSource animationVariables(IsoZombie zombie) {
+        return sessions.get(zombie).animationVariables;
+    }
+    public boolean isEncounterTarget(IsoZombie zombie,Object target) {
+        return sessions.get(zombie).identity.body()==target;
+    }
+    public boolean nativeTargetVisible(IsoZombie zombie) {
+        var session=sessions.get(zombie);
+        if(zombie.getTarget()!=session.identity.body())return false;
+        var victim=victims.resolve(session.identity.id());
+        return victim!=null && victim.body()==session.identity.body() && session.nativeBody.visible(victim);
+    }
+
+    private static final class NativeCallbacks {
+        private static final java.lang.reflect.Method CHARACTER=callback(IsoGameCharacter.class);
+        private static final java.lang.reflect.Method ZOMBIE=callback(IsoZombie.class);
+        private static java.lang.reflect.Method callback(Class<?> owner) {
+            try {
+                var method=owner.getDeclaredMethod("registerVariableCallbacks");
+                method.setAccessible(true);
+                return method;
+            } catch (ReflectiveOperationException failure) {
+                throw new IllegalStateException("Missing native zombie animation callback registration",failure);
+            }
+        }
+        private static void register(IsoZombie zombie) {
+            try {
+                CHARACTER.invoke(zombie);
+                ZOMBIE.invoke(zombie);
+            } catch (ReflectiveOperationException failure) {
+                throw new IllegalStateException("Native zombie animation callback registration failed",failure);
+            }
+        }
+    }
+    public void scheduleNative(java.util.function.Consumer<IsoZombie> add) {
+        if(!NATIVE_SIMULATION)return;
+        for(var entry:sessions.entrySet()){
+            var zombie=entry.getKey();
+            var session=entry.getValue();
+            if(nativeSimulation(zombie)&&session.nativeBody.valid()&&victims.resolve(session.identity.id())!=null)add.accept(zombie);
+        }
+    }
+    public void beginNativeAttack(IsoZombie zombie) {
+        sessions.get(zombie).committed=false;
+    }
+    public void nativeAttackContact(IsoZombie zombie,String reaction) {
+        var session=sessions.get(zombie);
+        session.nativeContact(victims.resolve(session.identity.id()),victims,reaction);
+    }
     /** Once per packer auth frame, before per-zombie ownership reassessment. */
     public void beginFrame(){
         now=System.nanoTime();
         if(victims==null || !ENABLED)return;
-        ServerZombiePath.update();
+        cloud.apocalipse.pz.agent.features.npc.pathfind.WalkOnlyMover.updateResults();
         if(now>=nextTargets){targets=List.copyOf(victims.snapshot());nextTargets=now+100_000_000L;}
         for(var entry:new ArrayList<>(sessions.entrySet())){
             var session=entry.getValue();
-            String reason=session.update(victims.resolve(session.identity.id()),victims,now);
+            String reason=session.nativeSimulation && DebugOptions.instance.threadAnimation.getValue() ? "asynchronous_animation"
+                : session.update(victims.resolve(session.identity.id()),victims,now);
             if(reason!=null)release(entry.getKey(),reason,now);
         }
         observations.entrySet().removeIf(e->now-e.getValue().last>10_000_000_000L);
@@ -84,7 +143,7 @@ public final class ServerZombieController {
         var adapter=new ServerZombieNativeAdapter(zombie,pace);
         if(!adapter.valid())return rejected(zombie,"invalid_body",stamp);
         if(adapter.needsNativeTraversal())return rejected(zombie,"native_stairs",stamp);
-        if(adapter.interrupted())return rejected(zombie,"native_reaction_or_state",stamp);
+        if(adapter.interrupted(NATIVE_SIMULATION))return rejected(zombie,"native_reaction_or_state",stamp);
         Victim choice=null;double nearest=12;
         String refusal="no_sight_or_proximity";
         for(var candidate:candidates){
@@ -105,9 +164,20 @@ public final class ServerZombieController {
         var current=victims.resolve(choice.id());
         if(current==null || current.body()!=choice.body())return rejected(zombie,"victim_changed",stamp);
         choice=current;
-        sessions.put(zombie,new ServerZombieSession(adapter,choice,stamp,engaged));
+        boolean nativeSimulation=NATIVE_SIMULATION && !DebugOptions.instance.threadAnimation.getValue();
+        sessions.put(zombie,new ServerZombieSession(adapter,choice,stamp,engaged,nativeSimulation));
         NetworkZombieManager.getInstance().moveZombie(zombie,null,null);
         adapter.target(choice);adapter.present(false,false);
+        if(nativeSimulation) {
+            zombie.setTargetSeenTime(0);
+            try {
+                NativeCallbacks.register(zombie);
+            } catch (RuntimeException | LinkageError failure) {
+                release(zombie,"animation_callbacks_unavailable",stamp);
+                HumanLog.log(HumanLog.Level.ERROR,()->"Native zombie callbacks unavailable: "+failure.getClass().getSimpleName());
+                return false;
+            }
+        }
         adapter.diagnostic("acquired",(engaged?"npc_combat":immediate?"npc_proximity":"npc_target")+"; target="+choice.id()+"; speed="+pace
             +"; speedSource="+(ServerZombiePace.measured(zombie)?"captured_walk_2"
                 :motion!=null && motion.pace.usable(stamp)?"filtered_owner_sample":"native_walk_fallback"));
@@ -182,6 +252,12 @@ public final class ServerZombieController {
         if(sample==null && observations.size()<MAX_OBSERVATIONS){sample=new Motion();sample.instance=zombie.getID();sample.id=zombie.onlineId;observations.put(zombie,sample);}
         if(sample!=null){sample.blockedUntil=stamp+2_000_000_000L;sample.last=stamp;}
         if(!reason.equals("native_stairs") && zombie.target==session.identity.body())zombie.setTarget(null);
+        if(session.nativeSimulation) {
+            zombie.getPathFindBehavior2().cancel();
+            zombie.setPath2(null);
+            zombie.setMoving(false);
+            if(zombie.hasAnimationPlayer())zombie.getAnimationPlayer().resetDeferredMovementAccum();
+        }
         zombie.getNetworkCharacterAI().resetSpeedLimiter();
         zombie.lastChangeOwner=0; // A release must not wait for the ordinary transfer cooldown.
         if(ServerMap.instance.zombieMap.get(zombie.onlineId)==zombie){
@@ -191,10 +267,10 @@ public final class ServerZombieController {
         }
     }
     public void prepare(IsoZombie zombie,ZombiePacket packet){
-        if(controls(zombie))sessions.get(zombie).nativeBody.packet(packet);
+        if(controls(zombie)&&!nativeSimulation(zombie))sessions.get(zombie).nativeBody.packet(packet);
     }
     public void addRelays(java.util.Collection<IsoZombie> output){
-        for(var entry:sessions.entrySet())if(controls(entry.getKey()) && entry.getValue().nativeBody.relayDue(now))output.add(entry.getKey());
+        for(var entry:sessions.entrySet())if(controls(entry.getKey()) && entry.getValue().relayDue(now))output.add(entry.getKey());
     }
     public void reset(){
         for(var zombie:new ArrayList<>(sessions.keySet()))release(zombie,"shutdown",System.nanoTime());

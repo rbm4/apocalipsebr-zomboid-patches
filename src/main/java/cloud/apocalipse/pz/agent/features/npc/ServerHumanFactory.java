@@ -172,6 +172,7 @@ public final class ServerHumanFactory {
             if(!ASYNC)DebugLog.log("[ApocBR][NPC] simulation=sync; targetHz=10; thread="+owner.getName());
         }
         requireOwner();
+        HumanFloorPath.updateResultsIfPending();
         ServerHumanDialogue.install();
         ServerHumanSeatingCommands.install();
         if(planner.failure()!=null){planningFailed(planner.failure(),now);return;}
@@ -413,6 +414,10 @@ public final class ServerHumanFactory {
         float x=human!=null?human.player.getX():old!=null?old.x():d.x();
         float y=human!=null?human.player.getY():old!=null?old.y():d.y();
         int z=human!=null?human.player.getZi():old!=null?old.z():d.z();
+        if (human!=null && !logical.physiology().snapshot().dead()) {
+            var safe=human.movement.stairCheckpoint();
+            if (safe!=null) { x=safe.x()+.5f; y=safe.y()+.5f; z=safe.z(); }
+        }
         if(human!=null&&human.seating!=null&&!logical.physiology().snapshot().dead()){
             var safe=human.seating.checkpoint();if(safe!=null){x=safe.x();y=safe.y();z=safe.z();}
         }

@@ -17,7 +17,7 @@ final class ServerHumanZombieVictims implements ZombieVictimPort {
     public Victim resolve(short id){
         return snapshot(ServerHumanFactory.activeZombieVictim(id));
     }
-    public String strike(Victim expected,IsoZombie attacker,long execution){
+    public String strike(Victim expected,IsoZombie attacker,String reaction){
         var current=resolve(expected.id());
         if(current==null || current.body()!=expected.body())return "victim_lost";
         var human=ServerHumanFactory.activeZombieVictim(expected.id());
@@ -28,7 +28,7 @@ final class ServerHumanZombieVictims implements ZombieVictimPort {
         human.player.setAttackedBy(attacker);
         body.calculateOverallHealth();
         float before=body.getOverallBodyHealth();
-        boolean hit=body.AddRandomDamageFromZombie(attacker,"Bite",-1);
+        boolean hit=body.AddRandomDamageFromZombie(attacker,reaction,-1);
         body.calculateOverallHealth();
         float loss=Math.clamp((before-body.getOverallBodyHealth())/100F,0,1);
         if(loss>0&&human.healing!=null)human.healing.hurt(System.nanoTime());

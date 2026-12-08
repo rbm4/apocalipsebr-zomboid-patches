@@ -1,0 +1,245 @@
+package cloud.apocalipse.pz.agent.integration.probe;
+
+import cloud.apocalipse.pz.agent.features.npc.ServerHumanDefinition;
+import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
+import cloud.apocalipse.pz.agent.features.npc.ServerHumanProfiles;
+import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator;
+import cloud.apocalipse.pz.agent.features.npc.profiles.HumanModuleBinding;
+import cloud.apocalipse.pz.agent.features.npc.profiles.HumanProfile;
+import cloud.apocalipse.pz.agent.features.npc.tasks.AssignedTaskModule;
+import cloud.apocalipse.pz.agent.features.npc.tasks.HumanTaskCommand;
+import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec;
+import java.io.PrintWriter;
+import java.lang.instrument.Instrumentation;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import net.bytebuddy.agent.builder.AgentBuilder;
+import net.bytebuddy.asm.Advice;
+import zombie.characters.IsoPlayer;
+import zombie.iso.IsoDirections;
+import zombie.iso.IsoGridSquare;
+import zombie.iso.SpriteDetails.IsoObjectType;
+import zombie.network.ServerMap;
+import zombie.network.packets.character.PlayerPacketReliable;
+
+import static net.bytebuddy.matcher.ElementMatchers.hasDescriptor;
+import static net.bytebuddy.matcher.ElementMatchers.named;
+
+/** Issues real MOVE_TO tasks on the simulation thread; no production test API is installed. */
+public final class NpcStairsProbe {
+    public static final String PROPERTY="pz.it.npcStairs";
+    public static final String REQUEST="npc-stairs-request";
+    public static final String TRACE="npc-stairs-trace.csv";
+    public static final String ERROR="npc-stairs-error.txt";
+    public static final String COMPLETE="npc-stairs-complete";
+    private static final String PROFILE="integration-stairs";
+    private static final String BLOCKER=PROFILE+"-blocker";
+    private static final List<String> trace=new ArrayList<>();
+    private static Path output;
+    private static List<StreamingWorkload.Cell> cells;
+    private static long started;
+    private static boolean done;
+    private static List<Flight> flights;
+    private static int index;
+    private static String actor;
+    private static IsoPlayer player;
+    private static AssignedTaskModule task;
+    private static HumanActuator actuator;
+    private static Object human;
+    private static Object movement;
+    private static Method snapshot;
+    private static Method movementPacket;
+    private static boolean up, cancelled;
+    private static boolean blocker;
+    private static int pausedFrames, heightSamples;
+    private static float previousZ;
+
+    private record Flight(IsoGridSquare lower,IsoGridSquare upper,IsoDirections direction) { }
+    private NpcStairsProbe() { }
+
+    static void install(Path directory,Instrumentation instrumentation) {
+        output=directory;
+        cells=StreamingWorkload.from(new Properties()).cells();
+        new AgentBuilder.Default().disableClassFormatChanges()
+            .with(AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly())
+            .type(named("zombie.network.ServerMap"))
+            .transform((builder,type,loader,module,domain)->builder.visit(Advice.to(Tick.class)
+                .on(named("preupdate").and(hasDescriptor("()V")))))
+            .installOn(instrumentation);
+    }
+    public static final class Tick {
+        @Advice.OnMethodExit public static void exit(@Advice.This Object map) { onTick((ServerMap)map); }
+    }
+    public static void onTick(ServerMap map) {
+        if (done || started==0 && !Files.isRegularFile(output.resolve(REQUEST))) return;
+        if (started==0) started=System.nanoTime();
+        try {
+            require(System.nanoTime()-started<65_000_000_000L,"Timed out waiting for stair tasks");
+            StreamingProbe.keepCellsRelevant(map,cells);
+            if (flights==null) {
+                if (!ServerHumanFactory.ready() || StreamingProbe.countChunks(map,cells)<256) return;
+                flights=List.of(find(map,true),find(map,false));
+                ServerHumanProfiles.registry().register(new HumanProfile(PROFILE,1,"modules",Map.of(),"","none",false,false,
+                    List.of(new HumanModuleBinding("assigned-task",100,100,Map.of())),8,100,true,
+                    List.of(new WalkingPatternSpec("background","area-wander",16,List.of()))));
+                trace.add("orientation,direction,status,x,y,z,squareZ,packetZ");
+                start();
+                return;
+            }
+            var flight=flights.get(index);
+            var status=task.snapshot().status();
+            float z=player.getZ();
+            float packetZ=((PlayerPacketReliable)movementPacket.invoke(null,human,snapshot.invoke(movement))).prediction.z;
+            var square=player.getCurrentSquare();
+            trace.add(flight.direction()+","+(up?"up":"down")+","+status+","+player.getX()+","+player.getY()+","+z
+                +","+(square==null?"":square.getZ())+","+packetZ);
+            require(packetZ==z,"Movement packet lost fractional Z");
+            if (status==AssignedTaskModule.Status.FAILED && blocker) {
+                require(z<flight.upper().getZ() && square!=flight.upper(),"NPC stepped into an occupied landing");
+                require(ServerHumanFactory.getInstance().remove(BLOCKER),"Failed to remove landing blocker");
+                blocker=false;
+                assign(flight.upper());
+                return;
+            }
+            require(status!=AssignedTaskModule.Status.FAILED,"MOVE_TO failed: "+task.snapshot().reason());
+            if (pausedFrames>0) {
+                require(z==previousZ,"Cancelled stair motion kept moving");
+                if (--pausedFrames==0) {
+                    if (index==0) blockLanding(flight);
+                    task.resume(null,System.nanoTime(),actuator);
+                    assign(flight.upper());
+                }
+                return;
+            }
+            if (z!=previousZ) {
+                require(up?z>previousZ:z<previousZ,"Height moved in the wrong direction");
+                require(Math.abs(z-previousZ)<.30f,"NPC jumped between floors");
+                if (z>flight.lower().getZ() && z<flight.upper().getZ()) {
+                    heightSamples++;
+                    require(square!=null && square.HasStairs() && square.getX()==player.getXi()
+                        && square.getY()==player.getYi(),"Fractional position did not own its stair square");
+                    if (up && !cancelled && heightSamples>=3) {
+                        task.suspend(System.nanoTime(),actuator);
+                        cancelled=true;
+                        pausedFrames=3;
+                    }
+                }
+                previousZ=z;
+            }
+            if (status!=AssignedTaskModule.Status.SUCCEEDED) return;
+            var landing=up?flight.upper():flight.lower();
+            require(!blocker,"NPC reported success with occupied landing");
+            require(heightSamples>=8 && player.getCurrentSquare()==landing && z==landing.getZ(),
+                "Stair task did not settle on its landing");
+            if (up) {
+                up=false;
+                heightSamples=0;
+                assign(flight.lower());
+            } else {
+                require(ServerHumanFactory.getInstance().remove(actor),"Failed to remove stair fixture");
+                actor=null;
+                if (++index==flights.size()) finish(null);
+                else start();
+            }
+        } catch (Exception | AssertionError | LinkageError failure) {
+            finish(failure);
+        }
+    }
+
+    private static void start() throws ReflectiveOperationException {
+        var flight=flights.get(index);
+        var lower=flight.lower();
+        actor=PROFILE+"-"+index;
+        var factory=ServerHumanFactory.getInstance();
+        factory.registerDormant(new ServerHumanDefinition(actor,actor,"Integration Stairs "+index,
+            lower.getX()+.5f,lower.getY()+.5f,lower.getZ(),flight.direction(),false,"PrivateMilitia",PROFILE));
+        factory.activate(actor);
+        human=((Map<?,?>)field(factory,"humans")).get(actor);
+        player=(IsoPlayer)field(human,"player");
+        actuator=(HumanActuator)field(human,"actuator");
+        movement=field(human,"movement");
+        snapshot=movement.getClass().getDeclaredMethod("snapshot");
+        snapshot.setAccessible(true);
+        var transport=Class.forName("cloud.apocalipse.pz.agent.features.npc.ServerHumanTransport");
+        movementPacket=transport.getDeclaredMethod("movementPacket",human.getClass(),snapshot.getReturnType());
+        movementPacket.setAccessible(true);
+        var tasks=Class.forName("cloud.apocalipse.pz.agent.features.npc.ServerHumanTasks");
+        var module=tasks.getDeclaredMethod("module",human.getClass());
+        module.setAccessible(true);
+        task=(AssignedTaskModule)module.invoke(null,human);
+        up=true;
+        cancelled=false;
+        previousZ=player.getZ();
+        heightSamples=0;
+        assign(flight.upper());
+    }
+
+    private static Object field(Object receiver,String name) throws ReflectiveOperationException {
+        var field=receiver.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(receiver);
+    }
+    private static void blockLanding(Flight flight) {
+        var square=flight.upper();
+        var factory=ServerHumanFactory.getInstance();
+        factory.registerDormant(new ServerHumanDefinition(BLOCKER,BLOCKER,"Integration Stair Blocker",
+            square.getX()+.5f,square.getY()+.5f,square.getZ(),flight.direction(),false,"PrivateMilitia",PROFILE));
+        factory.activate(BLOCKER);
+        blocker=true;
+    }
+    private static void assign(IsoGridSquare square) {
+        task.assign(new HumanTaskCommand(HumanTaskCommand.Kind.MOVE_TO,Map.of("x",Integer.toString(square.getX()),
+            "y",Integer.toString(square.getY()),"z",Integer.toString(square.getZ()))),null);
+    }
+
+    private static Flight find(ServerMap map,boolean north) {
+        int dx=north?0:-1,dy=north?-1:0;
+        for (var cell:cells) {
+            for (int y=cell.y()*64;y<(cell.y()+1)*64;y++) {
+                for (int x=cell.x()*64;x<(cell.x()+1)*64;x++) {
+                    var top=map.getGridSquare(x,y,0);
+                    if (top==null || top.getStairs()!=(north?IsoObjectType.stairsTN:IsoObjectType.stairsTW)) continue;
+                    var middle=map.getGridSquare(x-dx,y-dy,0);
+                    var bottom=map.getGridSquare(x-2*dx,y-2*dy,0);
+                    if (middle==null || middle.getStairs()!=(north?IsoObjectType.stairsMN:IsoObjectType.stairsMW)
+                        || bottom==null || bottom.getStairs()!=(north?IsoObjectType.stairsBN:IsoObjectType.stairsBW)) continue;
+                    var lower=map.getGridSquare(x-3*dx,y-3*dy,0);
+                    var upper=map.getGridSquare(x+dx,y+dy,1);
+                    if (landing(lower) && landing(upper)) return new Flight(lower,upper,north?IsoDirections.N:IsoDirections.W);
+                }
+            }
+        }
+        throw new IllegalStateException("No stock "+(north?"north":"west")+" stair flight in loaded fixture");
+    }
+
+    private static boolean landing(IsoGridSquare square) {
+        return square!=null && square.isFree(false) && square.TreatAsSolidFloor() && !square.HasStairs();
+    }
+    private static void require(boolean condition,String message) {
+        if (!condition) throw new IllegalStateException(message);
+    }
+    private static void finish(Throwable failure) {
+        done=true;
+        try {
+            if (blocker) ServerHumanFactory.getInstance().remove(BLOCKER);
+            if (actor!=null) ServerHumanFactory.getInstance().remove(actor);
+        } catch (RuntimeException cleanup) {
+            if (failure==null) failure=cleanup;
+            else failure.addSuppressed(cleanup);
+        }
+        try {
+            Files.write(output.resolve(TRACE),trace);
+            if (failure!=null) try (var writer=new PrintWriter(Files.newBufferedWriter(output.resolve(ERROR)))) {
+                failure.printStackTrace(writer);
+            }
+            Files.createFile(output.resolve(COMPLETE));
+        } catch (Exception writing) {
+            throw new IllegalStateException("Could not finish stair fixture",writing);
+        }
+    }
+}

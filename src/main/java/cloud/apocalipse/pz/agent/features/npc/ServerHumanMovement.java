@@ -10,6 +10,8 @@ import cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers.*;
 import zombie.iso.IsoGridSquare;
 import zombie.pathfind.PolygonalMap2;
 import cloud.apocalipse.pz.agent.features.npc.traversal.*;
+import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
+import java.util.function.Predicate;
 
 /** Per-actor movement engine. Executes supplied routes without choosing a destination. */
 final class ServerHumanMovement implements MovementGrid {
@@ -19,7 +21,7 @@ final class ServerHumanMovement implements MovementGrid {
     static final int MAX_WAYPOINTS = 256;
     enum Gait { IDLE, WALK, RUN, SPRINT }
     /** Gait determines native animation; speed is physical tiles per second. */
-    record Snapshot(float x, float y, int z, float facing, float travelDirection,
+    record Snapshot(float x, float y, float z, float facing, float travelDirection,
                     Gait gait, float speed, int predictionUnits, Animation animation) {
         boolean moving() { return gait != Gait.IDLE; }
     }
@@ -43,6 +45,11 @@ final class ServerHumanMovement implements MovementGrid {
     private final HumanTraversal traversal;
     private MovementGrid policy;
     private boolean moving;
+    private HumanStairFlight stairs;
+    private Point stairEntry;
+    private Predicate<Point> stairScope;
+    private int stairDirection;
+    private float stairProgress;
     private List<Tile> route = List.of();
     private int waypoint;
     private long lastStep;
@@ -56,7 +63,7 @@ final class ServerHumanMovement implements MovementGrid {
 
     ServerHumanMovement(ServerHuman human, TraversalWorld world) {
         this.human = human;
-        traversal = new HumanTraversal(human.player, human.definition.z(), world,
+        traversal = new HumanTraversal(human.player, world,
             (from, to) -> policy != null && (policy == this || policy.walkable(from) && policy.walkable(to) && policy.connected(from, to)),
             entering -> {
                 ServerHumanTransport.movement(human);
@@ -173,16 +180,17 @@ final class ServerHumanMovement implements MovementGrid {
 
     /** Resolved gait/speed for native animation flags and prediction. */
     Snapshot snapshot() {
-        return new Snapshot(human.player.getX(), human.player.getY(), human.player.getZi(),
+        return new Snapshot(human.player.getX(), human.player.getY(), human.player.getZ(),
             human.player.getDirectionAngleRadians(), travelDirection(),
             gait(), moving ? resolved.speed() : 0, predictionDistanceUnits(), resolved.animation());
     }
 
     HumanActuator.MotionStatus update(long now) {
-        if (route.isEmpty()) return fail("route_missing");
+        if (route.isEmpty() && stairDirection==0) return fail("route_missing");
         double elapsed = Math.max(0, Math.min(0.15, (now - lastStep) / 1_000_000_000.0));
         lastStep = Math.max(lastStep, now);
         refresh(now);
+        if (stairDirection!=0) return stepStairs(elapsed);
         if (!available() || !policy.available()) return fail("scope_or_origin_unavailable");
         if (traversal.active()) {
             if (resolved.speed() == 0) return fail("traversal_immobile");
@@ -240,6 +248,7 @@ final class ServerHumanMovement implements MovementGrid {
             human.player.setY(ny);
             human.player.realx = nx;
             human.player.realy = ny;
+            human.player.setCurrentSquare(destination);
             travelDirection=(float)Math.atan2(dy,dx);
             if(guarded())faceTarget();else human.player.setDirectionAngle((float)Math.toDegrees(travelDirection+(dragging?Math.PI:0)));
             moving = true;
@@ -252,7 +261,7 @@ final class ServerHumanMovement implements MovementGrid {
 
     /** Native prediction distance is quantized in eighths of a tile. */
     int predictionDistanceUnits() {
-        if (traversal.active() || !moving || waypoint >= route.size()) return 0;
+        if (stairs!=null || traversal.active() || !moving || waypoint >= route.size()) return 0;
         Tile target = route.get(waypoint);
         float x = human.player.getX(), y = human.player.getY();
         double dx = target.x() + 0.5 - x, dy = target.y() + 0.5 - y;
@@ -287,6 +296,8 @@ final class ServerHumanMovement implements MovementGrid {
 
     void stop() {
         traversal.cancel();
+        stairDirection=0;
+        stairScope=null;
         route = List.of();
         policy = null;
         waypoint = 0;
@@ -403,10 +414,73 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     private boolean blocked(float x, float y, float nx, float ny) {
-        return PolygonalMap2.instance.lineClearCollide(x, y, nx, ny, human.definition.z(), null, false, true);
+        return PolygonalMap2.instance.lineClearCollide(x, y, nx, ny, human.player.getZi(), null, false, true);
     }
 
     IsoGridSquare square(int x, int y) {
-        return human.player.getCell().getGridSquare(x, y, human.definition.z());
+        return human.player.getCell().getGridSquare(x, y, human.player.getZi());
+    }
+
+    HumanStairFlight heldStairs() { return stairs; }
+    Point stairCheckpoint() { return stairEntry; }
+
+    boolean startStairs(HumanStairFlight flight, boolean ascending, Predicate<Point> scope, long now) {
+        if (!human.motionAllowed() || dragging || stairs!=null && !stairs.equals(flight)) return false;
+        int entry=ascending?0:4;
+        if (stairs==null) {
+            Point point=flight.point(entry);
+            if (human.player.getZi()!=point.z() || Math.abs(human.player.getX()-point.x()-.5f)>.01f
+                || Math.abs(human.player.getY()-point.y()-.5f)>.01f) return false;
+            stairEntry=point;
+            stairProgress=entry;
+            stairs=flight;
+        }
+        stairDirection=ascending?1:-1;
+        stairScope=scope;
+        lastStep=rhythmOrigin=now;
+        requestedPace=Pace.WALK;
+        return true;
+    }
+
+    private HumanActuator.MotionStatus stepStairs(double elapsed) {
+        if (resolved.speed()==0) return HumanActuator.MotionStatus.RUNNING;
+        var body=human.player;
+        // Keep each validation within one boundary, including after a delayed server tick.
+        float step=(float)Math.min(.25,resolved.speed()*elapsed);
+        float next=Math.clamp(stairProgress+stairDirection*step,0,4);
+        int from=Math.round(stairProgress), to=Math.round(next);
+        var a=stairs.square(body.getCell(),from);
+        var b=stairs.square(body.getCell(),to);
+        if (a==null || b==null || !stairScope.test(stairs.point(to)) || !traversal.clearOfBodies(b)
+            || from!=to && a.testCollideAdjacentAdvanced(b.x-a.x,b.y-a.y,b.z-a.z,false)) {
+            if (stairProgress==0 || stairProgress==4) { stairs=null; stairEntry=null; }
+            return fail("stairs_blocked");
+        }
+        float x=stairs.lower().x()+.5f+stairs.dx()*next;
+        float y=stairs.lower().y()+.5f+stairs.dy()*next;
+        // An exact tile boundary belongs to the square in the direction of the current sample.
+        x=Math.clamp(x,(float)b.x,Math.nextDown(b.x+1f));
+        y=Math.clamp(y,(float)b.y,Math.nextDown(b.y+1f));
+        float z=b.getApparentZ(x-b.x,y-b.y);
+        body.setX(x);
+        body.setY(y);
+        body.setZ(z);
+        body.setCurrentSquare(b);
+        body.realx=x;
+        body.realy=y;
+        body.realz=z;
+        stairProgress=next;
+        travelDirection=(float)Math.atan2(stairs.dy()*stairDirection,stairs.dx()*stairDirection);
+        body.setDirectionAngle((float)Math.toDegrees(travelDirection));
+        if (next==0 || next==4) {
+            stairs=null;
+            stairEntry=null;
+            stop();
+            ServerHumanTransport.movement(human);
+            return HumanActuator.MotionStatus.SUCCEEDED;
+        }
+        moving=true;
+        applyPresentation();
+        return HumanActuator.MotionStatus.RUNNING;
     }
 }

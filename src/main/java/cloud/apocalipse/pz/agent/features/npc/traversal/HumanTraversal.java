@@ -20,7 +20,6 @@ import zombie.pathfind.PolygonalMap2;
 /** Native geometry/interaction adapter for a detached server IsoPlayer. All calls stay on the simulation thread. */
 public final class HumanTraversal implements TraversalExecution.Port {
     private final IsoPlayer player;
-    private final int z;
     private final TraversalWorld world;
     private final BiPredicate<Tile, Tile> policy;
     private final Consumer<Boolean> presentation;
@@ -32,9 +31,9 @@ public final class HumanTraversal implements TraversalExecution.Port {
     private boolean displayedLanded;
     private long clock = Long.MIN_VALUE;
 
-    public HumanTraversal(IsoPlayer player, int z, TraversalWorld world,
+    public HumanTraversal(IsoPlayer player, TraversalWorld world,
                           BiPredicate<Tile, Tile> policy, Consumer<Boolean> presentation, Runnable positionChanged) {
-        this.player = player; this.z = z; this.world = world; this.policy = policy; this.presentation = presentation;
+        this.player = player; this.world = world; this.policy = policy; this.presentation = presentation;
         this.positionChanged = positionChanged;
         execution = new TraversalExecution(player, world.reservations, this);
         world.add(player);
@@ -67,13 +66,14 @@ public final class HumanTraversal implements TraversalExecution.Port {
     /** A viewer joining after commitment must not be pulled back to replay an old crossing. */
     public void announce(UdpConnection viewer) { if (displayed != null && !execution.committed()) send(viewer, true); }
 
-    public IsoGridSquare square(Tile tile) { return player.getCell().getGridSquare(tile.x(), tile.y(), z); }
+    public IsoGridSquare square(Tile tile) { return player.getCell().getGridSquare(tile.x(), tile.y(), player.getZi()); }
     public boolean walkable(Tile tile) {
         IsoGridSquare square = square(tile);
         return square != null && square.isFree(false) && square.TreatAsSolidFloor() && !square.HasStairs()
             && !square.has(IsoFlagType.water);
     }
     public TraversalEdge inspect(Tile from, Tile to) {
+        int z=player.getZi();
         TraversalEdge blocked = new TraversalEdge(from, to, z, TraversalEdge.Kind.BLOCKED, null);
         if (Math.abs((long)from.x() - to.x()) + Math.abs((long)from.y() - to.y()) != 1
             || !walkable(from) || !walkable(to)) return blocked;
@@ -108,7 +108,7 @@ public final class HumanTraversal implements TraversalExecution.Port {
         IsoGridSquare a = square(from);
         return a != null && walkable(from) && walkable(to)
             && !a.testCollideAdjacentAdvanced(to.x() - from.x(), to.y() - from.y(), 0, false)
-            && !PolygonalMap2.instance.lineClearCollide(from.x()+.5F, from.y()+.5F, to.x()+.5F, to.y()+.5F, z, null, false, true);
+            && !PolygonalMap2.instance.lineClearCollide(from.x()+.5F, from.y()+.5F, to.x()+.5F, to.y()+.5F, player.getZi(), null, false, true);
     }
     private boolean windowPassable(IsoWindow window) {
         if (window.isInvincible() || window.isBarricaded()) return false;
@@ -126,17 +126,19 @@ public final class HumanTraversal implements TraversalExecution.Port {
             : door instanceof IsoThumpable thump && !thump.isBarricaded() && !thump.isObstructed() && thump.couldBeOpen(player));
     }
     @Override public TraversalEdge inspect(TraversalEdge planned) {
-        if (!policy.test(planned.from(), planned.to()))
-            return new TraversalEdge(planned.from(), planned.to(), z, TraversalEdge.Kind.BLOCKED, null);
+        if (planned.z()!=player.getZi() || !policy.test(planned.from(), planned.to()))
+            return new TraversalEdge(planned.from(), planned.to(), planned.z(), TraversalEdge.Kind.BLOCKED, null);
         return inspect(planned.from(), planned.to());
     }
     @Override public TraversalExecution.Landing landing(TraversalEdge edge) {
         IsoGridSquare b = square(edge.to());
-        if (!walkable(edge.to()) || !PolygonalMap2.instance.canStandAt(edge.to().x()+.5F, edge.to().y()+.5F, z, null, false, true))
+        if (edge.z()!=player.getZi() || !walkable(edge.to())
+            || !PolygonalMap2.instance.canStandAt(edge.to().x()+.5F, edge.to().y()+.5F, edge.z(), null, false, true))
             return TraversalExecution.Landing.BLOCKED;
-        if (!BodyOccupancy.free(b,player) || world.occupied(player, b)) return TraversalExecution.Landing.OCCUPIED;
+        if (!clearOfBodies(b)) return TraversalExecution.Landing.OCCUPIED;
         return TraversalExecution.Landing.CLEAR;
     }
+    public boolean clearOfBodies(IsoGridSquare square) { return BodyOccupancy.free(square,player) && !world.occupied(player,square); }
     @Override public boolean prepare(TraversalEdge edge) {
         Object object = edge.obstacle();
         if (edge.kind() == TraversalEdge.Kind.DOOR) return at(square(edge.from()), () -> {

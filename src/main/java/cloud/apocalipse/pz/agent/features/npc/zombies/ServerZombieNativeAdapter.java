@@ -50,7 +50,7 @@ final class ServerZombieNativeAdapter {
         || zombie.getCurrentSquare()!=null && zombie.getCurrentSquare().HasStairs();}
     boolean valid(){return zombie.onlineId==onlineId && zombie.getID()==instanceId && !zombie.isDead()
         && ServerMap.instance.zombieMap.get(onlineId)==zombie && zombie.getCurrentSquare()!=null;}
-    boolean interrupted(){
+    boolean interrupted(boolean nativeSimulation){
         if(zombie.isCrawling() || zombie.isReanimatedForGrappleOnly() || zombie.isUseless() || !zombie.isCanWalk()
             || zombie.isKnockedDown() || zombie.isOnFloor() || zombie.isRagdoll() || zombie.isStaggerBack()
             || zombie.isFakeDead() || zombie.isBeingGrappled() || zombie.isGrappling())return true;
@@ -62,7 +62,8 @@ final class ServerZombieNativeAdapter {
         return !(state.equals("ZombieIdleState") || state.equals("GenericDefaultState")
             || state.equals("ZombieTurnAlerted")
             || state.equals("WalkTowardNetworkState") || state.equals("WalkTowardState")
-            || state.equals("LungeNetworkState") || state.equals("LungeState") || state.equals("PathFindState"));
+            || state.equals("LungeNetworkState") || state.equals("LungeState") || state.equals("PathFindState")
+            || nativeSimulation && (state.equals("AttackState") || state.equals("ZombieFaceTargetState")));
     }
     double distance(Victim v){return Math.hypot(x()-v.x(),y()-v.y());}
     boolean immediate(Victim v){return distance(v)<=4.5 && visible(v);}
@@ -86,8 +87,8 @@ final class ServerZombieNativeAdapter {
             (int)Math.floor(v.x()),(int)Math.floor(v.y()),v.z(),false);
         return line!=LosUtil.TestResults.Blocked && line!=LosUtil.TestResults.ClearThroughClosedDoor;
     }
-    boolean contact(Victim v){
-        if(zombie.isNoTeeth() || z()!=v.z() || distance(v)>.72 || !visible(v))return false;
+    boolean contact(Victim v,double range){
+        if(zombie.isNoTeeth() || z()!=v.z() || distance(v)>range || !visible(v))return false;
         var from=square((int)Math.floor(x()),(int)Math.floor(y()));
         var to=square((int)Math.floor(v.x()),(int)Math.floor(v.y()));
         return from!=null && to!=null && !from.isSomethingTo(to) && !to.isSomethingTo(from)

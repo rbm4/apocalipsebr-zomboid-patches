@@ -10,5 +10,6 @@ public interface WalkingPattern {
     record Context(World world, Tile current, Tile home, int z, long sequence) { }
     MovementGrid scope(Context context);
     List<Tile> plan(Context context);
+    default IndoorRoomRoutine roomRoutine() { return null; }
     default void completed(boolean success) { }
 }

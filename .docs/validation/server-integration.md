@@ -60,11 +60,81 @@ resources must exist at `pz.it.home/media`.
 | `pz.it.npcSeating` | `false`. Starts the isolated NPC chair scenario with vanilla Muldraugh assets and NPC persistence disabled. |
 | `pz.it.npcSeatingSimonMod` | Optional path to the Build 42 Simon MDs Tiles mod directory. Stages its assets and enables a second assertion for the exact overgrown folding chair. Requires `pz.it.npcSeating=true`. |
 | `pz.it.npcSeatingLifestyleMod` | Optional path to the Build 42 Apocalipse Lifestyle mod directory. Loads its get-up XML in an isolated test mod. Requires `pz.it.npcSeating=true`. |
+| `pz.it.npcZombieSimulation` | `false`. Streams an isolated map area and runs a native zombie encounter against a stationary NPC. |
+| `pz.it.npcStairs` | `false`. Exercises stock north- and west-facing stairs using NPC move tasks in the isolated Muldraugh fixture. |
+| `pz.it.npcIndoorRoutine` | `false`. Exercises an indoor resident choosing a downstairs day room, an upstairs bedroom and a morning return. |
+| `pz.it.npcZombieSprint` | `false`. Stages a test mod overriding the sprint lunge XML and uses the `sprint1` gait. Requires `pz.it.npcZombieSimulation=true`. |
 
 These are test-harness settings read only by test code. Production configuration
 continues to belong in `AgentConfiguration`. Do not pass production database or
 API settings into ordinary isolated runs. The configured-services task below
 explicitly opts into its selected external settings.
+
+### NPC indoor roaming
+
+```powershell
+mvn verify -Pserver-integration "-Dpz.it.npcIndoorRoutine=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+The test streams the Muldraugh fixture, registers an actor with a
+`walk` module and the `indoor-wander` pattern, and changes the disposable
+world clock from noon to evening to morning. It observes the actor's
+normal scheduler without assigning a movement task. The resident must
+settle on both floors, cross at fractional height, and stay in the home
+building. The test restores the clock and writes `npc-indoor-routine.csv`.
+The Windows run on Build `42.23.0-RC2` observed the resident reach an upstairs
+bedroom after dusk and settle back in the downstairs living room after morning.
+The fixture used stock Muldraugh rooms and a reachable indoor stair flight.
+
+### NPC stairs
+
+```powershell
+mvn verify -Pserver-integration "-Dpz.it.npcStairs=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+After map streaming, a test-only observer registers stationary fixture NPCs and
+assigns production `MOVE_TO` tasks on the simulation thread. Each actor ascends
+and descends a stock flight. The observer checks incremental height, current
+square, movement packet height, interruption and resumption, and settlement
+at each landing. A second detached NPC temporarily occupies the north upper
+landing so the test can verify that the mover stops before entering it and
+continues after it clears. Evidence is written to `npc-stairs-trace.csv`.
+The fixture uses the default Java pathfinder and has no observing client.
+On Windows with JDK 25 and game build `42.23.0-RC2 a394c913e1`, both
+orientations completed the round trip. The occupied landing stopped the NPC
+at Z 0.993 and the same actor reached Z 1.0 after the blocker was removed.
+The native zombie encounter scenario also passed in the shared server run.
+
+### NPC zombie simulation
+
+```powershell
+$env:JAVA_HOME = (Resolve-Path ./jdk).Path
+mvn verify -Pserver-integration "-Dpz.it.npcZombieSimulation=true" "-Dpz.it.verifyStartupHooks=false"
+mvn verify -Pserver-integration "-Dpz.it.npcZombieSimulation=true" "-Dpz.it.npcZombieSprint=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+The test-only observer runs on the owner thread after `ServerMap.preupdate()`
+and counts calls to the original `IsoZombie.update()`. Each run streams the
+Muldraugh fixture, selects an open strip, activates a stationary NPC and
+spawns two real zombies. Ambient zombie spawning is disabled in the
+disposable save. The encounter must walk, lunge, deal damage and complete the
+native attack, while the zombie outside the encounter receives zero native
+updates. The sprint variant requires the animator to select the test mod's
+lunge node, which uses the stock `Zombie_Sprint06` clip with a custom scale.
+The assertion deactivates the NPC and checks that the zombie leaves native
+simulation before it removes the fixture actors. The run's
+`npc-zombie-trace.txt` records states, animation nodes, movement and health.
+This scenario uses no client connections.
+
+On Windows with JDK 25, the selected original archive reported
+`42.23.0-RC2 a394c913e1` (SHA-256
+`99e9d7c5f055ca66de6bdf8d415734b2dfa9b436fd17762dfd02763f3b5b98fc`).
+The stock encounter measured median increments of 0.098 tiles per update
+in the unblended walk and 0.147 in the unblended lunge, 16 samples each.
+The custom sprint node advanced 0.52 tiles per update in the two
+unblended lunge samples. Both encounters dealt damage, completed the
+attack, then stopped receiving updates when the NPC deactivated. The
+uncontrolled zombie recorded zero native updates in both runs.
 
 ### NPC chair routine
 

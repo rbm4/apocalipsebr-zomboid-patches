@@ -3,9 +3,15 @@ package cloud.apocalipse.pz.agent.features.npc;
 import java.util.*;
 import cloud.apocalipse.pz.agent.features.npc.zombies.*;
 import zombie.characters.IsoZombie;
+import zombie.MovingObjectUpdateSchedulerUpdateBucket;
+import zombie.UpdateSchedulerSimulationLevel;
 import zombie.core.raknet.UdpConnection;
 import zombie.popman.NetworkZombieManager;
 import zombie.network.packets.character.*;
+import zombie.core.skinnedmodel.advancedanimation.AnimEvent;
+import zombie.core.skinnedmodel.advancedanimation.AnimEventSetVariable;
+import zombie.core.skinnedmodel.advancedanimation.AnimationVariableReference;
+import zombie.core.skinnedmodel.advancedanimation.AnimationVariableSource;
 
 /** Preserves native ownership lists and packet bookkeeping; adds only NPC authority/overlay. */
 public final class NpcZombieHooks {
@@ -54,5 +60,52 @@ public final class NpcZombieHooks {
         return count;
     }
     public static void hit(Object object){if(ServerHumanFactory.ready()&&object instanceof IsoZombie zombie)ServerZombieController.getInstance().hit(zombie);}
+    public static boolean nativeSimulation(Object character) {
+        return zombie.network.GameServer.server && character instanceof IsoZombie zombie && ServerHumanFactory.ready()
+            && ServerZombieController.getInstance().nativeSimulation(zombie);
+    }
+    public static boolean blocksAnimationVariables(Object character) {
+        return zombie.network.GameServer.server && !nativeSimulation(character);
+    }
+    public static AnimationVariableSource animationVariables(Object character) {
+        return nativeSimulation(character) ? ServerZombieController.getInstance().animationVariables((IsoZombie) character) : null;
+    }
+    public static void applyNativeAnimationVariableEvent(Object character,Object event) {
+        if (!nativeSimulation(character)) return;
+        // Dedicated zombies have no constructor-installed variable event listeners.
+        var zombie = (IsoZombie) character;
+        if (event instanceof AnimEventSetVariable set) {
+            set.variableReference.setVariable(zombie,set.setVariableValue);
+        } else if (event instanceof AnimEvent clear && "ClearVariable".equalsIgnoreCase(clear.eventName)) {
+            AnimationVariableReference.fromRawVariableName(clear.parameterValue).clearVariable(zombie);
+        }
+    }
+    public static void scheduleNative(Object buckets) {
+        if (!zombie.network.GameServer.server || !ServerHumanFactory.ready()) return;
+        var full = ((MovingObjectUpdateSchedulerUpdateBucket[]) buckets)[UpdateSchedulerSimulationLevel.FULL.getUpdateOrderIndex()];
+        ServerZombieController.getInstance().scheduleNative(full::add);
+    }
+    public static void beginNativeAttack(Object character) {
+        if (nativeSimulation(character)) ServerZombieController.getInstance().beginNativeAttack((IsoZombie) character);
+    }
+    public static boolean nativeAttackContact(Object character, String reaction) {
+        if (!nativeSimulation(character)) return false;
+        ServerZombieController.getInstance().nativeAttackContact((IsoZombie) character, reaction);
+        return true;
+    }
+    public static boolean blocksNativeRetarget(Object character,Object target) {
+        return target!=null && nativeSimulation(character)
+            && !ServerZombieController.getInstance().isEncounterTarget((IsoZombie) character,target);
+    }
+    public static boolean nativeTargetVisible(Object character) {
+        return ServerZombieController.getInstance().nativeTargetVisible((IsoZombie) character);
+    }
+    public static void keepLungeDirection(Object character) {
+        if (!(character instanceof IsoZombie z) || z.vectorToTarget.x!=0 || z.vectorToTarget.y!=0
+            || !nativeSimulation(z)) return;
+        // Native lunge normalizes this vector even when both actors share a position.
+        var forward = z.getForwardDirection();
+        z.vectorToTarget.set(forward.x*.001f,forward.y*.001f);
+    }
     static void reset(){relays=List.of();ServerZombieController.getInstance().reset();ServerCorpseDragAuthority.reset();}
 }

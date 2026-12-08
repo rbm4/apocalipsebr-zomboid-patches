@@ -4,6 +4,9 @@ import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.experimental.worldsimulation.WorldSimulation;
 import cloud.apocalipse.pz.agent.integration.probe.RoomRegistrationProbe;
 import cloud.apocalipse.pz.agent.integration.probe.NpcSeatingProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcZombieSimulationProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcStairsProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcIndoorRoutineProbe;
 import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
 import cloud.apocalipse.pz.agent.integration.probe.ChunkDownloadBurst;
@@ -98,6 +101,27 @@ final class IntegrationLaunchSettings {
             throw new IllegalArgumentException("The moving-object scenario requires -Dpz.it.streaming=true");
         }
         boolean configured = Boolean.parseBoolean(runner.getProperty(TASK_CONFIGURATION, "false"));
+        boolean npcStairs=Boolean.parseBoolean(runner.getProperty(NpcStairsProbe.PROPERTY));
+        boolean indoorRoutine=Boolean.parseBoolean(runner.getProperty(NpcIndoorRoutineProbe.PROPERTY));
+        if (npcStairs || indoorRoutine) {
+            if (configured || streaming) throw new IllegalArgumentException("NPC movement scenarios require an isolated server");
+            if (npcStairs) settings.put(NpcStairsProbe.PROPERTY,"true");
+            if (indoorRoutine) settings.put(NpcIndoorRoutineProbe.PROPERTY,"true");
+            settings.put(AgentConfiguration.NPC_ENABLED_PROPERTY,"true");
+            settings.put(AgentConfiguration.NPC_ACTORS_ENABLED_PROPERTY,"true");
+            settings.put(AgentConfiguration.NPC_ARG_APOCBR_NPC_PERSISTENCE_ENABLED,"false");
+            settings.put(AgentConfiguration.NPC_ARG_APOCBR_NPC_LOGLEVEL,runner.getProperty(AgentConfiguration.NPC_ARG_APOCBR_NPC_LOGLEVEL,"ERROR"));
+        }
+        if (Boolean.parseBoolean(runner.getProperty(NpcZombieSimulationProbe.PROPERTY))) {
+            if (configured || streaming) throw new IllegalArgumentException("NPC zombie simulation requires an isolated server");
+            settings.put(NpcZombieSimulationProbe.PROPERTY, "true");
+            settings.put(NpcZombieSimulationProbe.SPRINT, runner.getProperty(NpcZombieSimulationProbe.SPRINT,"false"));
+            settings.put(AgentConfiguration.NPC_ENABLED_PROPERTY, "true");
+            settings.put(AgentConfiguration.NPC_ACTORS_ENABLED_PROPERTY, "true");
+            settings.put(AgentConfiguration.NPC_NATIVE_ZOMBIE_SIMULATION, "true");
+            settings.put(AgentConfiguration.NPC_ARG_APOCBR_NPC_LOGLEVEL, runner.getProperty(AgentConfiguration.NPC_ARG_APOCBR_NPC_LOGLEVEL,"ERROR"));
+            settings.put(AgentConfiguration.NPC_ARG_APOCBR_NPC_PERSISTENCE_ENABLED, "false");
+        }
         boolean lifestyleGetUp = runner.getProperty(NpcSeatingProbe.LIFESTYLE_MOD_PROPERTY) != null;
         if ((lifestyleGetUp || runner.getProperty(NpcSeatingProbe.SIMON_MOD_PROPERTY) != null)
             && !Boolean.parseBoolean(runner.getProperty(NpcSeatingProbe.PROPERTY))) {

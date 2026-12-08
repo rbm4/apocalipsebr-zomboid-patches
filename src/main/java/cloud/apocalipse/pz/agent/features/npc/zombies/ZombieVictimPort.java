@@ -9,5 +9,5 @@ public interface ZombieVictimPort {
     record Victim(short id, IsoPlayer body, float x, float y, int z) { }
     List<Victim> snapshot();
     Victim resolve(short id);
-    String strike(Victim expected, IsoZombie attacker, long execution);
+    String strike(Victim expected, IsoZombie attacker, String reaction);
 }

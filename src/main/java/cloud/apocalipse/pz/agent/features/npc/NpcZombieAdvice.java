@@ -1,8 +1,73 @@
 package cloud.apocalipse.pz.agent.features.npc;
 
 import net.bytebuddy.asm.Advice;
+import net.bytebuddy.implementation.bytecode.assign.Assigner;
 
 public final class NpcZombieAdvice {
+    public static class NativeVariables {
+        @Advice.OnMethodEnter(skipOn=Advice.OnNonDefaultValue.class)
+        public static Object enter(@Advice.This Object character) { return NpcZombieHooks.animationVariables(character); }
+        @Advice.OnMethodExit
+        public static void exit(@Advice.Enter Object variables, @Advice.Return(readOnly=false,typing=Assigner.Typing.DYNAMIC) Object value) {
+            if (variables != null) value=variables;
+        }
+    }
+    public static class NativeAnimationEvent {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.This Object character,@Advice.Argument(2) Object event) {
+            NpcZombieHooks.applyNativeAnimationVariableEvent(character,event);
+        }
+    }
+    public static class ScheduleNative {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.FieldValue("simulationLevels") Object buckets) { NpcZombieHooks.scheduleNative(buckets); }
+    }
+    public static class NativeLocal {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.This Object character, @Advice.Return(readOnly=false) boolean value) {
+            if (!value && NpcZombieHooks.nativeSimulation(character)) value = true;
+        }
+    }
+    public static class NativeRemote {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.This Object character, @Advice.Return(readOnly=false) boolean value) {
+            if (value && NpcZombieHooks.nativeSimulation(character)) value = false;
+        }
+    }
+    public static class NativeGui {
+        @Advice.OnMethodEnter(skipOn=Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This Object character) { return NpcZombieHooks.nativeSimulation(character); }
+    }
+    public static class NativeRetarget {
+        @Advice.OnMethodEnter(skipOn=Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This Object character,@Advice.Argument(0) Object target) {
+            return NpcZombieHooks.blocksNativeRetarget(character,target);
+        }
+    }
+    public static class NativeTargetVisibility {
+        @Advice.OnMethodEnter(skipOn=Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This Object character) { return NpcZombieHooks.nativeSimulation(character); }
+        @Advice.OnMethodExit
+        public static void exit(@Advice.This Object character,@Advice.Enter boolean nativeEncounter,
+                                @Advice.Return(readOnly=false) boolean visible) {
+            if (nativeEncounter) visible=NpcZombieHooks.nativeTargetVisible(character);
+        }
+    }
+    public static class NativeLunge {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.Argument(0) Object character) { NpcZombieHooks.keepLungeDirection(character); }
+    }
+    public static class NativeAttackStart {
+        @Advice.OnMethodExit public static void exit(@Advice.Argument(0) Object character) {
+            NpcZombieHooks.beginNativeAttack(character);
+        }
+    }
+    public static class NativeAttackContact {
+        @Advice.OnMethodEnter(skipOn=Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.Argument(0) String reaction, @Advice.Argument(1) Object character) {
+            return NpcZombieHooks.nativeAttackContact(character, reaction);
+        }
+    }
     public static class Auth {
         @Advice.OnMethodEnter(skipOn=Advice.OnNonDefaultValue.class) public static boolean enter(@Advice.Argument(0) Object z){return NpcZombieHooks.auth(z);}
     }
