@@ -13,11 +13,16 @@ import zombie.pathfind.PolygonalMap2;
 /** Native validation only: scope, occupancy and bounded collision queries. No rest policy. */
 final class ServerHumanSeatingGeometry {
     private final ServerHuman human;private final ServerHumanFurniture furniture;
-    ServerHumanSeatingGeometry(ServerHuman human,ServerHumanFurniture furniture){this.human=human;this.furniture=furniture;}
+    private final ServerHumanSeatingMotion motion;
+    ServerHumanSeatingGeometry(ServerHuman human,ServerHumanFurniture furniture,ServerHumanSeatingMotion motion){
+        this.human=human;this.furniture=furniture;this.motion=motion;
+    }
     Plan resolve(Token token,String side,long now){
         human.requireAuthority();var object=furniture.resolve(token);var candidate=furniture.candidate(token,now);
         if(object==null||candidate==null||object.getSquare().getObjects().size()>128||!sameRoom(object))return null;
-        var square=object.getSquare();var plan=SeatingGeometry.plan(candidate,side,square.isSolid()||square.isSolidTrans());
+        var displacement=motion.forSide(side);
+        if(displacement==null)return null;
+        var square=object.getSquare();var plan=SeatingGeometry.plan(candidate,side,square.isSolid()||square.isSolidTrans(),displacement);
         if(plan==null||!free(plan.approach())||!free(plan.exit())||!passage(plan.approach(),plan.seat())||!passage(plan.seat(),plan.exit()))return null;
         // Only the owned seat may account for solid furniture on the mechanical transition tile.
         for(var other:square.getObjects())if(other!=object&&other.getProperties()!=null

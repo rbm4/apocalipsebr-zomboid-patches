@@ -11,6 +11,8 @@ import zombie.debug.DebugLog;
 public final class HumanLog {
     public enum Level { DEBUG, INFO, WARN, ERROR, OFF }
     private static final Level THRESHOLD=configuredLevel();
+    static final boolean SEATING_DEBUG=Boolean.parseBoolean(
+        AgentConfiguration.systemProperty(AgentConfiguration.NPC_SEATING_DEBUG_PROPERTY,"false"));
     private HumanLog() { }
     private static Level configuredLevel(){
         try{return Level.valueOf(AgentConfiguration.systemProperty(AgentConfiguration.NPC_ARG_APOCBR_NPC_LOGLEVEL,"ERROR").trim().toUpperCase(Locale.ROOT));}
@@ -19,6 +21,9 @@ public final class HumanLog {
     public static boolean enabled(Level level){return level!=Level.OFF&&level.ordinal()>=THRESHOLD.ordinal();}
     public static void log(Level level,Supplier<String> message){
         if(enabled(level))DebugLog.log("[ApocBR][NPC]["+level+"] "+message.get());
+    }
+    static void seating(String message){
+        DebugLog.log("[ApocBR][NPC][Seating][DEBUG] "+message);
     }
     /** Emitted after a changed checkpoint is offered, not for individual state mutations. */
     static void checkpoint(ApocBRNpcStore.State previous,ApocBRNpcStore.State next){

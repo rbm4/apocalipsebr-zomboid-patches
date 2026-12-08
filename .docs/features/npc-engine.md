@@ -44,6 +44,12 @@ All installation contracts are declared in `hookChecks()` for automatic discover
 
 ## Furniture token lifetime
 
+The dedicated server initializes vanilla seating before it loads server mods.
+For enabled NPC actors, the agent reloads the native seating catalog on
+successful return from `GameServer.doMinimumInit()` when mods are loaded.
+The original startup call remains available to vanilla, and the reload
+clears its earlier catalog before rebuilding to avoid duplicate entries.
+
 For profiles with the `rest` module, the `GameServer.main` simulation hook
 captures nearby seating metadata before the actor update. Rest selects the
 nearest fresh, unoccupied seat on the actor's floor and tries its advertised
@@ -53,12 +59,30 @@ starting movement. A refused entry side is temporarily skipped so another
 side of the same seat can be tried. Profiles can keep walking when all
 observed seats are unavailable.
 
+The NPC seating planner samples the first and last deferred-bone frames
+from the loaded human sit-down and get-up nodes. It uses the native axis
+projection and caches the displacement for each entry side for the lifetime
+of that actor. Missing or unusable clip data rejects the request before a
+reservation or pose change. The existing approach, reservation, cancellation,
+and collision checks still own the seating lifecycle. The calculation does
+not run through vanilla player seating or change the server-wide animation
+guard. The seat animations still use the existing transition timing.
+
+Enable `-Dapocbr.npc.seatingDebug=true` to log the active profile revision,
+chair discovery and coverage, and the outcomes of seating requests and phase
+changes under `[ApocBR][NPC][Seating][DEBUG]`. Scan summaries are limited to
+one per NPC every five seconds. The flag defaults to `false` and is independent
+of the general NPC log level.
+
 The regression test covers the handoff from metadata-only observations to the
 seating request through the modular scheduler, including interruption of
 walking, retry on another side, and cancellation when threat observations
 become unavailable. On Windows with JDK 25, the 10 focused NPC tests and shaded
 NPC linkage smoke passed against the original 42.23.0-RC1 archive
 (`99e9d7c5f055ca66de6bdf8d415734b2dfa9b436fd17762dfd02763f3b5b98fc`).
+The [opt-in NPC chair scenario](../validation/server-integration.md#npc-chair-routine)
+also exercises a healthy actor's autonomous sit, stand and chair release in
+a disposable dedicated-server world.
 Live acceptance for Sargento G still needs his published
 `rest` profile loaded in the military tent, a reachable seat with native
 seating metadata, and an observing client to verify sitting and standing.

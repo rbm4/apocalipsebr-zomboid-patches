@@ -60,6 +60,7 @@ public final class HookProbe {
             }
         });
         if (Boolean.getBoolean(RoomRegistrationProbe.PROPERTY)) RoomRegistrationProbe.install(directory.getParent(), instrumentation);
+        if (Boolean.getBoolean(NpcSeatingProbe.PROPERTY)) NpcSeatingProbe.install(directory.getParent(), instrumentation);
         if (Boolean.getBoolean(PlayerCaptureProbe.PROPERTY) || Boolean.getBoolean(PlayerCaptureProbe.ALLOCATION_PROPERTY)) {
             PlayerCaptureProbe.install(directory.getParent(), instrumentation);
         }

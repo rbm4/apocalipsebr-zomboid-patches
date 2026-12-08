@@ -37,6 +37,8 @@ public final class NpcModule implements AgentModule {
             new HookCheck("npc-quit", "zombie.network.ServerMap", "QueuedQuit", runtime, "shutdown", false),
             new HookCheck("npc-console-quit", "zombie.network.ServerMap", "preupdate", runtime, "shutdown", false)));
         if(AgentConfiguration.npcActorsEnabled()){
+            checks.add(new HookCheck("npc-seating-mod-data", "zombie.network.GameServer", "doMinimumInit",
+                NpcFurnitureHooks.class.getName(), "reloadSeatingAfterMods", false));
             String hooks=NpcGameplayHooks.class.getName();
             checks.add(new HookCheck("npc-slots","zombie.network.GameServer","getFreeSlot",hooks,"freeSlot",false));
             checks.add(new HookCheck("npc-membership","zombie.iso.IsoCell","<init>",NpcMembershipSet.class.getName(),"wrap",false));
@@ -93,6 +95,9 @@ public final class NpcModule implements AgentModule {
                     if (name.endsWith("ServerMap") && type.getDeclaredMethods().filter(named("QueuedQuit")
                             .and(takesArguments(0)).and(returns(void.class))).size() != 1)
                         throw new IllegalStateException("Missing NPC native quit boundary");
+                    if (name.endsWith("GameServer") && AgentConfiguration.npcActorsEnabled()
+                        && type.getDeclaredMethods().filter(named("doMinimumInit").and(isStatic()).and(hasDescriptor("()V"))).size() != 1)
+                        throw new IllegalStateException("Missing NPC seating mod-load boundary");
                     var transformed=transform(name, new ByteBuddy().redefine(type, locator));
                     if(AgentConfiguration.npcActorsEnabled())transformed=actorTransform(name,transformed);
                     transformed.make();
@@ -133,7 +138,9 @@ public final class NpcModule implements AgentModule {
 
     static DynamicType.Builder<?> actorTransform(String name,DynamicType.Builder<?> builder){
         return switch(name){
-            case "zombie.network.GameServer"->builder.visit(Advice.to(NpcGameplayAdvice.Slot.class).on(named("getFreeSlot").and(isStatic()).and(takesArguments(0)).and(returns(short.class))));
+            case "zombie.network.GameServer"->builder
+                .visit(Advice.to(NpcGameplayAdvice.Slot.class).on(named("getFreeSlot").and(isStatic()).and(takesArguments(0)).and(returns(short.class))))
+                .visit(Advice.to(NpcGameplayAdvice.SeatingAfterMods.class).on(named("doMinimumInit").and(isStatic()).and(hasDescriptor("()V"))));
             case "zombie.iso.IsoCell"->builder.visit(new NpcCellVisitor())
                 .visit(Advice.to(NpcGameplayAdvice.WorldReset.class).on(named("Dispose").and(takesArguments(0))));
             case "zombie.iso.IsoWorld"->builder.visit(Advice.to(NpcGameplayAdvice.WorldReset.class).on(named("KillCell").and(takesArguments(0))));

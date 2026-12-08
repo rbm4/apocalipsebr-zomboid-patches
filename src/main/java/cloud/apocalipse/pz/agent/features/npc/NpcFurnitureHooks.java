@@ -1,8 +1,20 @@
 package cloud.apocalipse.pz.agent.features.npc;
 
+import zombie.ZomboidFileSystem;
+import zombie.seating.SeatingManager;
+
 /** Native lifecycle entry points for the server's issued furniture bindings. */
 public final class NpcFurnitureHooks {
     private NpcFurnitureHooks() {}
+
+    /** Vanilla initializes seating before the server's mod list is populated. */
+    public static void reloadSeatingAfterMods() {
+        if (ZomboidFileSystem.instance.getModIDs().isEmpty()) return;
+        var seating = SeatingManager.getInstance();
+        // init appends its inputs, so discard the early base-only catalog before reloading.
+        seating.Reset();
+        seating.init();
+    }
 
     public static void invalidate(Object object) {
         var furniture = ServerHumanFactory.furnitureOnOwner();

@@ -774,9 +774,7 @@ public final class StreamingProbe {
 
     private static void renewRelevance(ServerMap map, List<StreamingWorkload.Cell> cells) {
         if (workload.positions().isEmpty()) {
-            for (var cell : cells) {
-                map.loadOrKeepRelevent(cell.x() - map.getMinX(), cell.y() - map.getMinY());
-            }
+            keepCellsRelevant(map, cells);
         } else {
             for (var position : workload.positions()) {
                 map.characterIn(position.chunkX(), position.chunkY(), StreamingWorkload.CHUNK_GRID_WIDTH);
@@ -784,7 +782,13 @@ public final class StreamingProbe {
         }
     }
 
-    private static int countChunks(ServerMap map, List<StreamingWorkload.Cell> cells) {
+    static void keepCellsRelevant(ServerMap map, List<StreamingWorkload.Cell> cells) {
+        for (var cell : cells) {
+            map.loadOrKeepRelevent(cell.x() - map.getMinX(), cell.y() - map.getMinY());
+        }
+    }
+
+    static int countChunks(ServerMap map, List<StreamingWorkload.Cell> cells) {
         int total = 0;
         for (var target : cells) {
             int x = target.x();

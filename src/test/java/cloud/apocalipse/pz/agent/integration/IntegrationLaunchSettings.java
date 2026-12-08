@@ -3,6 +3,7 @@ package cloud.apocalipse.pz.agent.integration;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.experimental.worldsimulation.WorldSimulation;
 import cloud.apocalipse.pz.agent.integration.probe.RoomRegistrationProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcSeatingProbe;
 import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
 import cloud.apocalipse.pz.agent.integration.probe.ChunkDownloadBurst;
@@ -97,6 +98,21 @@ final class IntegrationLaunchSettings {
             throw new IllegalArgumentException("The moving-object scenario requires -Dpz.it.streaming=true");
         }
         boolean configured = Boolean.parseBoolean(runner.getProperty(TASK_CONFIGURATION, "false"));
+        boolean lifestyleGetUp = runner.getProperty(NpcSeatingProbe.LIFESTYLE_MOD_PROPERTY) != null;
+        if ((lifestyleGetUp || runner.getProperty(NpcSeatingProbe.SIMON_MOD_PROPERTY) != null)
+            && !Boolean.parseBoolean(runner.getProperty(NpcSeatingProbe.PROPERTY))) {
+            throw new IllegalArgumentException("NPC seating mods require -D" + NpcSeatingProbe.PROPERTY + "=true");
+        }
+        if (Boolean.parseBoolean(runner.getProperty(NpcSeatingProbe.PROPERTY))) {
+            if (configured || streaming) throw new IllegalArgumentException("NPC seating requires an isolated server without a competing streaming workload");
+            settings.put(NpcSeatingProbe.PROPERTY, "true");
+            if (lifestyleGetUp) settings.put(NpcSeatingProbe.LIFESTYLE_PROBE_PROPERTY, "true");
+            settings.put(AgentConfiguration.NPC_ENABLED_PROPERTY, "true");
+            settings.put(AgentConfiguration.NPC_ACTORS_ENABLED_PROPERTY, "true");
+            settings.put(AgentConfiguration.NPC_ARG_APOCBR_NPC_PERSISTENCE_ENABLED, "false");
+            String seatingDebug = runner.getProperty(AgentConfiguration.NPC_SEATING_DEBUG_PROPERTY);
+            if (seatingDebug != null) settings.put(AgentConfiguration.NPC_SEATING_DEBUG_PROPERTY, seatingDebug);
+        }
         if (Boolean.parseBoolean(runner.getProperty(PlayerCaptureProbe.PROPERTY))) {
             if (configured) throw new IllegalArgumentException("Player capture measurement requires the isolated server fixture");
             settings.put(PlayerCaptureProbe.PROPERTY, "true");

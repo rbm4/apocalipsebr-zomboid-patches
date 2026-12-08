@@ -13,6 +13,7 @@ import zombie.iso.*;
 final class ServerHumanSeating implements HumanSeating {
     private final ServerHuman human;private final ServerHumanFurniture furniture;
     private final ServerHumanSeatingGeometry geometry;
+    private final ServerHumanSeatingMotion motion;
     final ServerHumanSeatingTransport transport;
     private SeatingExecution active;
     private Session session;
@@ -20,25 +21,36 @@ final class ServerHumanSeating implements HumanSeating {
     private long nextRecovery;
     private long lastTick=Long.MIN_VALUE,epoch;
     private boolean closed,issuingMovement;
-    private final boolean supported;
     private String lastReason="not_started";
-    ServerHumanSeating(ServerHuman human,ServerHumanFurniture furniture){this(human,furniture,ServerHumanSeatingAssets.supported());}
-    ServerHumanSeating(ServerHuman human,ServerHumanFurniture furniture,boolean supported){this.human=human;this.furniture=furniture;this.supported=supported;geometry=new ServerHumanSeatingGeometry(human,furniture);transport=new ServerHumanSeatingTransport(human,this);}
+    ServerHumanSeating(ServerHuman human,ServerHumanFurniture furniture){
+        this.human=human;this.furniture=furniture;
+        motion=new ServerHumanSeatingMotion(human);
+        geometry=new ServerHumanSeatingGeometry(human,furniture,motion);
+        transport=new ServerHumanSeatingTransport(human,this);
+    }
     public Execution begin(Request request,long now){
         human.requireAuthority();Objects.requireNonNull(request);
-        if(!supported){lastReason="unsupported_assets";return null;}
         var mode=human.activity.mode();
         if(closed||active!=null||recovery!=null||human.player.isSittingOnFurniture()||human.player.getSitOnFurnitureObject()!=null
             ||!furniture.available(human)||human.state.snapshot().dead()||human.movement.traversing()
-            ||mode!=cloud.apocalipse.pz.agent.features.npc.brain.HumanActivityController.Mode.AUTONOMOUS&&mode!=cloud.apocalipse.pz.agent.features.npc.brain.HumanActivityController.Mode.ACTION){lastReason="busy_or_unavailable";return null;}
+            ||mode!=cloud.apocalipse.pz.agent.features.npc.brain.HumanActivityController.Mode.AUTONOMOUS&&mode!=cloud.apocalipse.pz.agent.features.npc.brain.HumanActivityController.Mode.ACTION)return reject(request,"busy_or_unavailable");
+        if(motion.forSide(request.side())==null)return reject(request,"seating_animation_unavailable");
         furniture.retain(human);
         try{
             var plan=geometry.resolve(request.target(),request.side(),now);var object=furniture.resolve(request.target());
-            if(plan==null||object==null||geometry.occupied(object)){lastReason="unusable_geometry_or_occupied";furniture.release(human);return null;}
+            if(plan==null||object==null||geometry.occupied(object)){
+                furniture.release(human);
+                return reject(request,"unusable_geometry_or_occupied");
+            }
             var next=new Session(plan,object,human.state.snapshot().vitals().health());
             var execution=new SeatingExecution(human.incarnation,furniture.reservations,request,next,now);
-            if(execution.status()!=Status.RUNNING){furniture.release(human);return null;}
+            if(execution.status()!=Status.RUNNING){
+                furniture.release(human);
+                if(HumanLog.SEATING_DEBUG)trace(request,"rejected",execution.reason());
+                return null;
+            }
             session=next;active=execution;epoch++;lastTick=Long.MIN_VALUE;lastReason="running";
+            if(HumanLog.SEATING_DEBUG)trace(request,"accepted",active.phase().name());
             return new Execution(){
                 public boolean seated(){human.requireAuthority();return active==execution&&execution.phase()==Phase.SEATED;}
                 public Status update(long at){human.requireAuthority();if(active==execution)tick(at);return execution.status();}
@@ -46,14 +58,32 @@ final class ServerHumanSeating implements HumanSeating {
             };
         }catch(RuntimeException failure){furniture.release(human);throw failure;}
     }
+    private Execution reject(Request request,String reason){
+        lastReason=reason;
+        if(HumanLog.SEATING_DEBUG)trace(request,"rejected",reason);
+        return null;
+    }
+    private void trace(Request request,String event,String reason){
+        var target=request.target();
+        HumanLog.seating(event+" key="+human.definition.key()+"; seat="+target.x()+","+target.y()+","+target.z()
+            +"; side="+request.side()+"; reason="+reason);
+    }
     void tick(long now){
         human.requireAuthority();
         if(now<=lastTick)return;lastTick=now;
         transport.clock(now);
         if(active!=null){
             var execution=active;
+            var previous=HumanLog.SEATING_DEBUG?execution.phase():null;
             try{execution.update(now);}catch(RuntimeException failure){HumanLog.log(HumanLog.Level.ERROR,()->"seating failed key="+human.definition.key()+"; issue="+failure.getClass().getSimpleName());}
-            finally{if(execution.status()!=Status.RUNNING){lastReason=execution.reason();active=null;session=null;if(recovery==null)furniture.release(human);}}
+            finally{
+                if(HumanLog.SEATING_DEBUG&&previous!=execution.phase()){
+                    var target=session.plan.target();
+                    HumanLog.seating("phase key="+human.definition.key()+"; seat="+target.x()+","+target.y()+","+target.z()
+                        +"; "+previous+" -> "+execution.phase()+"; reason="+execution.reason());
+                }
+                if(execution.status()!=Status.RUNNING){lastReason=execution.reason();active=null;session=null;if(recovery==null)furniture.release(human);}
+            }
         }
         if(recovery!=null&&now>=nextRecovery){
             nextRecovery=now+1_000_000_000L;var state=human.state.snapshot();

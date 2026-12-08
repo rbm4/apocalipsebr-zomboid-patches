@@ -57,11 +57,76 @@ resources must exist at `pz.it.home/media`.
 | `pz.it.steamPeerWorkshop` | Optional downloaded peer mod directory (Workshop item `3847446314`). Stages it inside the isolated cache and runs the Steam peer console dispatch assertion. |
 | `pz.it.playerCapture` | `false`. Measures detached player capture, row projection and row diff using synthetic inventory and Lua data in the isolated server. |
 | `pz.it.playerAllocation` | `false`. Profiles paired idle and sustained player capture windows, with JFR and separate server/worker counters. Use a dedicated isolated run. |
+| `pz.it.npcSeating` | `false`. Starts the isolated NPC chair scenario with vanilla Muldraugh assets and NPC persistence disabled. |
+| `pz.it.npcSeatingSimonMod` | Optional path to the Build 42 Simon MDs Tiles mod directory. Stages its assets and enables a second assertion for the exact overgrown folding chair. Requires `pz.it.npcSeating=true`. |
+| `pz.it.npcSeatingLifestyleMod` | Optional path to the Build 42 Apocalipse Lifestyle mod directory. Loads its get-up XML in an isolated test mod. Requires `pz.it.npcSeating=true`. |
 
 These are test-harness settings read only by test code. Production configuration
 continues to belong in `AgentConfiguration`. Do not pass production database or
 API settings into ordinary isolated runs. The configured-services task below
 explicitly opts into its selected external settings.
+
+### NPC chair routine
+
+```powershell
+$env:JAVA_HOME = (Resolve-Path ./jdk).Path
+mvn verify -Pserver-integration "-Dpz.it.npcSeating=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+To also test Workshop item `2852704777`, point the fixture to a local copy of
+its `mods/Simon-MDs-Tiles` directory:
+
+```powershell
+$simon = "Z:/SteamLibrary/steamapps/workshop/content/108600/2852704777/mods/Simon-MDs-Tiles"
+mvn verify -Pserver-integration "-Dpz.it.npcSeating=true" "-Dpz.it.npcSeatingSimonMod=$simon" "-Dpz.it.verifyStartupHooks=false"
+```
+
+The fixture copies the Build 42 tile definitions and texture pack into its
+disposable server cache and loads a companion mod with the exact `_60`
+folding chair's seating entry from ApocalipseBR 10 Years Later. This fixture
+requires no Steam connection. Both variants run in the shared server JVM as
+independent assertions. Each requires native seating metadata for its placed
+chair, checks the hook at `GameServer.doMinimumInit()`, and exercises the
+same autonomous NPC lifecycle.
+
+To cover the Lifestyle conflict, also pass `-Dpz.it.npcSeatingLifestyleMod=<path-to-mods/Lifestyle>`.
+The test mod loads the original Lifestyle ground get-up XML without its Lua
+or unrelated media. The assertion verifies the Lifestyle node is present
+in the native `getup` state and records the loaded clip, deferred bone
+frame count and measured displacement for each stock sit-down and get-up
+direction. The production NPC must then seat and stand using those runtime
+assets. The server-side assertion does not measure client animation playback.
+
+After readiness, the test-only probe runs on the owner thread at the exit
+of native `ServerMap.preupdate()`. It keeps the existing four Muldraugh
+smoke cells relevant until their chunks integrate, places a stock chair
+in a clear vanilla room, and registers and activates a healthy NPC with
+the production `rest` profile module. The fixture starts with no zombie
+population. The normal `GameServer.main` NPC hook drives sensing, behavior
+selection, movement and seating, with a two-second seated interval.
+The probe checks chair discovery, the seated and stand-up phases, the
+native chair occupancy flag, and actor deactivation/removal. It removes
+the chair and releases cell relevance after the scenario.
+
+The run directory keeps `npc-seating-stock-trace.txt` and, when enabled,
+`npc-seating-simon-trace.txt`, an error report on failure,
+and the usual console, manifest and original-JAR hook evidence. The scenario
+uses a synthetic profile registered in memory. It exercises the server-side
+chair lifecycle. Published PostgreSQL profiles, Sargento G's tent, client
+packet delivery and visible animations require separate coverage.
+
+Validated on Windows with JDK 25 and the installed 42.23.0-RC2 archive
+(`99e9d7c5f055ca66de6bdf8d415734b2dfa9b436fd17762dfd02763f3b5b98fc`).
+In the Simon fixture run, the native catalog contained the companion mod
+and the base game. Both assertions integrated 256 chunks, completed the sit
+and stand phases, and released the chair. The dedicated server shut down
+gracefully. Failsafe retains the agent hash and original-JAR hook evidence
+with the run artifacts.
+
+The run with both Simon MDs Tiles and the Lifestyle get-up fixture found
+31 deferred-bone frames for each of the six sit-down and get-up clips.
+Both chairs completed the front-entry lifecycle using the sampled
+displacement. The left and right checks validate loaded animation data.
 
 ### GitHub Actions
 

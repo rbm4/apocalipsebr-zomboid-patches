@@ -218,6 +218,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     public static final String NPC_ARG_APOCBR_NPC_LANGUAGE = "apocbr.npc.language";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.logLevel=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_LOGLEVEL = "apocbr.npc.logLevel";
+    /** NPC seating: `-Dapocbr.npc.seatingDebug=true` enables chair discovery and seating diagnostics. Defaults to false. */
+    public static final String NPC_SEATING_DEBUG_PROPERTY = "apocbr.npc.seatingDebug";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.persistence.checkpointMs=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_PERSISTENCE_CHECKPOINTMS = "apocbr.npc.persistence.checkpointMs";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.persistence.enabled=...}; legacy-compatible setting. */

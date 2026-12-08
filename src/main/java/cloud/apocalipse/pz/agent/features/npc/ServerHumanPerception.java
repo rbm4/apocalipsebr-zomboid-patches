@@ -48,6 +48,7 @@ final class ServerHumanPerception {
     }
 
     Frame snapshot(){return frame;}
+    Frame awarenessSnapshot(){return awareness;}
     HumanObservation observe(long now){
         update(now);
         var visitors=frame.visible(Kind.PLAYER).stream().map(c->new HumanObservation.Visitor(
