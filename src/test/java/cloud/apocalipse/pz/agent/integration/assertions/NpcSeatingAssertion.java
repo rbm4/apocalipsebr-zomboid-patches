@@ -16,6 +16,12 @@ public final class NpcSeatingAssertion implements ServerAssertion {
 
     @Override public void verify(ServerTestContext server) throws Exception {
         verifyChair(server, NpcSeatingProbe.Chair.STOCK);
+        var directory = server.directory();
+        Files.createFile(directory.resolve("npc-night-rest-request"));
+        server.await("two NPCs rest on separate squares and stand in the morning", Duration.ofSeconds(55),
+            () -> Files.isRegularFile(directory.resolve("npc-night-rest-complete")));
+        var error = directory.resolve("npc-night-rest-error.txt");
+        if (Files.isRegularFile(error)) fail(Files.readString(error));
     }
 
     static void verifyChair(ServerTestContext server, NpcSeatingProbe.Chair chair) throws Exception {

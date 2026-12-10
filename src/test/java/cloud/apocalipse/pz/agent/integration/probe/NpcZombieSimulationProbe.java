@@ -4,6 +4,8 @@ import cloud.apocalipse.pz.agent.features.npc.ServerHumanDefinition;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanProfiles;
 import cloud.apocalipse.pz.agent.features.npc.profiles.HumanCheats;
+import cloud.apocalipse.pz.agent.features.npc.profiles.HumanModuleBinding;
+import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec;
 import cloud.apocalipse.pz.agent.features.npc.profiles.HumanProfile;
 import cloud.apocalipse.pz.agent.features.npc.survival.SurvivalSettings;
 import cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieController;
@@ -19,6 +21,9 @@ import java.util.Properties;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
 import zombie.VirtualZombieManager;
+import zombie.ai.State;
+import zombie.ai.states.BumpedState;
+import zombie.ai.states.ThumpState;
 import zombie.characters.IsoZombie;
 import zombie.iso.IsoDirections;
 import zombie.iso.IsoGridSquare;
@@ -31,6 +36,7 @@ import static net.bytebuddy.matcher.ElementMatchers.named;
 /** Observes NPC encounter authority and native zombie updates in the disposable dedicated server. */
 public final class NpcZombieSimulationProbe {
     public static final String PROPERTY = "pz.it.npcZombieSimulation";
+    public static final String GUARD_TARGETS = "pz.it.npcGuardProtectedTargets";
     public static final String SPRINT = "pz.it.npcZombieSprint";
     public static final String SPRINT_NODE = "ApocbrIntegrationSprintLunge";
     public static final String REQUEST = "npc-zombie-request";
@@ -39,6 +45,7 @@ public final class NpcZombieSimulationProbe {
     public static final String TRACE = "npc-zombie-trace.txt";
     private static final String NPC = "integration-zombie-victim";
     private static final String PROFILE = "integration-zombie-victim-profile";
+    private static final String GUARD = "integration-zombie-guard";
     private static final List<String> trace = new ArrayList<>();
     private static Path output;
     private static List<StreamingWorkload.Cell> cells;
@@ -50,6 +57,11 @@ public final class NpcZombieSimulationProbe {
     private static int releaseUpdates=-1;
     private static int releaseFrames;
     private static float previousX, previousY, distance;
+    private static IsoGridSquare guardSquare;
+    private static IsoZombie guardTarget;
+    private static float guardTargetHealth;
+    private static boolean guardRegistered, guardMode;
+    private static State guardTargetState;
 
     private NpcZombieSimulationProbe() { }
 
@@ -84,13 +96,22 @@ public final class NpcZombieSimulationProbe {
 
     public static void onTick(Object serverMap) {
         if (done || started == 0 && !Files.isRegularFile(output.resolve(REQUEST))) return;
-        if (started == 0) started = System.nanoTime();
         var map = (ServerMap) serverMap;
         try {
+            if (started == 0) {
+                guardMode = "guard".equals(Files.readString(output.resolve(REQUEST)));
+                started = System.nanoTime();
+            }
             if (System.nanoTime()-started > Duration.ofSeconds(40).toNanos()) {
-                throw new IllegalStateException("Timed out waiting for native walk, lunge and attack against an NPC");
+                throw new IllegalStateException(guardMode ? "Timed out waiting for guard damage in "+guardTargetState
+                    : "Timed out waiting for native walk, lunge and attack against an NPC");
             }
             StreamingProbe.keepCellsRelevant(map, cells);
+            if (guardMode) {
+                if (guardTarget != null) checkGuardTarget(ServerZombieController.getInstance());
+                else if (ServerHumanFactory.ready() && StreamingProbe.countChunks(map,cells)>0) startGuardEncounter(map);
+                return;
+            }
             if (subject == null) {
                 if (ServerHumanFactory.ready() && StreamingProbe.countChunks(map, cells) > 0) startEncounter(map);
                 return;
@@ -137,7 +158,7 @@ public final class NpcZombieSimulationProbe {
         }
     }
 
-    private static void startEncounter(ServerMap map) {
+    private static IsoGridSquare findStrip(ServerMap map) {
         var cell = cells.getFirst();
         IsoGridSquare start = null;
         for (int y=cell.y()*64+1; y<(cell.y()+1)*64-1 && start==null; y++) {
@@ -146,6 +167,11 @@ public final class NpcZombieSimulationProbe {
             }
         }
         require(start!=null,"No clear outdoor zombie fixture strip");
+        return start;
+    }
+
+    private static void startEncounter(ServerMap map) {
+        var start = findStrip(map);
         int x=start.getX(), y=start.getY();
         var factory=ServerHumanFactory.getInstance();
         ServerHumanProfiles.registry().register(new HumanProfile(PROFILE,1,"modules",Map.of(),"","none",false,false,
@@ -161,6 +187,43 @@ public final class NpcZombieSimulationProbe {
         sentinel=spawn(map.getGridSquare(x+20,y,0));
         previousX=subject.getX();previousY=subject.getY();
         trace.add("nativeUpdates,state,x,y,stepTiles,npcHealth,uncontrolledUpdates,animationNodes,actionState,attackIntent,facingTarget,targetDistance,attackOutcome,targetSeenSeconds");
+    }
+
+    private static void startGuardEncounter(ServerMap map) {
+        var start = findStrip(map);
+        guardSquare = map.getGridSquare(start.getX()+5,start.getY(),0);
+        var factory = ServerHumanFactory.getInstance();
+        ServerHumanProfiles.registry().register(new HumanProfile(GUARD,1,"modules",Map.of(),"","none",false,false,
+            List.of(new HumanModuleBinding("engage-zombies",100,100,Map.of())),8,100,true,
+            List.of(new WalkingPatternSpec("background","area-wander",16,List.of()))));
+        factory.registerDormant(new ServerHumanDefinition(GUARD,GUARD,"Integration Zombie Guard",
+            guardSquare.getX()+.5f,guardSquare.getY()+.5f,0,IsoDirections.W,false,"HospitalPatient",GUARD));
+        guardRegistered = true;
+        factory.activate(GUARD);
+        spawnGuardTarget(ThumpState.instance(),-1);
+    }
+
+    private static void spawnGuardTarget(State state,int offset) {
+        var square = ServerMap.instance.getGridSquare(guardSquare.getX()+offset,guardSquare.getY(),0);
+        guardTarget = spawn(square);
+        guardTarget.changeState(state);
+        guardTargetState = state;
+        require(guardTarget.getCurrentState()==state,"Could not set fixture zombie state");
+        guardTargetHealth = guardTarget.getHealth();
+    }
+
+    private static void checkGuardTarget(ServerZombieController controller) {
+        require(!controller.controls(guardTarget),"Guard combat took ownership of "+guardTargetState.getClass().getSimpleName());
+        if (guardTarget.getHealth() >= guardTargetHealth) {
+            require(guardTarget.getCurrentState()==guardTargetState,"Fixture target left its initial state before taking damage");
+            return;
+        }
+        trace.add("# guard damaged "+guardTargetState.getClass().getSimpleName()+" without taking ownership: "
+            +guardTargetHealth+" -> "+guardTarget.getHealth());
+        if (!guardTarget.isDead()) VirtualZombieManager.instance.removeZombieFromWorld(guardTarget);
+        guardTarget = null;
+        if (guardTargetState==ThumpState.instance()) spawnGuardTarget(BumpedState.instance(),1);
+        else finish(null);
     }
 
     private static boolean openStrip(ServerMap map,int x,int y) {
@@ -197,6 +260,8 @@ public final class NpcZombieSimulationProbe {
     private static void finish(Throwable failure) {
         done=true;
         try {
+            if (guardRegistered) require(ServerHumanFactory.getInstance().remove(GUARD), "Fixture guard cleanup failed");
+            if (guardTarget!=null && !guardTarget.isDead()) VirtualZombieManager.instance.removeZombieFromWorld(guardTarget);
             if (registered) require(ServerHumanFactory.getInstance().remove(NPC), "Fixture NPC cleanup failed");
             if (subject!=null && !subject.isDead()) VirtualZombieManager.instance.removeZombieFromWorld(subject);
             if (sentinel!=null && !sentinel.isDead()) VirtualZombieManager.instance.removeZombieFromWorld(sentinel);

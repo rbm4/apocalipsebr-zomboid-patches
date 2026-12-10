@@ -13,5 +13,6 @@ public interface HumanSeating {
     }
     interface Execution { Status update(long now); void cancel(); default boolean seated(){return false;} }
     Execution begin(Request request,long now);
+    default Execution beginGround(long durationMs,long now){return null;}
     HumanSeating UNSUPPORTED=(request,now)->null;
 }

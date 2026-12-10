@@ -422,6 +422,9 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     HumanStairFlight heldStairs() { return stairs; }
+    int stairDestinationFloor() {
+        return stairDirection == 0 ? human.player.getZi() : stairs.lower().z() + (stairDirection > 0 ? 1 : 0);
+    }
     Point stairCheckpoint() { return stairEntry; }
 
     boolean startStairs(HumanStairFlight flight, boolean ascending, Predicate<Point> scope, long now) {

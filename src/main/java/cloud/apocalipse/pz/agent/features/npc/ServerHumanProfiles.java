@@ -36,6 +36,15 @@ public final class ServerHumanProfiles {
                 ||Set.of("survival","retaliate-player","healing","engage-zombies","assigned-task","player-encounter","greet").contains(other.moduleId())&&other.priority()>=b.priority()))
                 throw new IllegalArgumentException("Rest follows defense/interactions and precedes walking; shared patrol rest is unsupported");
         },(p,b)->new cloud.apocalipse.pz.agent.features.npc.rest.RestModule(cloud.apocalipse.pz.agent.features.npc.rest.RestSettings.from(b.parameters())));
+        modules.register("night-rest",(p,b)->{
+            if(!b.parameters().isEmpty()||p.walkingPatterns().stream().noneMatch(s->s.slot().equals("background"))
+                ||p.modules().stream().anyMatch(other->other.moduleId().equals("group-patrol")
+                    ||other.moduleId().equals("rest")
+                    ||other.moduleId().equals("walk")&&other.priority()<=b.priority()
+                    ||Set.of("survival","retaliate-player","healing","engage-zombies","assigned-task","player-encounter","greet").contains(other.moduleId())
+                        &&other.priority()>=b.priority()))
+                throw new IllegalArgumentException("Night rest requires background walking and follows defense and interactions");
+        },(p,b)->new cloud.apocalipse.pz.agent.features.npc.rest.NightRestModule((int)Math.ceil(Math.min(8,p.perceptionRadius()))));
         modules.register("group-patrol",(p,b)->{
             if(!b.parameters().isEmpty()||p.modules().stream().anyMatch(other->other.moduleId().equals("walk")))throw new IllegalArgumentException("Group patrol replaces background walk scheduling");
             var pattern=p.walkingPatterns().stream().filter(s->s.slot().equals("background")).findFirst().orElseThrow();

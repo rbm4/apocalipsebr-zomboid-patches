@@ -67,6 +67,12 @@ keep their `indoor-wander` ID and movement area. If loaded room metadata
 cannot supply a destination, the pattern can use its local same-floor
 wandering. The rest module continues to own furniture use.
 
+Profiles with `night-rest` follow the same 20:00–07:00 game clock. The module
+announces the shift once when it can speak to a nearby player, then reserves
+a free chair or a ground square on the actor's current floor. A shared
+square reservation keeps nearby NPCs apart. Defense and other higher-priority
+modules release the pose, and the indoor routine resumes in the morning.
+
 ## NPC stair movement
 
 An authored `MOVE_TO` can request a loaded destination on another floor.

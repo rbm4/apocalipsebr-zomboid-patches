@@ -17,6 +17,8 @@ import java.util.Map;
 import java.util.Properties;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
+import zombie.GameTime;
+import zombie.characters.IsoPlayer;
 import zombie.core.skinnedmodel.advancedanimation.AnimationSet;
 import zombie.iso.IsoDirections;
 import zombie.iso.IsoGridSquare;
@@ -50,6 +52,7 @@ public final class NpcSeatingProbe {
     private static Path output;
     private static List<StreamingWorkload.Cell> cells;
     private static final List<Scenario> scenarios = List.of(new Scenario(Chair.STOCK), new Scenario(Chair.SIMON));
+    private static final NightScenario night = new NightScenario();
 
     private NpcSeatingProbe() { }
 
@@ -71,6 +74,88 @@ public final class NpcSeatingProbe {
 
     public static void onTick(Object serverMap) {
         for (var scenario : scenarios) scenario.tick((ServerMap) serverMap);
+        night.tick((ServerMap) serverMap);
+    }
+
+    private static final class NightScenario {
+        private final List<String> keys = List.of("integration-night-first", "integration-night-second");
+        private final List<IsoPlayer> actors = new ArrayList<>();
+        private long started;
+        private float previousHour = -1;
+        private boolean morning, done;
+
+        private void tick(ServerMap map) {
+            if (done || !Files.isRegularFile(output.resolve("npc-night-rest-request"))) return;
+            if (started == 0) started = System.nanoTime();
+            try {
+                require(System.nanoTime() - started <= LIMIT.toNanos(), "Timed out in night rest; morning=" + morning
+                    + ", seats=" + actors.stream().map(actor -> actor.getXi() + "," + actor.getYi()
+                    + ",ground=" + actor.isSitOnGround() + ",chair=" + actor.isSittingOnFurniture()).toList());
+                StreamingProbe.keepCellsRelevant(map, cells);
+                if (actors.isEmpty()) {
+                    if (StreamingProbe.countChunks(map, cells) > 0 && ServerHumanFactory.ready()) activate(map);
+                    return;
+                }
+                if (!morning && actors.stream().allMatch(IsoPlayer::isSitOnGround)) {
+                    var first = actors.get(0);
+                    var second = actors.get(1);
+                    require(first.getXi() != second.getXi() || first.getYi() != second.getYi(),
+                        "Night rest shared a ground square");
+                    morning = true;
+                    GameTime.getInstance().setTimeOfDay(7.5f);
+                } else if (morning && actors.stream().noneMatch(IsoPlayer::isSitting)) {
+                    finish(null);
+                }
+            } catch (Exception | AssertionError | LinkageError failure) {
+                finish(failure);
+            }
+        }
+
+        private void activate(ServerMap map) throws ReflectiveOperationException {
+            var square = Scenario.findClearRoomSquare(map);
+            var gameTime = GameTime.getInstance();
+            previousHour = gameTime.getTimeOfDay();
+            gameTime.setTimeOfDay(21);
+            var profile = "integration-night-rest";
+            ServerHumanProfiles.registry().register(new HumanProfile(profile, 1, "modules", Map.of(), "", "none",
+                false, false, List.of(new HumanModuleBinding("night-rest", 500, 100, Map.of()),
+                    new HumanModuleBinding("walk", 1000, 100, Map.of())), 1, 100, true));
+            var factory = ServerHumanFactory.getInstance();
+            var humans = ServerHumanFactory.class.getDeclaredField("humans");
+            humans.setAccessible(true);
+            for (String key : keys) {
+                factory.registerDormant(new ServerHumanDefinition(key, key, key,
+                    square.getX() + .5f, square.getY() + .5f, 0, IsoDirections.N, false, "PrivateMilitia", profile));
+                factory.activate(key);
+                var actor = ((Map<?, ?>) humans.get(factory)).get(key);
+                var player = actor.getClass().getDeclaredField("player");
+                player.setAccessible(true);
+                actors.add((IsoPlayer) player.get(actor));
+            }
+        }
+
+        private void finish(Throwable failure) {
+            done = true;
+            try {
+                var factory = ServerHumanFactory.getInstance();
+                for (String key : keys) if (factory.lifecycle(key) != null) factory.remove(key);
+                if (previousHour >= 0) GameTime.getInstance().setTimeOfDay(previousHour);
+            } catch (Exception | LinkageError cleanup) {
+                if (failure == null) failure = cleanup;
+                else failure.addSuppressed(cleanup);
+            }
+            try {
+                if (failure != null) {
+                    try (var writer = new PrintWriter(Files.newBufferedWriter(output.resolve("npc-night-rest-error.txt")))) {
+                        failure.printStackTrace(writer);
+                    }
+                }
+                Files.createFile(output.resolve("npc-night-rest-complete"));
+            } catch (Exception writing) {
+                if (failure != null) writing.addSuppressed(failure);
+                throw new IllegalStateException("Could not finish NPC night rest fixture", writing);
+            }
+        }
     }
 
     private static final class Scenario {

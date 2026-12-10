@@ -32,7 +32,7 @@ final class ServerHumanSeatingGeometry {
     boolean sameRoom(IsoObject object){
         var origin=human.player.getCell().getGridSquare(human.player.getXi(),human.player.getYi(),human.player.getZi());
         return origin!=null&&origin.getRoom()!=null&&object.getSquare()!=null&&origin.getRoom()==object.getSquare().getRoom()
-            &&object.getSquare().z==human.definition.z();
+            &&object.getSquare().z==human.player.getZi();
     }
     boolean occupied(IsoObject object){
         if(GameServer.Players.size()>128)return true;
@@ -43,7 +43,7 @@ final class ServerHumanSeatingGeometry {
     boolean free(Position point){
         var tile=new Tile((int)Math.floor(point.x()),(int)Math.floor(point.y()));
         var square=human.movement.square(tile.x(),tile.y());
-        return point.z()==human.definition.z()&&square!=null&&square.getRoom()!=null&&human.walking.permitted(tile)
+        return point.z()==human.player.getZi()&&square!=null&&square.getRoom()!=null&&human.walking.permitted(tile)
             &&PolygonalMap2.instance.canStandAt(point.x(),point.y(),point.z(),human.player,false,true)
             &&bodies(point,point);
     }

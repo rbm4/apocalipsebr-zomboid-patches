@@ -4,6 +4,11 @@ import cloud.apocalipse.pz.agent.features.npc.ServerHumanDefinition;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanProfiles;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator;
+import cloud.apocalipse.pz.agent.features.npc.brain.HumanSenses;
+import zombie.VirtualZombieManager;
+import zombie.ai.states.ThumpState;
+import zombie.characters.IsoZombie;
+import zombie.iso.LosUtil;
 import cloud.apocalipse.pz.agent.features.npc.profiles.HumanModuleBinding;
 import cloud.apocalipse.pz.agent.features.npc.profiles.HumanProfile;
 import cloud.apocalipse.pz.agent.features.npc.tasks.AssignedTaskModule;
@@ -58,6 +63,10 @@ public final class NpcStairsProbe {
     private static boolean blocker;
     private static int pausedFrames, heightSamples;
     private static float previousZ;
+    private static Object perception;
+    private static Method senses, resolve;
+    private static IsoZombie visibleZombie, occludedZombie;
+    private static boolean sawBeforeLanding;
 
     private record Flight(IsoGridSquare lower,IsoGridSquare upper,IsoDirections direction) { }
     private NpcStairsProbe() { }
@@ -131,16 +140,28 @@ public final class NpcStairsProbe {
                 }
                 previousZ=z;
             }
+            if (!up && z>flight.lower().getZ() && z<flight.upper().getZ()) checkStairSight();
             if (status!=AssignedTaskModule.Status.SUCCEEDED) return;
             var landing=up?flight.upper():flight.lower();
             require(!blocker,"NPC reported success with occupied landing");
             require(heightSamples>=8 && player.getCurrentSquare()==landing && z==landing.getZ(),
                 "Stair task did not settle on its landing");
+            var territory=field(human,"territory");
+            var contains=territory.getClass().getDeclaredMethod("contains",float.class,float.class,float.class);
+            contains.setAccessible(true);
+            require((boolean)contains.invoke(territory,player.getX(),player.getY(),z),
+                "Combat territory excluded the actor's current landing");
+            float otherFloor=(up?flight.lower():flight.upper()).getZ();
+            require(!(boolean)contains.invoke(territory,player.getX(),player.getY(),otherFloor),
+                "Combat territory accepted a target on the other floor");
             if (up) {
                 up=false;
                 heightSamples=0;
+                prepareStairTargets(map,flight);
                 assign(flight.lower());
             } else {
+                require(sawBeforeLanding,"NPC never saw the visible lower-floor zombie from the stairs");
+                clearStairTargets();
                 require(ServerHumanFactory.getInstance().remove(actor),"Failed to remove stair fixture");
                 actor=null;
                 if (++index==flights.size()) finish(null);
@@ -163,6 +184,11 @@ public final class NpcStairsProbe {
         player=(IsoPlayer)field(human,"player");
         actuator=(HumanActuator)field(human,"actuator");
         movement=field(human,"movement");
+        perception=field(human,"perception");
+        senses=perception.getClass().getDeclaredMethod("snapshot");
+        senses.setAccessible(true);
+        resolve=perception.getClass().getDeclaredMethod("resolveZombie",HumanSenses.Identity.class);
+        resolve.setAccessible(true);
         snapshot=movement.getClass().getDeclaredMethod("snapshot");
         snapshot.setAccessible(true);
         var transport=Class.forName("cloud.apocalipse.pz.agent.features.npc.ServerHumanTransport");
@@ -197,6 +223,65 @@ public final class NpcStairsProbe {
             "y",Integer.toString(square.getY()),"z",Integer.toString(square.getZ()))),null);
     }
 
+    private static void prepareStairTargets(ServerMap map,Flight flight) {
+        sawBeforeLanding=false;
+        var lower=flight.lower();
+        int dx=flight.direction()==IsoDirections.W?-1:0,dy=dx==0?-1:0;
+        var treads=new ArrayList<IsoGridSquare>();
+        for(int i=1;i<=3;i++)treads.add(map.getGridSquare(lower.getX()+dx*i,lower.getY()+dy*i,lower.getZ()));
+        IsoGridSquare visible=null, occluded=null;
+        for(int y=lower.getY()-4;y<=lower.getY()+4;y++)for(int x=lower.getX()-4;x<=lower.getX()+4;x++){
+            int distance=Math.abs(x-lower.getX())+Math.abs(y-lower.getY());
+            if(distance<2||distance>4)continue;
+            var target=map.getGridSquare(x,y,lower.getZ());
+            if(!landing(target)||!target.getMovingObjects().isEmpty())continue;
+            if(visible==null&&clearSight(lower,target)&&treads.stream().anyMatch(tread->clearSight(tread,target)))visible=target;
+            if(occluded==null&&!clearSight(lower,target)&&!clearSight(flight.upper(),target)
+                &&treads.stream().noneMatch(tread->clearSight(tread,target)))occluded=target;
+        }
+        require(visible!=null,"No visible lower-floor stair target square");
+        if(index==0)require(occluded!=null,"No occluded lower-floor stair target square");
+        visibleZombie=spawnStairTarget(visible);
+        if(occluded!=null)occludedZombie=spawnStairTarget(occluded);
+    }
+    private static boolean clearSight(IsoGridSquare from,IsoGridSquare to) {
+        var result=LosUtil.lineClear(from.getCell(),from.getX(),from.getY(),from.getZ(),to.getX(),to.getY(),to.getZ(),false);
+        return result!=LosUtil.TestResults.Blocked&&result!=LosUtil.TestResults.ClearThroughClosedDoor;
+    }
+    private static IsoZombie spawnStairTarget(IsoGridSquare square) {
+        var manager=VirtualZombieManager.instance;
+        var previous=List.copyOf(manager.choices);
+        try {
+            manager.choices.clear();
+            manager.choices.add(square);
+            var zombie=manager.createRealZombieAlways(IsoDirections.E,false);
+            require(zombie!=null,"Could not spawn stair target");
+            zombie.changeState(ThumpState.instance());
+            return zombie;
+        } finally {
+            manager.choices.clear();
+            manager.choices.addAll(previous);
+        }
+    }
+    private static void checkStairSight() throws ReflectiveOperationException {
+        var frame=(HumanSenses.Frame)senses.invoke(perception);
+        for(var contact:frame.contacts()){
+            if(contact.identity().kind()!=HumanSenses.Kind.ZOMBIE||!contact.visible())continue;
+            require(occludedZombie==null||contact.identity().onlineId()!=occludedZombie.getOnlineID(),
+                "NPC saw a zombie through an occluded landing");
+            if(contact.identity().onlineId()==visibleZombie.getOnlineID()){
+                if(!sawBeforeLanding)trace.add("# saw lower-floor zombie while descending at z="+player.getZ());
+                sawBeforeLanding=true;
+                require(resolve.invoke(perception,contact.identity())==null,"NPC could attack before reaching the landing");
+            }
+        }
+    }
+    private static void clearStairTargets() {
+        if(visibleZombie!=null)VirtualZombieManager.instance.removeZombieFromWorld(visibleZombie);
+        if(occludedZombie!=null)VirtualZombieManager.instance.removeZombieFromWorld(occludedZombie);
+        visibleZombie=occludedZombie=null;
+    }
+
     private static Flight find(ServerMap map,boolean north) {
         int dx=north?0:-1,dy=north?-1:0;
         for (var cell:cells) {
@@ -226,6 +311,7 @@ public final class NpcStairsProbe {
     private static void finish(Throwable failure) {
         done=true;
         try {
+            clearStairTargets();
             if (blocker) ServerHumanFactory.getInstance().remove(BLOCKER);
             if (actor!=null) ServerHumanFactory.getInstance().remove(actor);
         } catch (RuntimeException cleanup) {

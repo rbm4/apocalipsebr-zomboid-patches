@@ -8,6 +8,10 @@ import zombie.network.GameServer;
 
 /** All live-world reads and writes stay on the factory's simulation thread. */
 final class ServerHumanActuator implements HumanActuator {
+    @Override public boolean nightShift() {
+        human.requireAuthority();
+        return cloud.apocalipse.pz.agent.features.npc.walking.IndoorRoomRoutine.isNightShift(zombie.GameTime.getInstance().getTimeOfDay());
+    }
     @Override public boolean seated(){human.requireAuthority();return human.seating!=null&&human.seating.ownsPose();}
     @Override public void stopSeating(){human.requireAuthority();if(human.seating!=null)human.seating.finish();}
     @Override public cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating seating(){return human.seatingPort();}

@@ -3,6 +3,7 @@ package cloud.apocalipse.pz.agent.features.npc;
 import java.util.*;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator.MotionStatus;
 import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.*;
+import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureReservations;
 import cloud.apocalipse.pz.agent.features.npc.seating.*;
 import cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating.*;
 import cloud.apocalipse.pz.agent.features.npc.seating.SeatingGeometry.Plan;
@@ -16,6 +17,7 @@ final class ServerHumanSeating implements HumanSeating {
     private final ServerHumanSeatingMotion motion;
     final ServerHumanSeatingTransport transport;
     private SeatingExecution active;
+    private GroundSession ground;
     private Session session;
     private Plan recovery;
     private long nextRecovery;
@@ -31,7 +33,7 @@ final class ServerHumanSeating implements HumanSeating {
     public Execution begin(Request request,long now){
         human.requireAuthority();Objects.requireNonNull(request);
         var mode=human.activity.mode();
-        if(closed||active!=null||recovery!=null||human.player.isSittingOnFurniture()||human.player.getSitOnFurnitureObject()!=null
+        if(closed||active!=null||ground!=null||recovery!=null||human.player.isSitting()||human.player.getSitOnFurnitureObject()!=null
             ||!furniture.available(human)||human.state.snapshot().dead()||human.movement.traversing()
             ||mode!=cloud.apocalipse.pz.agent.features.npc.brain.HumanActivityController.Mode.AUTONOMOUS&&mode!=cloud.apocalipse.pz.agent.features.npc.brain.HumanActivityController.Mode.ACTION)return reject(request,"busy_or_unavailable");
         if(motion.forSide(request.side())==null)return reject(request,"seating_animation_unavailable");
@@ -58,6 +60,39 @@ final class ServerHumanSeating implements HumanSeating {
             };
         }catch(RuntimeException failure){furniture.release(human);throw failure;}
     }
+    public Execution beginGround(long durationMs,long now){
+        human.requireAuthority();
+        if(durationMs<1||durationMs>86_400_000L)throw new IllegalArgumentException("Invalid ground rest duration");
+        if(closed||active!=null||ground!=null||recovery!=null||human.player.isSitting()
+            ||human.movement.traversing()||human.movement.heldStairs()!=null
+            ||human.activity.mode()!=cloud.apocalipse.pz.agent.features.npc.brain.HumanActivityController.Mode.AUTONOMOUS
+            ||human.state.snapshot().dead())return null;
+        int x=human.player.getXi(),y=human.player.getYi(),z=human.player.getZi();
+        var square=human.player.getCell().getGridSquare(x,y,z);
+        if(square==null||square.getRoomDef()==null)return null;
+        var room=square.getRoomDef();
+        for(int ring=0;ring<=2;ring++)for(int dy=-ring;dy<=ring;dy++)for(int dx=-ring;dx<=ring;dx++){
+            if(Math.max(Math.abs(dx),Math.abs(dy))!=ring)continue;
+            var position=new Position(x+dx+.5f,y+dy+.5f,z);
+            if(!groundFree(position,room))continue;
+            var lease=furniture.reservations.acquire(human.incarnation,x+dx,y+dy,z,now);
+            if(lease==null)continue;
+            ground=new GroundSession(position,room,lease,durationMs,now);
+            epoch++;lastTick=Long.MIN_VALUE;
+            return ground;
+        }
+        return null;
+    }
+
+    private boolean groundFree(Position point,RoomDef room){
+        int x=(int)Math.floor(point.x()),y=(int)Math.floor(point.y());
+        var square=human.movement.square(x,y);
+        if(square==null||square.getRoomDef()!=room||square.HasStairs()||!geometry.free(point))return false;
+        for(var other:furniture.bodies())if(other!=human.player&&!other.isDead()
+            &&other.getZi()==point.z()&&other.getXi()==x&&other.getYi()==y)return false;
+        return true;
+    }
+
     private Execution reject(Request request,String reason){
         lastReason=reason;
         if(HumanLog.SEATING_DEBUG)trace(request,"rejected",reason);
@@ -72,6 +107,7 @@ final class ServerHumanSeating implements HumanSeating {
         human.requireAuthority();
         if(now<=lastTick)return;lastTick=now;
         transport.clock(now);
+        if(ground!=null)ground.step(now);
         if(active!=null){
             var execution=active;
             var previous=HumanLog.SEATING_DEBUG?execution.phase():null;
@@ -98,19 +134,98 @@ final class ServerHumanSeating implements HumanSeating {
         }
         transport.tick(now);
     }
-    boolean ownsPose(){return recovery!=null||active!=null&&active.ownsPose();}
+    boolean groundSeated(){return ground!=null&&ground.pose;}
+    boolean ownsPose(){return groundSeated()||recovery!=null||active!=null&&active.ownsPose();}
     boolean transitioning(){return active!=null&&(active.phase()==Phase.SIT_DOWN||active.phase()==Phase.STAND_UP);}
-    boolean readyForMotion(){human.requireAuthority();if(recovery!=null)return false;if(active!=null&&!issuingMovement){active.cancel();return false;}return true;}
-    boolean finish(){human.requireAuthority();if(active==null)return false;active.cancel();return true;}
+    boolean readyForMotion(){
+        human.requireAuthority();
+        if(recovery!=null)return false;
+        if(!issuingMovement){
+            if(active!=null){active.cancel();return false;}
+            if(ground!=null)ground.cancel();
+        }
+        return true;
+    }
+    boolean finish(){
+        human.requireAuthority();
+        if(ground!=null){ground.cancel();return true;}
+        if(active==null)return false;
+        active.cancel();return true;
+    }
     Phase phase(){return active==null?Phase.FINISHED:active.phase();}
     Plan plan(){return session==null?null:session.exit==null?session.plan:session.exit;}
     IsoObject object(){return session==null?null:session.object;}
     long epoch(){return epoch;}
-    String status(){return recovery!=null?"RECOVERY:"+lastReason:phase().name()+":"+lastReason;}
+    String status(){
+        if(ground!=null)return ground.pose?"SEATED:ground":"APPROACH:ground";
+        return recovery!=null?"RECOVERY:"+lastReason:phase().name()+":"+lastReason;
+    }
     Position checkpoint(){return recovery!=null?recovery.approach():session!=null&&session.pose?session.plan.approach():null;}
-    void close(){human.requireAuthority();closed=true;try{if(active!=null)active.abort("removed");}finally{active=null;session=null;recovery=null;transport.close();furniture.release(human);}}
+    void close(){
+        human.requireAuthority();closed=true;
+        try{
+            if(ground!=null)ground.cancel();
+            if(active!=null)active.abort("removed");
+        }finally{active=null;session=null;recovery=null;transport.close();furniture.release(human);}
+    }
     private Position current(){return new Position(human.player.getX(),human.player.getY(),human.player.getZi());}
     private void position(Position point){human.player.setX(point.x());human.player.setY(point.y());human.player.setZ(point.z());human.player.realx=point.x();human.player.realy=point.y();human.player.realz=(byte)point.z();}
+    private final class GroundSession implements Execution {
+        final Position point;
+        final RoomDef room;
+        final FurnitureReservations.Lease lease;
+        final long started,duration;
+        final float health=human.state.snapshot().vitals().health();
+        long seatedAt;
+        boolean walking,pose;
+        Status status=Status.RUNNING;
+        GroundSession(Position point,RoomDef room,FurnitureReservations.Lease lease,long durationMs,long now){
+            this.point=point;this.room=room;this.lease=lease;started=now;duration=durationMs*1_000_000L;
+        }
+        public boolean seated(){return pose;}
+        public Status update(long now){human.requireAuthority();if(ground==this)tick(now);return status;}
+        public void cancel(){human.requireAuthority();end(Status.CANCELLED);}
+        private void step(long now){
+            try{
+                var state=human.state.snapshot();
+                if(state.dead()||state.injuries().downed()||state.injuries().immobile()||state.vitals().health()<health
+                    ||human.player.getZi()!=point.z()||!furniture.reservations.renew(lease,now)||!groundFree(point,room)){
+                    end(Status.FAILED);return;
+                }
+                if(pose){if(now-seatedAt>=duration)end(Status.SUCCEEDED);return;}
+                if(now-started>=15_000_000_000L){end(Status.FAILED);return;}
+                int x=(int)Math.floor(point.x()),y=(int)Math.floor(point.y());
+                if(walking||human.player.getXi()!=x||human.player.getYi()!=y){
+                    issuingMovement=true;
+                    try{
+                        if(!walking){
+                            walking=human.walking.start(new MovementRequest.To(new WalkingPatternSpec.Point(x,y,point.z())),now);
+                            if(!walking){end(Status.FAILED);return;}
+                        }
+                        var motion=human.walking.update(now);
+                        if(motion==MotionStatus.FAILED){end(Status.FAILED);return;}
+                        if(motion==MotionStatus.RUNNING)return;
+                    }finally{issuingMovement=false;}
+                }
+                if(human.player.getXi()!=x||human.player.getYi()!=y){end(Status.FAILED);return;}
+                human.walking.stop();walking=false;pose=true;seatedAt=now;
+                human.player.setSitOnGround(true);
+                transport.groundPose(true);
+            }catch(RuntimeException failure){
+                end(Status.FAILED);
+                HumanLog.log(HumanLog.Level.ERROR,()->"ground seating failed key="+human.definition.key()+"; issue="+failure.getClass().getSimpleName());
+            }
+        }
+        private void end(Status result){
+            if(status!=Status.RUNNING)return;
+            status=result;ground=null;
+            try{
+                if(walking)human.walking.stop();
+                if(pose){pose=false;human.player.setSitOnGround(false);transport.groundPose(false);}
+            }finally{furniture.reservations.release(lease);}
+        }
+    }
+
     private final class Session implements SeatingExecution.Port {
         final Plan plan;final IsoObject object;final float health;
         Plan exit;boolean walking,pose;
@@ -125,7 +240,9 @@ final class ServerHumanSeating implements HumanSeating {
             issuingMovement=true;
             try{
             if(!walking){
-                human.actuator.stopEmote();human.actuator.tactical(cloud.apocalipse.pz.agent.features.npc.brain.TacticalIntent.NONE);
+                human.actuator.stopEmote();
+                if(human.actuator.intent().objective()!=cloud.apocalipse.pz.agent.features.npc.brain.TacticalIntent.Objective.REST)
+                    human.actuator.tactical(cloud.apocalipse.pz.agent.features.npc.brain.TacticalIntent.NONE);
                 var destination=new WalkingPatternSpec.Point((int)Math.floor(plan.approach().x()),(int)Math.floor(plan.approach().y()),plan.approach().z());
                 if(!human.walking.start(new MovementRequest.To(destination),now))return SeatingExecution.Motion.FAILED;
                 walking=true;

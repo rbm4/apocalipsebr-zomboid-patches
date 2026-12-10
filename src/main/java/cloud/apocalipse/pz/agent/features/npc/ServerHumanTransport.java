@@ -164,7 +164,7 @@ final class ServerHumanTransport {
             // One chat packet per connection, including split-screen viewers.
             for (int slot = 0; slot < 4; slot++) {
                 IsoPlayer listener = connection.getPlayerAt(slot);
-                if (listener == null || listener.isDead() || listener.getZi() != human.definition.z()) continue;
+                if (listener == null || listener.isDead() || listener.getZi() != human.player.getZi()) continue;
                 double dx = listener.getX() - human.player.getX();
                 double dy = listener.getY() - human.player.getY();
                 if (dx * dx + dy * dy > 30.0 * 30.0) continue;

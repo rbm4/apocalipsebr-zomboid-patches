@@ -21,8 +21,10 @@ public final class IndoorRoomRoutine {
     private long dwellUntil=Long.MIN_VALUE;
     private long nextCheck=Long.MIN_VALUE;
 
+    public static boolean isNightShift(float hour) { return hour>=20 || hour<7; }
+
     public boolean ready(float hour,Long currentRoom,long now) {
-        boolean evening=hour>=20 || hour<7;
+        boolean evening=isNightShift(hour);
         if (evening!=night) {
             night=evening;
             dwellUntil=Long.MIN_VALUE;

@@ -96,7 +96,12 @@ After map streaming, a test-only observer registers stationary fixture NPCs and
 assigns production `MOVE_TO` tasks on the simulation thread. Each actor ascends
 and descends a stock flight. The observer checks incremental height, current
 square, movement packet height, interruption and resumption, and settlement
-at each landing. A second detached NPC temporarily occupies the north upper
+at each landing. It also checks that combat territory follows the actor to
+the new floor and rejects targets at the same coordinates on the other floor.
+During descent it checks that a visible lower-floor zombie enters perception
+before the NPC reaches the landing, that an occluded zombie stays unseen, and
+that a visible zombie cannot be resolved as an attack target mid-flight.
+A second detached NPC temporarily occupies the north upper
 landing so the test can verify that the mover stops before entering it and
 continues after it clears. Evidence is written to `npc-stairs-trace.csv`.
 The fixture uses the default Java pathfinder and has no observing client.
@@ -135,6 +140,18 @@ The custom sprint node advanced 0.52 tiles per update in the two
 unblended lunge samples. Both encounters dealt damage, completed the
 attack, then stopped receiving updates when the NPC deactivated. The
 uncontrolled zombie recorded zero native updates in both runs.
+
+### NPC attacks on thumping and bumped zombies
+
+```powershell
+mvn verify -Pserver-integration "-Dpz.it.npcZombieSimulation=true" "-Dpz.it.npcGuardProtectedTargets=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+This mode uses the zombie fixture's streamed map with a guard running the normal
+engagement and weapon modules. It presents one loaded zombie in ThumpState and
+one in BumpedState. Each must take damage from the guard while remaining
+outside the NPC zombie controller's ownership. The trace records the health
+change for each target. There are no client connections in this fixture.
 
 ### NPC chair routine
 
