@@ -3,7 +3,8 @@ param(
     [string]$GameJar = 'Z:/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid.jar',
     [string]$GameHome = '',
     [string]$Jdk = (Join-Path $PSScriptRoot '../jdk'),
-    [switch]$LegacyHotspots
+    [switch]$LegacyHotspots,
+    [switch]$ZombieRelayOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,6 +60,7 @@ function Invoke-OptimizationFixture([string]$State, [bool]$CheckHotspots = $fals
         }
     }
 
+    $fixture = if ($ZombieRelayOnly) { 'zombie-relay' } else { $CheckHotspots.ToString().ToLowerInvariant() }
     $arguments = @(
         '--enable-native-access=ALL-UNNAMED',
         '-Dapocbr.postgres.enabled=false',
@@ -68,7 +70,7 @@ function Invoke-OptimizationFixture([string]$State, [bool]$CheckHotspots = $fals
         ('-javaagent:' + $agent),
         ('-javaagent:' + $probe + '=' + $evidence),
         '-cp', ($classpath + [IO.Path]::PathSeparator + $classes), $smokeMain,
-        $original, $State, $cache, $evidence, $CheckHotspots.ToString().ToLowerInvariant()
+        $original, $State, $cache, $evidence, $fixture
     )
     if ($State -eq 'false') {
         $switches = @('zombieCulling', 'luaDispatch', 'playerNearVehicle', 'zombiePacket', 'thermalClothing', 'characterStats', 'actorUpdateAllocation', 'animalPerception', 'regionCellLookup', 'animalGrowthGene', 'blendDirections', 'perceptionBuckets',
@@ -100,6 +102,12 @@ function Invoke-OptimizationFixture([string]$State, [bool]$CheckHotspots = $fals
     } finally {
         $child.Dispose()
     }
+}
+
+if ($ZombieRelayOnly) {
+    Invoke-OptimizationFixture 'true' | Out-Null
+    Write-Output 'Original-JAR async zombie relay and retry fixture passed.'
+    return
 }
 
 $vanillaPackets = @(Invoke-OptimizationFixture 'false' $LegacyHotspots.IsPresent)

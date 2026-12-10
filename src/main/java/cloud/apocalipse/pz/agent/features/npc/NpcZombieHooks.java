@@ -37,6 +37,13 @@ public final class NpcZombieHooks {
         var result=new LinkedHashSet<IsoZombie>();
         ServerZombieController.getInstance().addRelays(result);ServerCorpseDragAuthority.addRelays(result);relays=List.copyOf(result);
     }
+    /** Immutable candidates for the current owner-thread packer frame. */
+    public static List<IsoZombie> serverRelays() { return relays; }
+
+    public static boolean ownsServerRelay(IsoZombie zombie) {
+        return ServerHumanFactory.ready() && controlled(zombie);
+    }
+
     public static void received(Object packer,Object zombie){
         if(ServerHumanFactory.ready())ServerZombieController.getInstance().received((IsoZombie)zombie,(ZombiePacket)NpcNativeAccess.get(packer,"packet"));
     }

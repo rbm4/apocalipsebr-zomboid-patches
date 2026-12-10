@@ -1,24 +1,24 @@
 package cloud.apocalipse.pz.agent.features.npc;
 
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator.MotionStatus;
 import cloud.apocalipse.pz.agent.features.npc.movement.*;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile;
 import cloud.apocalipse.pz.agent.features.npc.walking.*;
 import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
 import zombie.iso.SpriteDetails.IsoFlagType;
-import zombie.GameTime;
 
 /** Navigation adapter and per-request ownership; pattern selection is supplied by the profile or objective. */
 final class ServerHumanWalking implements WalkingPattern.World {
     private final ServerHuman human;
     private final Map<String, WalkingPattern> patterns = new HashMap<>();
     private WalkingPattern active;
-    private IndoorRoomRoutine runningRoutine;
-    private IndoorRoomRoutine.Visit roomVisit;
+    private boolean walkLocallyNext;
     private boolean returning;
     private long sequence;
-    private record Pending(MovementGrid scope,Tile start,Tile goal,boolean partial,long deadline) { }
+    private record Pending(MovementGrid scope,Tile start,Tile goal,int z,boolean partial,boolean hauling,long deadline) { }
     private Pending pending;
     private boolean submitted;
     private enum FloorPhase { ROUTE, APPROACH, STAIRS, FINISH }
@@ -50,6 +50,14 @@ final class ServerHumanWalking implements WalkingPattern.World {
         return permitted(point,"background",false);
     }
 
+    boolean permitted(Point point,String slot) {
+        if (point.z()==human.player.getZi() && human.movement.heldStairs()==null) {
+            var grid=scope(slot);
+            return grid!=null && grid.walkable(new Tile(point.x(),point.y()));
+        }
+        return patterns.containsKey(slot) && permitted(point,slot,false);
+    }
+
     private boolean permitted(Point point,String slot,boolean treads) {
         var cell=human.player.getCell();
         var square=cell.getGridSquare(point.x(),point.y(),point.z());
@@ -62,10 +70,10 @@ final class ServerHumanWalking implements WalkingPattern.World {
             @Override public boolean available() { return true; }
             @Override public boolean walkable(Tile tile) { return tile.x()==point.x() && tile.y()==point.y(); }
             @Override public boolean connected(Tile from,Tile to) { return false; }
-            @Override public boolean sameBuilding(Tile home,Tile tile) {
-                var anchor=cell.getGridSquare(home.x(),home.y(),human.definition.z());
-                return anchor!=null && anchor.getBuildingDef()!=null
-                    && (anchor.getBuildingDef()==square.getBuildingDef() || treads && square.HasStairs());
+            @Override public Predicate<Tile> buildingScope(Tile home) {
+                var boundary=IndoorBuildingScope.at(cell.getGridSquare(home.x(),home.y(),human.definition.z()));
+                return tile -> boundary.contains(square)
+                    || treads && square.HasStairs() && boundary.building()!=null;
             }
         };
         return pattern.scope(new WalkingPattern.Context(floor,current.current(),current.home(),point.z(),current.sequence()))
@@ -79,28 +87,15 @@ final class ServerHumanWalking implements WalkingPattern.World {
             return startFloorRoute(to,now);
         sequence++;
         var context = context();
-        if (request instanceof MovementRequest.Pattern pattern) {
-            var selected=patterns.get(pattern.slot());
-            if (selected==null) return false;
-            var routine=selected.roomRoutine();
-            if (routine!=null && (human.movement.heldStairs()!=null || selected.scope(context).walkable(context.current()))) {
-                var home=new Point(context.home().x(),context.home().y(),human.definition.z());
-                var cell=human.player.getCell();
-                var current=cell.getGridSquare(context.current().x(),context.current().y(),context.z());
-                var room=current==null?null:current.getRoomDef();
-                if (!routine.ready(GameTime.getInstance().getTimeOfDay(),room==null?null:room.getID(),now)) return false;
-                var anchor=cell.getGridSquare(home.x(),home.y(),home.z());
-                var area=human.profile.walkingPatterns().stream().filter(spec->spec.slot().equals(pattern.slot()))
-                    .findFirst().orElseThrow().area();
-                var rooms=IndoorRoomSurvey.capture(cell,anchor,current,area);
-                if (!rooms.isEmpty() || human.movement.heldStairs()!=null)
-                    return startRoomVisit(pattern.slot(),selected,routine,routine.select(rooms,home,now),context,now);
-            }
-        }
         if (!available()) return false;
         MovementGrid scope; List<Tile> route;
         if (request instanceof MovementRequest.Pattern pattern) {
             var selected=patterns.get(pattern.slot());if(selected==null)return false;
+            if (selected.indoor() && human.movement.heldStairs()!=null) {
+                var held=human.movement.heldStairs();
+                var landing=held.point(context.z()==held.lower().z()?4:0);
+                return startFloorRoute(new MovementRequest.To(landing,pattern.slot()),now);
+            }
             scope=selected.scope(context);
             if(pattern.slot().equals("background")&&!scope.walkable(context.current())){
                 // A recovery leg does not complete/advance the authored walking pattern.
@@ -111,7 +106,14 @@ final class ServerHumanWalking implements WalkingPattern.World {
                 var end=route.isEmpty()?null:route.getLast();int steps=route.size();
                 HumanLog.log(HumanLog.Level.DEBUG,()->"area return key="+human.definition.key()+"; from="+context.current()
                     +"; anchor="+anchor+"; goal="+end+"; steps="+steps);
-            }else{active=selected;route=selected.plan(context);}
+            } else {
+                boolean tryStairs=selected.indoor() && !walkLocallyNext && ThreadLocalRandom.current().nextInt(3)==0;
+                if (tryStairs && startWanderStairs(pattern.slot(),now)) return true;
+                route=selected.plan(context);
+                if (route.isEmpty() && selected.indoor() && !tryStairs && startWanderStairs(pattern.slot(),now)) return true;
+                active=selected;
+                if (selected.indoor() && !route.isEmpty()) walkLocallyNext=false;
+            }
         } else if(request instanceof MovementRequest.Nearby nearby){
             if(nearby.destination().z()!=context.z())return false;
             scope=new VicinityGrid(recoveryGrid(context.current()),context.current(),new Tile(nearby.center().x(),nearby.center().y()),nearby.radius());
@@ -135,35 +137,56 @@ final class ServerHumanWalking implements WalkingPattern.World {
         if (!human.movement.start(route, scope, now)) { finish(false); return false; }
         return true;
     }
-    private boolean startRoomVisit(String slot,WalkingPattern pattern,IndoorRoomRoutine routine,IndoorRoomRoutine.Visit visit,
-                                    WalkingPattern.Context context,long now) {
-        if (visit==null) return false;
-        var room=visit.room();
-        boolean held=human.movement.heldStairs()!=null;
-        if (room.here() && !held) {
-            routine.completed(visit,true,now);
+    private boolean startWanderStairs(String slot,long now) {
+        boolean up=ThreadLocalRandom.current().nextBoolean();
+        var selected=indoorFlight(slot,up,null);
+        if (selected==null) {
+            up=!up;
+            selected=indoorFlight(slot,up,null);
+        }
+        if (selected==null) return false;
+
+        // The goal is the other landing. The floor state machine first walks to this flight's entry.
+        flight=selected;
+        var landing=flight.point(up?4:0);
+        floorRequest=new MovementRequest.To(landing,slot);
+        if (!approachFlight(now)) {
+            stop();
             return false;
         }
-        var point=room.point();
-        HumanLog.log(HumanLog.Level.DEBUG,()->"indoor roam key="+human.definition.key()+"; reason="+visit.reason()
-            +"; room="+room.name()+"; destination="+point);
-        boolean started=held||point.z()!=context.z()
-            ? startFloorRoute(new MovementRequest.To(point,slot),now)
-            : navigate(pattern.scope(context),context.current(),new Tile(point.x(),point.y()),false,now);
-        if (!started) {
-            routine.completed(visit,false,now);
-            return false;
-        }
-        runningRoutine=routine;
-        roomVisit=visit;
+        walkLocallyNext=true;
+        HumanLog.log(HumanLog.Level.DEBUG,()->"indoor wander stairs key="+human.definition.key()+"; destination="+landing);
         return true;
     }
 
     private boolean navigate(MovementGrid scope,Tile start,Tile goal,boolean partial,long now){
-        if(!scope.available()||!scope.walkable(start))return false;
-        if(human.planning!=null){pending=new Pending(scope,start,goal,partial,now+2_000_000_000L);return true;}
-        var route=partial?DestinationRoutePlanner.planLeg(scope,start,goal):DestinationRoutePlanner.plan(scope,start,goal);
-        return human.movement.start(route,scope,now);
+        if(!scope.available()||!scope.walkable(start)){
+            logRouteFailure(start,goal,"start_blocked",0);
+            return false;
+        }
+        if (human.planning != null) {
+            boolean hauling = human.movement.dragging();
+            long timeout = hauling ? 5_000_000_000L : 2_000_000_000L;
+            pending = new Pending(scope, start, goal, human.player.getZi(), partial, hauling, now + timeout);
+            return true;
+        }
+        var search=DestinationRoutePlanner.search(scope,start,goal,partial);
+        return startPlannedLeg(scope,start,goal,search,now);
+    }
+
+    private boolean startPlannedLeg(MovementGrid scope,Tile start,Tile goal,DestinationRoutePlanner.Search search,long now){
+        var route=search.route();
+        if(human.movement.start(route,scope,now))return true;
+        String reason=route.isEmpty()?search.outcome().name().toLowerCase(Locale.ROOT):"movement_start_rejected";
+        logRouteFailure(start,goal,reason,route.size());
+        return false;
+    }
+
+    private void logRouteFailure(Tile start,Tile goal,String reason,int waypoints){
+        if(!human.movement.dragging()&&floorRequest==null)return;
+        HumanLog.log(HumanLog.Level.DEBUG,()->(floorRequest==null?"haul leg rejected key=":"stair leg rejected key=")
+            +human.definition.key()+"; reason="+reason+"; from="+start+"; goal="+goal+"; z="+human.player.getZi()
+            +"; hauling="+human.movement.dragging()+"; waypoints="+waypoints);
     }
     private Tile returnAnchor(WalkingPattern.Context context,MovementGrid assigned){
         var spec=human.profile.walkingPatterns().stream().filter(p->p.slot().equals("background")).findFirst().orElseThrow();
@@ -179,18 +202,13 @@ final class ServerHumanWalking implements WalkingPattern.World {
             public boolean walkable(Tile tile){var square=human.movement.square(tile.x(),tile.y());
                 return human.movement.walkable(tile)&&square!=null&&(tile.equals(start)||human.movement.freeOfBlockingBodies(square));}
             public boolean connected(Tile from,Tile to){return traversalCost(from,to)>0;}
-            public int traversalCost(Tile from,Tile to){return walkable(from)&&walkable(to)?human.movement.traversalCost(from,to):0;}
+            public int traversalCost(Tile from,Tile to){return walkable(from)&&walkable(to)?human.movement.routeTraversalCost(from,to):0;}
         };
     }
     MotionStatus update(long now) {
         boolean floor=floorRequest!=null;
         var status=floor?updateFloorRoute(now):updateLeg(now);
-        if (status!=MotionStatus.RUNNING) {
-            if (runningRoutine!=null) runningRoutine.completed(roomVisit,status==MotionStatus.SUCCEEDED,now);
-            runningRoutine=null;
-            roomVisit=null;
-            if (floor) stop();
-        }
+        if (floor && status!=MotionStatus.RUNNING) stop();
         return status;
     }
 
@@ -234,15 +252,19 @@ final class ServerHumanWalking implements WalkingPattern.World {
     /** Indoor routes may need a door interaction before or after the stairs.
      * Use the loaded flight between flat legs, which already know how to open doors. */
     private HumanStairFlight indoorFlight(Point goal) {
-        var pattern=patterns.get(floorRequest.slot());
-        if (pattern==null || pattern.roomRoutine()==null || refusedFlights.size()>=4) return null;
+        return indoorFlight(floorRequest.slot(),goal.z()>human.player.getZi(),goal);
+    }
+
+    private HumanStairFlight indoorFlight(String slot,boolean up,Point goal) {
+        var pattern=patterns.get(slot);
+        if (pattern==null || !pattern.indoor() || refusedFlights.size()>=4) return null;
         var body=human.player;
         var cell=body.getCell();
         var home=cell.getGridSquare((int)human.definition.x(),(int)human.definition.y(),human.definition.z());
-        var building=home==null?null:home.getBuildingDef();
+        var building=IndoorBuildingScope.at(home).building();
         if (building==null) return null;
         int x=body.getXi(),y=body.getYi(),z=body.getZi();
-        boolean up=goal.z()>z;
+        if (up ? z>=31 : z<=-32) return null;
         HumanStairFlight best=null;
         long bestCost=Long.MAX_VALUE;
         for (int sx=Math.max(building.getX(),x-24);sx<Math.min(building.getX2(),x+25);sx++) {
@@ -253,9 +275,9 @@ final class ServerHumanWalking implements WalkingPattern.World {
                 if (candidate==null || refusedFlights.contains(candidate)) continue;
                 var entry=candidate.point(up?0:4);
                 var exit=candidate.point(up?4:0);
-                long cost=Math.abs((long)x-entry.x())+Math.abs((long)y-entry.y())
-                    +Math.abs((long)goal.x()-exit.x())+Math.abs((long)goal.y()-exit.y());
-                if (cost>=bestCost || !permitted(entry,floorRequest.slot(),false) || !permitted(exit,floorRequest.slot(),false)) continue;
+                long cost=Math.abs((long)x-entry.x())+Math.abs((long)y-entry.y());
+                if (goal!=null) cost+=Math.abs((long)goal.x()-exit.x())+Math.abs((long)goal.y()-exit.y());
+                if (cost>=bestCost || !permitted(entry,slot,false) || !permitted(exit,slot,false)) continue;
                 best=candidate;
                 bestCost=cost;
             }
@@ -312,20 +334,19 @@ final class ServerHumanWalking implements WalkingPattern.World {
     private MotionStatus updateLeg(long now) {
         if(pending!=null){
             var request=pending;
-            if(now>=request.deadline()||human.player.getXi()!=request.start().x()||human.player.getYi()!=request.start().y()){
+            boolean expired=now>=request.deadline();
+            if(expired||human.player.getXi()!=request.start().x()||human.player.getYi()!=request.start().y()
+                ||human.player.getZi()!=request.z()){
+                logRouteFailure(request.start(),request.goal(),expired?"planning_timeout":"start_moved",0);
                 pending=null;submitted=false;
                 human.planning.cancelRoute();
                 finish(false);
                 return MotionStatus.FAILED;
             }
-            if(!submitted)submitted=human.planning.route(request.scope(),request.start(),request.goal(),request.partial(),now);
-            if(!submitted)return MotionStatus.RUNNING;
-            var route=human.planning.routeResult(now);
-            if(route==null)return MotionStatus.RUNNING;
+            var search = advanceRoute(request, now);
+            if(search==null)return MotionStatus.RUNNING;
             pending=null;submitted=false;
-            if(!human.movement.start(route,request.scope(),now)){
-                if (floorRequest!=null) HumanLog.log(HumanLog.Level.DEBUG,()->"stair leg rejected key="+human.definition.key()
-                    +"; from="+request.start()+"; goal="+request.goal()+"; waypoints="+route.size());
+            if(!startPlannedLeg(request.scope(),request.start(),request.goal(),search,now)){
                 finish(false);
                 return MotionStatus.FAILED;
             }
@@ -335,6 +356,14 @@ final class ServerHumanWalking implements WalkingPattern.World {
         if (result != MotionStatus.RUNNING) finish(result == MotionStatus.SUCCEEDED);
         return result;
     }
+
+    private DestinationRoutePlanner.Search advanceRoute(Pending request, long now) {
+        if (request.hauling())
+            return human.planning.advanceHaulRoute(request.scope(), request.start(), request.goal());
+        if (!submitted)
+            submitted = human.planning.route(request.scope(), request.start(), request.goal(), request.partial(), now);
+        return submitted ? human.planning.routeResult(now) : null;
+    }
     private void finish(boolean success) {
         var previous=active;active=null;
         if(returning){returning=false;HumanLog.log(HumanLog.Level.DEBUG,()->"area return settled key="+human.definition.key()+"; success="+success
@@ -342,8 +371,6 @@ final class ServerHumanWalking implements WalkingPattern.World {
         if(previous!=null)previous.completed(success);
     }
     void stop() {
-        runningRoutine=null;
-        roomVisit=null;
         floorPath.cancel();
         floorRequest=null;
         floorPhase=null;
@@ -356,14 +383,14 @@ final class ServerHumanWalking implements WalkingPattern.World {
     public boolean available() {
         var background=patterns.get("background");
         return human.movement.available()
-            || human.movement.heldStairs()!=null && background!=null && background.roomRoutine()!=null;
+            || human.movement.heldStairs()!=null && background!=null && background.indoor();
     }
     public boolean walkable(Tile tile) { return human.movement.walkable(tile); }
     public boolean connected(Tile from, Tile to) { return human.movement.connected(from, to); }
-    public int traversalCost(Tile from, Tile to) { return human.movement.traversalCost(from, to); }
-    public boolean sameBuilding(Tile first, Tile second) {
-        var a = human.player.getCell().getGridSquare(first.x(),first.y(),human.definition.z());
-        var b = human.movement.square(second.x(), second.y());
-        return a != null && b != null && a.getBuildingDef() != null && a.getBuildingDef() == b.getBuildingDef();
+    public int traversalCost(Tile from, Tile to) { return human.movement.routeTraversalCost(from, to); }
+    public Predicate<Tile> buildingScope(Tile home) {
+        var anchor=human.player.getCell().getGridSquare(home.x(),home.y(),human.definition.z());
+        var boundary=IndoorBuildingScope.at(anchor);
+        return tile -> boundary.contains(human.movement.square(tile.x(),tile.y()));
     }
 }

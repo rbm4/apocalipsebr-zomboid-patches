@@ -17,9 +17,11 @@ public final class NightRestModule implements HumanModule {
     private final Set<FurnitureSelector.Choice> refused = new HashSet<>();
     private HumanSeating.Execution seat;
     private FurnitureSelector.Choice chair;
-    private boolean night, announced, resting, suspended, stopped;
+    private boolean night, restLocationAvailable, announced, resting, suspended, stopped;
     private long retryAt, nextAnnouncement;
     public NightRestModule(int radius) { this.radius=radius; }
+
+    public static boolean isNightShift(float hour) { return hour >= 20 || hour < 7; }
 
     public FurnitureDemand furnitureDemand() {
         return new FurnitureDemand(Set.of(FurnitureAffordances.Kind.SIT),radius,1000);
@@ -27,6 +29,7 @@ public final class NightRestModule implements HumanModule {
     public boolean available() { return !stopped; }
     public void monitor(HumanObservation observation,HumanActuator actuator) {
         boolean current=actuator.nightShift();
+        restLocationAvailable = current && seat == null && actuator.seating().restLocationAvailable();
         if(current!=night) {
             night=current;
             announced=false;
@@ -36,7 +39,7 @@ public final class NightRestModule implements HumanModule {
     }
     public boolean eligible(HumanObservation observation) {
         return !stopped&&!suspended&&night&&HealingModule.safe(observation,radius)
-            &&(seat!=null||observation.movementAvailable()&&observation.nowNanos()>=retryAt);
+            &&(seat!=null||restLocationAvailable&&observation.movementAvailable()&&observation.nowNanos()>=retryAt);
     }
     public void update(HumanObservation observation,HumanActuator actuator) {
         if(!eligible(observation))return;

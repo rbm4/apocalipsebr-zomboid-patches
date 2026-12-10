@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.npc.walking;
 
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -26,8 +27,8 @@ public final class WalkingPatternRegistry {
     public static WalkingPatternRegistry builtins() {
         var registry = new WalkingPatternRegistry();
         Consumer<WalkingPatternSpec> wander = spec -> { if (!spec.points().isEmpty()) throw new IllegalArgumentException("Wandering does not accept waypoints"); };
-        registry.register("indoor-wander", wander, spec -> new Wander(spec,new IndoorRoomRoutine()));
-        registry.register("area-wander", wander, spec -> new Wander(spec,null));
+        registry.register("indoor-wander", wander, spec -> new Wander(spec,true));
+        registry.register("area-wander", wander, spec -> new Wander(spec,false));
         registry.register("waypoint-circuit", spec -> {
             if (spec.points().isEmpty() || spec.points().stream().map(WalkingPatternSpec.Point::z).distinct().count() != 1)
                 throw new IllegalArgumentException("Circuit requires 1-32 same-floor waypoints");
@@ -43,10 +44,13 @@ public final class WalkingPatternRegistry {
             public int traversalCost(Tile from, Tile to) { return walkable(from) && walkable(to) ? context.world().traversalCost(from, to) : 0; }
         };
     }
-    private record Wander(WalkingPatternSpec spec, IndoorRoomRoutine roomRoutine) implements WalkingPattern {
+    private record Wander(WalkingPatternSpec spec, boolean indoor) implements WalkingPattern {
         public MovementGrid scope(Context context) {
-            return restrict(context, tile -> (spec.area()==null||spec.area().contains(tile.x(),tile.y())) && (roomRoutine!=null ? context.world().sameBuilding(context.home(), tile)
-                : Math.abs((long)tile.x()-context.home().x()) <= spec.radiusTiles() && Math.abs((long)tile.y()-context.home().y()) <= spec.radiusTiles()));
+            Predicate<Tile> boundary = indoor ? context.world().buildingScope(context.home())
+                : tile -> Math.abs((long)tile.x()-context.home().x()) <= spec.radiusTiles()
+                    && Math.abs((long)tile.y()-context.home().y()) <= spec.radiusTiles();
+            return restrict(context, tile -> (spec.area()==null || spec.area().contains(tile.x(),tile.y()))
+                && boundary.test(tile));
         }
         public List<Tile> plan(Context context) {
             MovementGrid grid = scope(context);
@@ -55,7 +59,7 @@ public final class WalkingPatternRegistry {
                 public boolean walkable(Tile tile) { return grid.walkable(tile); }
                 public boolean connected(Tile from, Tile to) { return grid.connected(from, to); }
                 public int traversalCost(Tile from, Tile to) { return grid.traversalCost(from, to); }
-            }, context.current(), context.sequence());
+            }, context.current(), indoor ? ThreadLocalRandom.current().nextLong() : context.sequence());
         }
     }
     private static final class Circuit implements WalkingPattern {

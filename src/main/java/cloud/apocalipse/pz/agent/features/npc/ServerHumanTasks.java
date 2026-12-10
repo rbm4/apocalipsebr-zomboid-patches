@@ -22,7 +22,7 @@ final class ServerHumanTasks implements HumanTaskWorld {
             case CLEAR_CORPSES -> {
                 var source=command.source()!=null?command.source():world.position();
                 var corpses=human.actuator.corpses();
-                yield corpses.supported()&&source.z()==command.destination().z()&&corpses.permitted(source)&&corpses.permitted(command.destination());
+                yield corpses.supported()&&corpses.permitted(source)&&corpses.permitted(command.destination());
             }
             case MOVE_TO -> world.permitted(command.destination());
             case FOLLOW_PLAYER -> {

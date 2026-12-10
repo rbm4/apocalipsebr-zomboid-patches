@@ -93,6 +93,16 @@ removal uses the array's own swap removal and updates the moved tail's index.
 
 ## Async zombie sends
 
+The async sender includes the NPC engine's owner-thread relay snapshot along
+with vanilla client-owned updates. NPC encounters and corpse grapples keep
+their zombies under server authority, so their connection owner is null.
+The sender admits those relays only while the NPC engine owns the body, the
+online ID still resolves to that body, and the viewer is relevant. It queues
+them before new ordinary relay candidates within the existing per-viewer
+limit. Native zombie packets still carry the animation state and positions.
+Omitting this source starved clients of updates during NPC encounters until
+a correction arrived or the client's stale-zombie timeout removed the body.
+
 The hook keeps the vanilla authorization update and incoming/deleted-list
 drain at the start of `NetworkZombiePacker.postupdate()`. The agent takes over
 outgoing selection and submission on the simulation owner. It admits one
@@ -110,6 +120,11 @@ a captured snapshot can arrive later than a synchronous send. This adapts
 transmission to the original JAR's packet preparation and ownership APIs.
 The separate legacy all-zombie per-frame bookkeeping and demand-driven packet
 field cache remain outside this port.
+
+Run `./tools/Test-OptimizationAgent.ps1 -ZombieRelayOnly` to check the
+transformed original packer, worker backpressure and retry, and the native
+wire packet for a relevant server-owned sprinter. The fixture records the
+worker output without connecting a live client.
 
 ## On-demand entity bucket removal positions
 

@@ -1,11 +1,16 @@
 package cloud.apocalipse.pz.agent.features.npc.brain;
 /** Schedules the profile-selected background walking pattern; owns no destination or physical movement. */
 public final class WalkingModule implements HumanModule {
+    private static final long INDOOR_PAUSE_MS = 4_000;
     private final long pause;
     private long next;
     private HumanActionExecution execution;
     private boolean suspended,stopped,scheduled;
     public WalkingModule(long pause){if(pause<0||pause>86400000000000L)throw new IllegalArgumentException("Invalid roam pause");this.pause=pause;}
+    public static WalkingModule forPattern(String patternId, long pauseMs) {
+        return new WalkingModule(("indoor-wander".equals(patternId) ? INDOOR_PAUSE_MS : pauseMs) * 1_000_000L);
+    }
+
     public boolean eligible(HumanObservation observation){return !suspended&&!stopped&&(execution!=null||observation.movementAvailable());}
     public boolean available(){return !stopped;}
     public void update(HumanObservation observation,HumanActuator actuator) {

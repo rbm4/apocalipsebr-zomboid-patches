@@ -74,6 +74,20 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     /** Chunk detachment adjacency cleanup defaults on. Disable with {@code -Dapocbr.optimization.chunkAdjacency.enabled=false}. */
     public static final String CHUNK_ADJACENCY_OPTIMIZATION = "apocbr.optimization.chunkAdjacency.enabled";
 
+    /** Opt-in local client frame telemetry. Enable with {@code -Dapocbr.clientTelemetry.enabled=true}. */
+    public static final String CLIENT_TELEMETRY_ENABLED = "apocbr.clientTelemetry.enabled";
+
+    /** Local frame summary destination. Set with {@code -Dapocbr.clientTelemetry.path=<file>}. */
+    public static final String CLIENT_TELEMETRY_PATH = "apocbr.clientTelemetry.path";
+
+    public static boolean clientTelemetryEnabled() {
+        return Boolean.parseBoolean(systemProperty(CLIENT_TELEMETRY_ENABLED, "false"));
+    }
+
+    public static String clientTelemetryPath() {
+        return systemProperty(CLIENT_TELEMETRY_PATH, "");
+    }
+
     /** Opt-in client chunk-map cap. Enable with {@code -Dapocbr.optimization.clientChunkMap.enabled=true}. */
     public static final String CLIENT_CHUNK_MAP_OPTIMIZATION = "apocbr.optimization.clientChunkMap.enabled";
 

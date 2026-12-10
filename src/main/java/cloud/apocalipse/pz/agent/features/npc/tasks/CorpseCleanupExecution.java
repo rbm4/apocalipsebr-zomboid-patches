@@ -22,7 +22,7 @@ public final class CorpseCleanupExecution {
     public CorpseCleanupExecution(Point source,Point destination,int radius,boolean followActor){
         this.followActor=followActor;
         this.source=java.util.Objects.requireNonNull(source);this.destination=java.util.Objects.requireNonNull(destination);this.radius=radius;
-        if(radius<0||radius>2||source.z()!=destination.z())throw new IllegalArgumentException("Invalid corpse cleanup area");
+        if(radius<0||radius>2)throw new IllegalArgumentException("Invalid corpse cleanup area");
     }
     public String reason(){return reason;}
     public boolean ready(long now){return now>=retryAt;}
@@ -74,7 +74,7 @@ public final class CorpseCleanupExecution {
             }
         }
         reason=hauling?"cleanup_hauling":"cleanup_approaching";
-        if(here.equals(goal)){
+        if(here.equals(goal)&&(!moving&&!hauling||actuator.taskWorld().positionSettled())){
             if(moving)actuator.stopMoving();moving=false;
             if(!hauling){
                 var grab=port.beginDrag(body.token(),here,now);
@@ -124,7 +124,7 @@ public final class CorpseCleanupExecution {
     }
     private String returnToSource(long now,HumanActuator actuator){
         reason="cleanup_returning";
-        if(source.equals(actuator.taskWorld().position()))return idle(now,actuator);
+        if(source.equals(actuator.taskWorld().position())&&actuator.taskWorld().positionSettled())return idle(now,actuator);
         if(!moving){
             if(!actuator.startMovement(new MovementRequest.To(source,actuator.corpses().movementSlot()),now))return retryReturn("cleanup_return_rejected",now,actuator);
             moving=true;deadline=now+120_000_000_000L;

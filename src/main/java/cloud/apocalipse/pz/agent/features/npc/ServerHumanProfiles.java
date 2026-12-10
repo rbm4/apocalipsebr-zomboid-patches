@@ -61,7 +61,10 @@ public final class ServerHumanProfiles {
         modules.register("greet",(p,b)->{GuidePolicy.from(b.parameters());if(b.parameters().containsKey("roamPauseMs"))throw new IllegalArgumentException("Roam timing belongs to roam module");announcements(p);},
             (p,b)->new GuideBrain(GuidePolicy.from(b.parameters()),new cloud.apocalipse.pz.agent.features.npc.dialogue.HumanGreetingProvider(p.greetingKey()),announcements(p)).greetingOnly());
         modules.register("walk",(p,b)->{if(b.parameters().keySet().stream().anyMatch(k->!k.equals("pauseMs")))throw new IllegalArgumentException("Unknown walking parameter");if(p.walkingPatterns().stream().noneMatch(s->s.slot().equals("background")))throw new IllegalArgumentException("Background walking pattern required");},
-            (p,b)->new cloud.apocalipse.pz.agent.features.npc.brain.WalkingModule(b.parameters().getOrDefault("pauseMs",3000L)*1000000L));
+            (p,b)-> {
+                var background = p.walkingPatterns().stream().filter(spec -> spec.slot().equals("background")).findFirst().orElseThrow();
+                return WalkingModule.forPattern(background.patternId(), b.parameters().getOrDefault("pauseMs", 3000L));
+            });
         modules.register("engage-zombies",(p,b)->HumanEngagement.Settings.fromMilliseconds(b.parameters()),
             (p,b)->new EngageZombiesModule(HumanEngagement.Settings.fromMilliseconds(b.parameters())));
         modules.register("retaliate-player",(p,b)->{

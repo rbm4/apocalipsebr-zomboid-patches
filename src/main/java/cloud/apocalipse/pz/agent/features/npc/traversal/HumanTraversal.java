@@ -8,6 +8,7 @@ import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile;
 import zombie.characters.IsoPlayer;
 import zombie.core.raknet.UdpConnection;
 import zombie.iso.IsoGridSquare;
+import zombie.iso.IsoMovingObject;
 import zombie.iso.IsoObject;
 import zombie.iso.SpriteDetails.IsoFlagType;
 import zombie.iso.objects.IsoDoor;
@@ -138,7 +139,10 @@ public final class HumanTraversal implements TraversalExecution.Port {
         if (!clearOfBodies(b)) return TraversalExecution.Landing.OCCUPIED;
         return TraversalExecution.Landing.CLEAR;
     }
-    public boolean clearOfBodies(IsoGridSquare square) { return BodyOccupancy.free(square,player) && !world.occupied(player,square); }
+    private boolean clearOfBodies(IsoGridSquare square) { return BodyOccupancy.free(square,player) && !world.occupied(player,square); }
+
+    public boolean clearForTravel(IsoGridSquare square) { return BodyOccupancy.free(square, player, world); }
+    public boolean blocksTravel(IsoMovingObject body) { return BodyOccupancy.blocks(body, player, world); }
     @Override public boolean prepare(TraversalEdge edge) {
         Object object = edge.obstacle();
         if (edge.kind() == TraversalEdge.Kind.DOOR) return at(square(edge.from()), () -> {

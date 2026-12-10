@@ -97,8 +97,11 @@ final class ServerHumanCombatApproach implements CombatRoutePlanner.Grid {
     public boolean walkable(Tile tile){
         var square=human.movement.square(tile.x(),tile.y());
         boolean current=tile.x()==human.player.getXi()&&tile.y()==human.player.getYi();
-        if(square==null||!human.movement.walkable(tile)||!(assistanceScope!=null?assistanceScope.test(tile)
-            :human.territory.contains(tile.x()+.5F,tile.y()+.5F,human.player.getZ())))return false;
+        if(square==null||!human.movement.walkable(tile))return false;
+        if(assistanceScope!=null){
+            if(!assistanceScope.test(tile))return false;
+        }else if(target instanceof zombie.characters.IsoPlayer
+            && !human.territory.contains(tile.x()+.5F,tile.y()+.5F,human.player.getZ()))return false;
         if(!current&&!square.isFree(true)&&(square.getMovingObjects().isEmpty()||!human.movement.bodyClear(tile.x()+.5F,tile.y()+.5F,tile.x()+.5F,tile.y()+.5F)))return false;
         if(!current)for(var contact:human.perception.awareness().contacts()){
             if(contact.visible()&&contact.identity().kind()==HumanSenses.Kind.ZOMBIE

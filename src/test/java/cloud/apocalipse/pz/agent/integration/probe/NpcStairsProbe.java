@@ -108,13 +108,6 @@ public final class NpcStairsProbe {
             trace.add(flight.direction()+","+(up?"up":"down")+","+status+","+player.getX()+","+player.getY()+","+z
                 +","+(square==null?"":square.getZ())+","+packetZ);
             require(packetZ==z,"Movement packet lost fractional Z");
-            if (status==AssignedTaskModule.Status.FAILED && blocker) {
-                require(z<flight.upper().getZ() && square!=flight.upper(),"NPC stepped into an occupied landing");
-                require(ServerHumanFactory.getInstance().remove(BLOCKER),"Failed to remove landing blocker");
-                blocker=false;
-                assign(flight.upper());
-                return;
-            }
             require(status!=AssignedTaskModule.Status.FAILED,"MOVE_TO failed: "+task.snapshot().reason());
             if (pausedFrames>0) {
                 require(z==previousZ,"Cancelled stair motion kept moving");
@@ -143,9 +136,18 @@ public final class NpcStairsProbe {
             if (!up && z>flight.lower().getZ() && z<flight.upper().getZ()) checkStairSight();
             if (status!=AssignedTaskModule.Status.SUCCEEDED) return;
             var landing=up?flight.upper():flight.lower();
-            require(!blocker,"NPC reported success with occupied landing");
             require(heightSamples>=8 && player.getCurrentSquare()==landing && z==landing.getZ(),
                 "Stair task did not settle on its landing");
+            if (blocker) {
+                var factory = ServerHumanFactory.getInstance();
+                var peer = ((Map<?, ?>)field(factory, "humans")).get(BLOCKER);
+                var peerBody = (IsoPlayer)field(peer, "player");
+                // An idle detached actor owns coordinates without necessarily owning a native square reference.
+                require(peerBody.getXi() == landing.x && peerBody.getYi() == landing.y && peerBody.getZi() == landing.z,
+                    "Peer NPC did not remain on the target landing");
+                require(factory.remove(BLOCKER), "Failed to remove the landing peer");
+                blocker = false;
+            }
             var territory=field(human,"territory");
             var contains=territory.getClass().getDeclaredMethod("contains",float.class,float.class,float.class);
             contains.setAccessible(true);

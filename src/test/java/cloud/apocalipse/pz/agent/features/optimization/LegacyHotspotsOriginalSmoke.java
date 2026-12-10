@@ -1,6 +1,9 @@
 package cloud.apocalipse.pz.agent.features.optimization;
 
 import cloud.apocalipse.pz.agent.AgentModules;
+import cloud.apocalipse.pz.agent.features.npc.NpcZombieHooks;
+import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
+import cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieController;
 import cloud.apocalipse.pz.agent.features.optimization.entity.EntityDueIndex;
 import cloud.apocalipse.pz.agent.features.optimization.entity.EntitySimulationClock;
 import cloud.apocalipse.pz.agent.features.optimization.los.ServerLosModule;
@@ -43,8 +46,11 @@ import zombie.iso.IsoChunk;
 import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoObject;
 import zombie.iso.IsoWorld;
+import zombie.iso.Vector3;
 import zombie.iso.WorldReuserThread;
+import zombie.network.NetworkVariables.WalkType;
 import zombie.network.PacketTypes.PacketType;
+import zombie.network.packets.character.ZombiePacket;
 import zombie.network.ServerLOS;
 import zombie.network.ServerMap;
 import zombie.popman.NetworkZombiePacker;
@@ -282,7 +288,7 @@ final class LegacyHotspotsOriginalSmoke {
         return values.getOrDefault("players.los.zombieCandidates", 0L);
     }
 
-    private static void asyncTransmission() throws Exception {
+    static void asyncTransmission() throws Exception {
         Class<?> server = gameClass("zombie.network.GameServer");
         IsoCell cell = allocate(IsoCell.class);
         field(IsoCell.class, "zombieList").set(cell, new ArrayList<>());
@@ -317,6 +323,7 @@ final class LegacyHotspotsOriginalSmoke {
             check(peer.ids.stream().filter(id -> id == PacketType.ZombieList.getId()).count() == 2,
                 "Authorization retry count changed");
             check(peer.workerThread.get(), "Wire serialization did not reach worker transport");
+            sendsServerOwnedSprinter(packer, connection, peer);
             engine.Shutdown();
             check(peer.stopped && !peer.sending.get(), "Native peer shut down with active transmission");
         } finally {
@@ -325,6 +332,54 @@ final class LegacyHotspotsOriginalSmoke {
                 engine.Shutdown();
             }
             field(server, "udpEngine").set(null, null);
+        }
+    }
+
+    private static void sendsServerOwnedSprinter(NetworkZombiePacker packer, UdpConnection viewer,
+            RecordingPeer peer) throws Exception {
+        var sprinter = allocate(IsoZombie.class);
+        field(IsoObject.class, "ecsComponentMap").set(sprinter, new HashMap<>());
+        sprinter.onlineId = 707;
+        sprinter.zombiePacket = new ZombiePacket() {
+            @Override public void set(IsoZombie body) {
+                id = body.onlineId;
+                walkType = WalkType.fromString("sprint1");
+            }
+        };
+        ServerMap.instance.zombieMap.put(sprinter.onlineId, sprinter);
+        var relevantPositions = (Vector3[]) field(UdpConnection.class, "releventPos").get(viewer);
+        relevantPositions[0] = new Vector3(0, 0, 0);
+        viewer.setRelevantRange((byte)10);
+
+        var factoryField = field(ServerHumanFactory.class, "INSTANCE");
+        var factory = allocate(ServerHumanFactory.class);
+        field(ServerHumanFactory.class, "owner").set(factory, Thread.currentThread());
+        factoryField.set(null, factory);
+        var controller = ServerZombieController.getInstance();
+        @SuppressWarnings("unchecked")
+        var sessions = (Map<IsoZombie, Object>) field(ServerZombieController.class, "sessions").get(controller);
+        var adapter = allocate(gameClass("cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieNativeAdapter"));
+        field(adapter.getClass(), "onlineId").setShort(adapter, sprinter.onlineId);
+        field(adapter.getClass(), "instanceId").setInt(adapter, sprinter.getID());
+        var session = allocate(gameClass("cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieSession"));
+        field(session.getClass(), "nativeBody").set(session, adapter);
+        sessions.put(sprinter, session);
+        try {
+            // Seed encounter ownership without starting a real world. The transformed async send
+            // still has to select, serialize and deliver the real zombie packet to the worker.
+            NpcZombieHooks.beginFrame();
+            NpcZombieHooks.endFrame();
+            check(sprinter.getOwner() == null && NpcZombieHooks.serverRelays().contains(sprinter),
+                "Fixture did not produce a server-owned relay");
+            await(() -> {
+                packer.postupdate();
+                return peer.zombieIds.contains(sprinter.onlineId);
+            }, "Server-owned sprinter was omitted from the native async synchronization packet");
+        } finally {
+            sessions.remove(sprinter);
+            NpcZombieHooks.beginFrame();
+            factoryField.set(null, null);
+            ServerMap.instance.zombieMap.remove(sprinter.onlineId);
         }
     }
 
@@ -353,6 +408,7 @@ final class LegacyHotspotsOriginalSmoke {
         final CountDownLatch firstAttempt = new CountDownLatch(1);
         final CountDownLatch allowFirst = new CountDownLatch(1);
         final ConcurrentLinkedQueue<Short> ids = new ConcurrentLinkedQueue<>();
+        final ConcurrentLinkedQueue<Short> zombieIds = new ConcurrentLinkedQueue<>();
         final AtomicBoolean sending = new AtomicBoolean();
         final AtomicBoolean workerThread = new AtomicBoolean();
         volatile boolean stopped;
@@ -369,7 +425,13 @@ final class LegacyHotspotsOriginalSmoke {
             workerThread.set(Thread.currentThread().getName().startsWith("ApocBR-ZombieSend-"));
             sending.set(true);
             try {
-                ids.add(data.getShort());
+                short packet = data.getShort();
+                ids.add(packet);
+                if (packet == PacketType.ZombieSynchronizationReliable.getId()
+                    || packet == PacketType.ZombieSynchronizationUnreliable.getId()) {
+                    data.get(); // Neighbor-player flag.
+                    if (data.getShort() == 1) zombieIds.add(data.getShort());
+                }
                 if (ids.size() == 1) {
                     firstAttempt.countDown();
                     check(allowFirst.await(4, TimeUnit.SECONDS), "Fixture did not release the first send");

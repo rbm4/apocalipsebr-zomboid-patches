@@ -60,6 +60,16 @@ final class ServerHumanSeating implements HumanSeating {
             };
         }catch(RuntimeException failure){furniture.release(human);throw failure;}
     }
+    @Override public boolean restLocationAvailable() {
+        human.requireAuthority();
+        return !closed && !human.movement.traversing() && human.movement.heldStairs() == null && restRoom() != null;
+    }
+
+    private RoomDef restRoom() {
+        var square = human.movement.square(human.player.getXi(), human.player.getYi());
+        return square == null || square.HasStairs() ? null : square.getRoomDef();
+    }
+
     public Execution beginGround(long durationMs,long now){
         human.requireAuthority();
         if(durationMs<1||durationMs>86_400_000L)throw new IllegalArgumentException("Invalid ground rest duration");
@@ -68,9 +78,8 @@ final class ServerHumanSeating implements HumanSeating {
             ||human.activity.mode()!=cloud.apocalipse.pz.agent.features.npc.brain.HumanActivityController.Mode.AUTONOMOUS
             ||human.state.snapshot().dead())return null;
         int x=human.player.getXi(),y=human.player.getYi(),z=human.player.getZi();
-        var square=human.player.getCell().getGridSquare(x,y,z);
-        if(square==null||square.getRoomDef()==null)return null;
-        var room=square.getRoomDef();
+        var room = restRoom();
+        if (room == null) return null;
         for(int ring=0;ring<=2;ring++)for(int dy=-ring;dy<=ring;dy++)for(int dx=-ring;dx<=ring;dx++){
             if(Math.max(Math.abs(dx),Math.abs(dy))!=ring)continue;
             var position=new Position(x+dx+.5f,y+dy+.5f,z);

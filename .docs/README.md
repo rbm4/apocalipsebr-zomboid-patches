@@ -16,6 +16,7 @@ Each session selects one bounded feature; no migration queue is authorized here.
 - [Server lag diagnostics and asynchronous Workshop checks](features/server-lag-diagnostics.md)
 - [Server Lua APIs, solar power and bounded service workers](features/server-lua.md)
 - [Opt-in client chunk-map cap](features/client-chunk-map.md)
+- [Local client frame telemetry](features/client-frame-telemetry.md)
 - [Opt-in client building reconciliation](features/client-building-reconciliation.md)
 - [Client startup skips](features/client-menu-startup-logo-skip.md)
 - [Steam-authenticated client Lua API](features/client-menu-authenticated-api.md)

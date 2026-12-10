@@ -9,7 +9,6 @@ import cloud.apocalipse.pz.agent.features.npc.rest.RestSettings;
 import cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating;
 import cloud.apocalipse.pz.agent.features.npc.state.HumanState;
 import cloud.apocalipse.pz.agent.features.npc.walking.MovementRequest;
-import cloud.apocalipse.pz.agent.features.npc.walking.IndoorRoomRoutine;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -88,6 +87,31 @@ class NpcRestTest {
         assertEquals(2, actor.spoken);
     }
 
+    @Test void nightRestWaitsForWalkingToReachARestLocation() {
+        var runtime = new HumanModuleRuntime(List.of(
+            new HumanModuleRuntime.Entry("night-rest", 500, 100, new NightRestModule(8)),
+            new HumanModuleRuntime.Entry("walk", 1000, 100, new WalkingModule(0))));
+        var actor = new Actor();
+        runtime.update(observe(0, Frame.EMPTY, true), actor);
+
+        actor.night = true;
+        actor.restLocation = false;
+        for (int second = 1; second <= 5; second++) {
+            runtime.update(observe(second * SECOND, Frame.EMPTY, true), actor);
+            assertEquals("walk", runtime.selectedModule());
+            assertTrue(actor.walking);
+        }
+        assertEquals(1, actor.walksStarted);
+        assertEquals(0, actor.groundAttempts);
+        assertEquals(0, actor.spoken);
+
+        actor.restLocation = true;
+        runtime.update(observe(6 * SECOND, Frame.EMPTY, true), actor);
+        assertEquals("night-rest", runtime.selectedModule());
+        assertFalse(actor.walking);
+        assertEquals(1, actor.groundAttempts);
+    }
+
     @Test void chairAndGroundRestShareAnExclusiveSquareLease() {
         var reservations = new FurnitureReservations();
         var chair = new Token(1, 11, 10, 1, "S");
@@ -118,11 +142,29 @@ class NpcRestTest {
         assertEquals(1, actor.seatingUpdates);
     }
 
+    @Test void anIndoorWalkSchedulesTheNextTripFourSecondsAfterArrival() {
+        var actor = new Actor();
+        var walk = WalkingModule.forPattern("indoor-wander", 3000);
+
+        walk.update(observe(0, Frame.EMPTY, true), actor);
+        walk.update(observe(4*SECOND-1, Frame.EMPTY, true), actor);
+        assertEquals(0, actor.walksStarted);
+        walk.update(observe(4*SECOND, Frame.EMPTY, true), actor);
+        assertEquals(1, actor.walksStarted);
+
+        actor.walkStatus = HumanActuator.MotionStatus.SUCCEEDED;
+        walk.update(observe(9*SECOND, Frame.EMPTY, true), actor);
+        walk.update(observe(13*SECOND-1, Frame.EMPTY, true), actor);
+        assertEquals(1, actor.walksStarted);
+        walk.update(observe(13*SECOND, Frame.EMPTY, true), actor);
+        assertEquals(2, actor.walksStarted);
+    }
+
     @Test void nightRestUsesTheExistingIndoorShiftHours() {
-        assertFalse(IndoorRoomRoutine.isNightShift(19.99f));
-        assertTrue(IndoorRoomRoutine.isNightShift(20f));
-        assertTrue(IndoorRoomRoutine.isNightShift(6.99f));
-        assertFalse(IndoorRoomRoutine.isNightShift(7f));
+        assertFalse(NightRestModule.isNightShift(19.99f));
+        assertTrue(NightRestModule.isNightShift(20f));
+        assertTrue(NightRestModule.isNightShift(6.99f));
+        assertFalse(NightRestModule.isNightShift(7f));
     }
 
     private static HumanObservation observe(long now, Frame furniture, boolean safe) {
@@ -148,11 +190,13 @@ class NpcRestTest {
         final List<HumanSeating.Request> attempts = new ArrayList<>();
         boolean walking, cancelled;
         boolean night;
-        int seatingUpdates, groundAttempts, spoken;
+        boolean restLocation = true;
+        int seatingUpdates, groundAttempts, spoken, walksStarted;
+        MotionStatus walkStatus = MotionStatus.RUNNING;
         TacticalIntent intent = TacticalIntent.NONE;
 
-        public boolean startMovement(MovementRequest request, long now) { walking = true; return true; }
-        public MotionStatus updateMovement(long now) { return MotionStatus.RUNNING; }
+        public boolean startMovement(MovementRequest request, long now) { walking = true; walksStarted++; return true; }
+        public MotionStatus updateMovement(long now) { return walkStatus; }
         public void stopMoving() { walking = false; }
         public HumanSeating seating() {
             return new HumanSeating() {
@@ -160,6 +204,7 @@ class NpcRestTest {
                     attempts.add(request);
                     return request.side().equals("Front") ? null : execution();
                 }
+                public boolean restLocationAvailable() { return restLocation; }
                 public Execution beginGround(long durationMs, long now) {
                     groundAttempts++;
                     return execution();

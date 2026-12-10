@@ -1,4 +1,4 @@
-﻿# NPC actors, gameplay adapters and persistence
+# NPC actors, gameplay adapters and persistence
 
 Date: 2026-11-21. Status: **implementation in progress; the complete NPC port and runtime acceptance remain open**. The initial planner slice now connects the relocated factory/actor graph, native gameplay hooks and a durable NPC store path. Compilation and transformation do not establish full gameplay or database acceptance.
 
@@ -46,32 +46,34 @@ All installation contracts are declared in `hookChecks()` for automatic discover
 
 ## Indoor roaming routine
 
-The `indoor-wander` pattern uses the NPC's home building and the game's
-room definitions. During the day it favors a living room, dining room or
-kitchen. From 20:00 to 07:00 it favors a bedroom. It chooses a reachable
-standable candidate tile from loaded room squares within the profile's movement area
-and uses the existing navigation path, including stairs.
-If the vanilla backend cannot return an end-to-end indoor route, the
-walker can use a loaded flight within the home building and use its
-ordinary door-aware movement for the approach and departure.
+Indoor wandering chooses a random reachable tile on the current floor, using
+the home building and any authored movement rectangle as the boundary. Loaded,
+enclosed and roofed tiles inside the building can be selected even if they have
+no room label. If the home has no building definition, local wandering uses
+the home's enclosed and roofed game region. Open courtyards stay outside the
+patrol scope.
 
-The resident dwells in the preferred room and periodically checks a
-different room during the day. It favors rooms that have gone longest
-without a check and returns to the day room afterward. A failed visit
-puts that room on a 30-second cooldown. If an interaction displaces the
-resident from its settled room, it can choose its routine destination again
-after the interaction ends. Room preferences and visit state belong to
-the active pattern instance. The `walk` module owns the movement request
-and cancels it when a higher-priority activity takes over. Existing profiles
-keep their `indoor-wander` ID and movement area. If loaded room metadata
-cannot supply a destination, the pattern can use its local same-floor
-wandering. The rest module continues to own furniture use.
+The background walk module waits four real seconds after each indoor walk.
+Other patterns use their configured pauseMs. For about one in three indoor
+walks, the NPC tries an adjacent floor. It chooses a direction, looks for a
+valid nearby stair flight, and pathfinds on its current floor to the bottom
+or top landing. The stair mover handles the change in Z. After using the
+stairs, the next walk favors a local destination on the new floor. A missing
+stair flight falls back to local walking, and a blocked approach can try
+another flight within the same scope.
+
+Emergency retreat uses its own movement grid and can leave the building.
+Corpse hauling uses its authored cleanup scope, which can include an outdoor
+drop-off.
 
 Profiles with `night-rest` follow the same 20:00–07:00 game clock. The module
 announces the shift once when it can speak to a nearby player, then reserves
 a free chair or a ground square on the actor's current floor. A shared
 square reservation keeps nearby NPCs apart. Defense and other higher-priority
 modules release the pose, and the indoor routine resumes in the morning.
+Night rest only takes over once the NPC is on a settled room tile. This lets
+an active walk continue through a stair flight or an area with no room
+instead of repeatedly cancelling the walk to attempt a seat there.
 
 ## NPC stair movement
 
@@ -83,14 +85,98 @@ standard north- or west-facing flight. ApocBR's ordinary mover handles the
 approach and the walk from the landing to the destination. The engine requests
 another route at a landing when more floors remain.
 
+Ordinary walking and stair movement allow live NPCs managed by the same engine
+to pass one another, including on a stair landing. Player and zombie bodies
+still participate in travel occupancy checks. Guarded movement, window and
+fence crossings, and seating retain their own occupancy rules and reservations.
 The stair step validates live squares, profile scope, occupancy and the native
 collision edge before committing X, Y, the native apparent height and current
-square. Its authoritative movement packet carries fractional Z. Flat
+square. A failed step reports which check failed and the destination tile it
+tested. Its authoritative movement packet carries fractional Z. Flat
 extrapolation pauses on the flight. Cancellation or obstruction holds the last
 valid position, and another move order can resume the flight toward either
 landing. Checkpoints on the stairs retain the entry landing for restoration.
 Both explicit move tasks and the indoor roaming routine use this capability.
 Authored patrol circuits and combat keep their existing floor policies.
+
+An assigned `CLEAR_CORPSES` task can use an upstairs source and a downstairs
+dump tile, or the reverse. Approach, hauling and return requests use the
+existing floor router with the assigned `corpse-cleanup` walking slot, falling
+back to `background` when that slot is absent. Search still covers the configured
+radius on the source floor, or on the NPC's current floor for mobile discovery.
+Loaded landings and stair treads must pass the route's scope and collision checks.
+
+For each grapple the server reads the loaded player animation nodes for the
+selected head- or leg-end grip and the body's front or back pose.
+`CorpseDragAnimation` uses the pickup clip's playback scale and its
+`SetSharedGrappleType` and target floor events to time the lift. The authored
+grapple type includes the face-down variants. Pickup alignment uses the
+node's signed offset, yaw and tween time, and stops at the last position that
+passes route scope and collision checks. During hauling the server samples
+the idle or walking node's body offset and yaw. The lay-down clip's
+`GrapplerLetGo` event supplies the release time and result, and the body
+settles on the task's drop tile. If the loaded nodes, clips or required
+events are unavailable, the grab fails before the native corpse conversion
+and uses the normal task retry policy.
+
+The server-owned drag session keeps the body on the NPC's checked stair square
+at the same fractional height and waits for the NPC to finish the flight before
+dropping at the destination. A failed route releases the body at the last
+reached position and uses the existing retry policy. Flat hauling routes
+exclude windows and fences during both route planning and live traversal
+checks. Walking edges and doors the NPC can open remain eligible.
+
+The simulation thread sends native drag-state transitions to relevant viewers.
+The target ID resolves against the client's zombie map when the packet is
+decoded, so a transition can arrive before the client has the target. After
+entering the dragging phase, the session resends the current state twice, one
+second after the transition and two seconds after the first resend. Resends
+stop when putting the body down or releasing it. A viewer announcement still
+includes the current state. Bounded retries limit animation resets on clients
+that already attached the body. Verify late target arrival with a real client.
+
+Flat hauling legs, including the last leg from a stair landing, advance the
+existing weighted route search on the server thread. Each NPC brain update
+can advance a pending haul by up to 64 queued candidates, using one of the
+same four admissions shared with ordinary route captures. The NPC holds the
+corpse while searching. The search keeps its explored paths and remaining
+candidates until it succeeds, fails, is interrupted, or times out after five
+seconds. It is bounded to 2,048 discovered tiles and queue visits, with up to
+255 moves per leg. The mover still checks live squares and collision as the
+NPC walks. Each new haul uses current terrain and the configured cleanup scope.
+
+DEBUG leg rejections report the start, goal, floor, and reason. `blocked`
+means the allowed grid could not supply a route within the explored area.
+`search_limit` means a search bound was reached. `capture_limit` can still
+occur on ordinary flat legs that use the detached 256-tile snapshot. Planning
+timeouts, movement start rejections, and native stair discovery have separate
+diagnostics.
+
+The cleanup regression tests cover cross-floor delivery, return, landing
+completion and unreachable routes through the production task executor.
+Animation tests cover distinct face-up and face-down grapple types, clip event
+timing, signed offsets, pickup tweening and missing metadata. The drag debug
+line includes the original corpse object ID, replacement zombie ID and
+current grapple type for tracing client synchronization. NPC
+hook transformation and shaded linkage were checked against the original
+42.23.0-RC1 JAR. A dedicated-server run with a compatible client is still needed
+to verify live drag animation and body placement on stairs.
+
+## Zombie combat outside patrol territory
+
+The zombie engagement module can engage a fresh, visible zombie while the NPC
+is outside its patrol area, including during outdoor corpse hauling. Combat
+can preempt cleanup according to the profile's module priorities. Ordinary
+zombie combat can approach or reposition on traversable tiles beyond the
+patrol boundary. Live perception still revalidates target identity, floor,
+range and visibility, and the weapon checks reach and the attack line before
+a hit. Survival retains priority where configured. When the target is lost,
+the engagement module uses its existing watch and cancellation behavior.
+
+The planner regression covers a visible zombie outside patrol territory, a
+closer player contact, and loss of zombie visibility. The focused tests and
+shaded linkage check passed against the original 42.23.0-RC1 archive. Live
+validation still needs a corpse-hauling encounter with a visible zombie.
 
 ## Native zombie simulation
 

@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.optimization.zombie.transmission;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.agent.features.npc.NpcZombieHooks;
 import cloud.apocalipse.pz.agent.features.telemetry.OptimizationTelemetry;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -103,6 +104,7 @@ final class ZombieSendRuntime {
             nextStart = 0;
             return;
         }
+        var serverRelays = NpcZombieHooks.serverRelays();
         int start = nextStart % eligible.size();
         for (int offset = 0; offset < eligible.size(); offset++) {
             int index = (start + offset) % eligible.size();
@@ -120,14 +122,8 @@ final class ZombieSendRuntime {
                 }
             }
             session.relays.removeIf(zombie -> !relevant(connection, zombie));
-            for (IsoZombie zombie : relays) {
-                if (session.relays.size() == MAX_ZOMBIES) {
-                    break;
-                }
-                if (relevant(connection, zombie)) {
-                    session.relays.add(zombie);
-                }
-            }
+            enqueueRelevant(session, serverRelays);
+            enqueueRelevant(session, relays);
             if (!workers.reserve(session.lane)) {
                 OptimizationTelemetry.count(OptimizationTelemetry.Counter.ZOMBIE_SEND_BACKPRESSURE);
                 continue;
@@ -332,10 +328,18 @@ final class ZombieSendRuntime {
             type.packetPriority, type.packetReliability, type.orderingChannel);
     }
 
+    private static void enqueueRelevant(Session session, List<IsoZombie> candidates) {
+        for (IsoZombie zombie : candidates) {
+            if (session.relays.size() == MAX_ZOMBIES) return;
+            if (relevant(session.connection, zombie)) session.relays.add(zombie);
+        }
+    }
+
     private static boolean relevant(UdpConnection connection, IsoZombie zombie) {
-        return zombie.onlineId != -1 && ServerMap.instance.zombieMap.get(zombie.onlineId) == zombie
-            && zombie.getOwner() != null && zombie.getOwner() != connection
-            && connection.RelevantTo(zombie.getX(), zombie.getY(), (connection.getRelevantRange() - 2) * 10);
+        if (zombie.onlineId == -1 || ServerMap.instance.zombieMap.get(zombie.onlineId) != zombie) return false;
+        var owner = zombie.getOwner();
+        if (owner == connection || owner == null && !NpcZombieHooks.ownsServerRelay(zombie)) return false;
+        return connection.RelevantTo(zombie.getX(), zombie.getY(), (connection.getRelevantRange() - 2) * 10);
     }
 
     synchronized void shutdown() {

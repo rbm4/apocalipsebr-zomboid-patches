@@ -101,11 +101,14 @@ the new floor and rejects targets at the same coordinates on the other floor.
 During descent it checks that a visible lower-floor zombie enters perception
 before the NPC reaches the landing, that an occluded zombie stays unseen, and
 that a visible zombie cannot be resolved as an attack target mid-flight.
-A second detached NPC temporarily occupies the north upper
-landing so the test can verify that the mover stops before entering it and
-continues after it clears. Evidence is written to `npc-stairs-trace.csv`.
+A second detached NPC occupies the first upper landing while the mover
+completes the ascent. The probe checks that both NPCs reach or remain at that
+landing without the moving NPC having to retry. Evidence is written to `npc-stairs-trace.csv`.
 The fixture uses the default Java pathfinder and has no observing client.
-On Windows with JDK 25 and game build `42.23.0-RC2 a394c913e1`, both
+With peer pass-through enabled, the Windows run on JDK 25 and game build
+`42.23.0-RC4 07fd1381b1` completed both orientations, including the ascent
+to the occupied landing.
+Before the peer occupancy change, a run on Windows with JDK 25 and game build `42.23.0-RC2 a394c913e1`, both
 orientations completed the round trip. The occupied landing stopped the NPC
 at Z 0.993 and the same actor reached Z 1.0 after the blocker was removed.
 The native zombie encounter scenario also passed in the shared server run.
