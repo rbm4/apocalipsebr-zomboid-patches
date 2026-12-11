@@ -6,12 +6,14 @@ import java.util.function.DoubleSupplier;
 /** Local spacing policy. Each engagement owns reaction sampling and retreat cooldowns. */
 public final class HumanCombatTactics {
     public static final double IMMEDIATE_RANGE=1.75;
-    public enum Maneuver { HOLD, CLOSE, WITHDRAW }
+    public enum Maneuver { HOLD, CLOSE, WAIT_TO_WITHDRAW, WITHDRAW }
     public record Order(Maneuver maneuver,float minimum,float maximum) { }
     private final DoubleSupplier random;
     private long nextDecision,nextRetreat;
     private long nextEmergency;
     private boolean emergencySampled;
+    private boolean emergencyPending;
+    private long emergencyAt;
     private boolean sampled;
     private int weaponId;
     private Order order;
@@ -23,27 +25,45 @@ public final class HumanCombatTactics {
         return weapon.ranged()?Math.min(7F,weapon.reach()*.8F):weapon.reach()*.9F;
     }
     private long delay(long minimum,long spread){return minimum+(long)(Math.clamp(random.getAsDouble(),0,1)*spread);}
+    private long reactionDelay(){return delay(200_000_000L,300_000_000L);}
     public Order update(HumanCombatInventory.Weapon weapon,double distance,boolean clear,boolean recovering,long now){
         return update(weapon,distance,clear,recovering,Double.POSITIVE_INFINITY,now);
     }
     public Order update(HumanCombatInventory.Weapon weapon,double distance,boolean clear,boolean recovering,double nearestThreat,long now){
         float min=minimum(weapon),max=maximum(weapon);
-        // Immediate crowd pressure bypasses ordinary spacing latency, with a bounded retry rate.
-        if(nearestThreat<=IMMEDIATE_RANGE&&(!emergencySampled||now>=nextEmergency)){
-            emergencySampled=true;nextEmergency=now+500_000_000L;
-            nextRetreat=now+delay(1_600_000_000L,800_000_000L);
-            sampled=true;weaponId=weapon.itemId();nextDecision=now+300_000_000L;
-            order=new Order(Maneuver.WITHDRAW,min,max);return order;
+        boolean crowded = nearestThreat <= IMMEDIATE_RANGE;
+        if (crowded && !emergencyPending && (!emergencySampled || now >= nextEmergency)) {
+            emergencyPending = true;
+            emergencyAt = now + reactionDelay();
+            sampled = true;
+            weaponId = weapon.itemId();
+            order = new Order(Maneuver.WAIT_TO_WITHDRAW, min, max);
+        }
+        if (emergencyPending) {
+            if (!crowded) {
+                emergencyPending = false;
+                nextDecision = now;
+            } else if (now < emergencyAt) {
+                return order;
+            } else {
+                emergencyPending = false;
+                emergencySampled = true;
+                nextEmergency = now + 500_000_000L;
+                nextRetreat = now + delay(1_600_000_000L,800_000_000L);
+                nextDecision = now + 300_000_000L;
+                order = new Order(Maneuver.WITHDRAW,min,max);
+                return order;
+            }
         }
         if(!sampled||weaponId!=weapon.itemId()){
             weaponId=weapon.itemId();
-            sampled=true;nextDecision=now+delay(300_000_000L,350_000_000L);
+            sampled=true;nextDecision=now+reactionDelay();
             // A surprised actor does not instantly dodge a target already in its personal space.
             order=new Order(distance>max||!clear?Maneuver.CLOSE:Maneuver.HOLD,min,max);
             return order;
         }
         if(now<nextDecision)return order;
-        nextDecision=now+delay(300_000_000L,350_000_000L);
+        nextDecision=now+reactionDelay();
         float pressure=recovering&&!weapon.ranged()?weapon.reach()*.85F:min;
         Maneuver maneuver;
         if(distance<pressure&&now>=nextRetreat){

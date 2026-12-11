@@ -7,6 +7,7 @@ import cloud.apocalipse.pz.agent.config.AgentConfiguration.NpcSettings;
 import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieAuthorityPackets;
 import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieHandoffTrace;
 import cloud.apocalipse.pz.agent.features.optimization.OptimizationVisitor;
+import cloud.apocalipse.pz.agent.features.optimization.zombie.transmission.ZombieAcceptedUpdateHook;
 import java.util.List;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.agent.builder.AgentBuilder;
@@ -46,6 +47,8 @@ public final class NpcModule implements AgentModule {
                 NpcFurnitureHooks.class.getName(), "reloadSeatingAfterMods", false));
             String hooks=NpcGameplayHooks.class.getName();
             checks.add(new HookCheck("npc-slots","zombie.network.GameServer","getFreeSlot",hooks,"freeSlot",false));
+            checks.add(new HookCheck("npc-zombie-death-after-hit", "zombie.network.GameServer", "sendCharacterDeath",
+                ServerHumanCombatDeath.class.getName(), "defer", false));
             checks.add(new HookCheck("npc-membership","zombie.iso.IsoCell","<init>",NpcMembershipSet.class.getName(),"wrap",false));
             checks.add(new HookCheck("npc-world-reset","zombie.iso.IsoWorld","KillCell",runtime,"worldReset",false));
             checks.add(new HookCheck("npc-cell-dispose","zombie.iso.IsoCell","Dispose",runtime,"worldReset",false));
@@ -83,6 +86,8 @@ public final class NpcModule implements AgentModule {
                 {"zombie.popman.NetworkZombiePacker","updateAuth",zombies,"beginFrame"},
                 {"zombie.popman.NetworkZombiePacker","updateAuth",zombies,"endFrame"},
                 {"zombie.popman.NetworkZombiePacker","parseZombie",zombies,"received"},
+                {"zombie.popman.NetworkZombiePacker","parseZombie",zombies,"beforeOwnerApply"},
+                {"zombie.popman.NetworkZombiePacker","applyZombie",zombies,"resolveOwnerReportedTarget"},
                 {"zombie.popman.NetworkZombiePacker","getZombieData",zombies,"append"},
                 {"zombie.network.packets.character.ZombiePacket","set",zombies,"prepare"},
                 {"zombie.characters.IsoGameCharacter","hitConsequences",zombies,"hit"},
@@ -175,6 +180,8 @@ public final class NpcModule implements AgentModule {
         return switch(name){
             case "zombie.network.GameServer"->builder
                 .visit(Advice.to(NpcGameplayAdvice.Slot.class).on(named("getFreeSlot").and(isStatic()).and(takesArguments(0)).and(returns(short.class))))
+                .visit(Advice.to(ServerHumanCombatDeath.Send.class).on(named("sendCharacterDeath")
+                    .and(hasDescriptor("(Lzombie/iso/objects/IsoDeadBody;)V"))))
                 .visit(Advice.to(NpcGameplayAdvice.SeatingAfterMods.class).on(named("doMinimumInit").and(isStatic()).and(hasDescriptor("()V"))));
             case "zombie.iso.IsoCell"->builder.visit(new NpcCellVisitor())
                 .visit(Advice.to(NpcGameplayAdvice.WorldReset.class).on(named("Dispose").and(takesArguments(0))));
@@ -194,9 +201,13 @@ public final class NpcModule implements AgentModule {
                 .visit(Advice.to(NpcZombieAdvice.Move.class).on(named("moveZombie").and(takesArguments(3))));
             case "zombie.popman.NetworkZombiePacker"->builder
                 .visit(OptimizationVisitor.method("postupdate","()V",NpcZombieAuthorityVisitor::new))
+                .visit(OptimizationVisitor.method("parseZombie",
+                    "(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    NpcZombieAuthorityVisitor::validatedPacket).writerFlags(net.bytebuddy.jar.asm.ClassWriter.COMPUTE_MAXS))
+                .visit(OptimizationVisitor.method("applyZombie", "(Lzombie/characters/IsoZombie;)V",
+                    NpcZombieAuthorityVisitor::serverTarget))
                 .visit(Advice.to(NpcZombieAdvice.Frame.class).on(named("updateAuth").and(takesArguments(0))))
-                .visit(OptimizationVisitor.method("parseZombie","(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
-                    NpcZombieAuthorityVisitor::acceptedUpdate).writerFlags(net.bytebuddy.jar.asm.ClassWriter.COMPUTE_MAXS))
+                .visit(ZombieAcceptedUpdateHook.onAccepted(NpcZombieHooks.class, "received"))
                 .visit(Advice.to(NpcZombieAdvice.Send.class).on(named("getZombieData").and(takesArguments(2))));
             case "zombie.network.packets.character.ZombiePacket"->{
                 var packet=builder.visit(Advice.to(NpcZombieAdvice.Packet.class).on(named("set").and(takesArguments(1))));

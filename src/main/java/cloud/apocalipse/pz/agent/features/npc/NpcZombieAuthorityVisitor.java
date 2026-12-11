@@ -4,11 +4,7 @@ import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieAuthorityPackets;
 import cloud.apocalipse.pz.agent.features.optimization.OptimizationVisitor;
 import net.bytebuddy.jar.asm.MethodVisitor;
 
-import static net.bytebuddy.jar.asm.Opcodes.ASM9;
-import static net.bytebuddy.jar.asm.Opcodes.DUP2;
-import static net.bytebuddy.jar.asm.Opcodes.INVOKEVIRTUAL;
-import static net.bytebuddy.jar.asm.Opcodes.POP;
-import static net.bytebuddy.jar.asm.Opcodes.PUTFIELD;
+import static net.bytebuddy.jar.asm.Opcodes.*;
 
 /** Keep the vanilla synchronous packer's auth-list scheduling and change its delivery mode. */
 final class NpcZombieAuthorityVisitor extends MethodVisitor {
@@ -36,28 +32,62 @@ final class NpcZombieAuthorityVisitor extends MethodVisitor {
         super.visitEnd();
     }
 
-    static MethodVisitor acceptedUpdate(MethodVisitor downstream) {
+    static MethodVisitor validatedPacket(MethodVisitor downstream) {
         return new MethodVisitor(ASM9, downstream) {
             private int matches;
 
             @Override
-            public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
-                if (opcode == PUTFIELD && owner.equals("zombie/characters/IsoZombie")
-                    && name.equals("zombiePacketUpdated") && descriptor.equals("Z")) {
+            public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean itf) {
+                if (owner.equals("zombie/popman/NetworkZombiePacker") && name.equals("applyZombie")
+                    && descriptor.equals("(Lzombie/characters/IsoZombie;)V")) {
                     matches++;
-                    // Keep the zombie reference after vanilla marks its copied packet ready.
+                    // The native ownership check has passed. Keep the receiver and argument for the original call.
                     mv.visitInsn(DUP2);
-                    super.visitFieldInsn(opcode, owner, name, descriptor);
-                    mv.visitInsn(POP);
-                    OptimizationVisitor.callStatic(mv, NpcZombieHooks.class, "received", "(Ljava/lang/Object;)V");
+                    mv.visitInsn(SWAP);
+                    mv.visitFieldInsn(GETFIELD, owner, "packet", "Lzombie/network/packets/character/ZombiePacket;");
+                    OptimizationVisitor.callStatic(mv, NpcZombieHooks.class, "beforeOwnerApply",
+                        "(Ljava/lang/Object;Ljava/lang/Object;)V");
+                }
+                super.visitMethodInsn(opcode, owner, name, descriptor, itf);
+            }
+
+            @Override
+            public void visitEnd() {
+                OptimizationVisitor.requireMatches("validated zombie owner packet", matches, 1);
+                super.visitEnd();
+            }
+        };
+    }
+
+    static MethodVisitor serverTarget(MethodVisitor downstream) {
+        return new MethodVisitor(ASM9, downstream) {
+            private boolean serverMap;
+            private int matches;
+
+            @Override
+            public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
+                if (opcode == GETSTATIC && name.equals("IDToPlayerMap")) {
+                    serverMap = owner.equals("zombie/network/GameServer");
+                }
+                super.visitFieldInsn(opcode, owner, name, descriptor);
+            }
+
+            @Override
+            public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean itf) {
+                if (serverMap && opcode == INVOKEVIRTUAL && owner.equals("java/util/HashMap")
+                    && name.equals("get") && descriptor.equals("(Ljava/lang/Object;)Ljava/lang/Object;")) {
+                    serverMap = false;
+                    matches++;
+                    OptimizationVisitor.callStatic(mv, NpcZombieHooks.class, "resolveOwnerReportedTarget",
+                        "(Ljava/util/Map;Ljava/lang/Object;)Ljava/lang/Object;");
                 } else {
-                    super.visitFieldInsn(opcode, owner, name, descriptor);
+                    super.visitMethodInsn(opcode, owner, name, descriptor, itf);
                 }
             }
 
             @Override
             public void visitEnd() {
-                OptimizationVisitor.requireMatches("accepted zombie update", matches, 1);
+                OptimizationVisitor.requireMatches("server zombie target lookup", matches, 1);
                 super.visitEnd();
             }
         };

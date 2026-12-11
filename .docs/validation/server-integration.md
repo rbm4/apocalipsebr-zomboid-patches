@@ -154,6 +154,11 @@ After the zombie begins walking, the observer places the detached NPC on its
 loaded square and seeds the zombie's remembered target and sight timer. The
 next regular `IsoZombie.update()` must recalculate vision for player index
 `-1`, keep the NPC target, advance toward it, and complete the native attack.
+In the walking fixture, the observer calls the original weapon-hit entry point
+and requests a native stagger. It verifies that
+the zombie remains server-owned, applies no damage during stagger, and
+resumes pursuit and damages the NPC afterward. The sprint variant keeps
+its uninterrupted lunge scenario.
 The assertion deactivates the NPC and checks that the zombie leaves native
 simulation before it removes the fixture actors. The run's
 `npc-zombie-trace.txt` records states, animation nodes, movement and health.

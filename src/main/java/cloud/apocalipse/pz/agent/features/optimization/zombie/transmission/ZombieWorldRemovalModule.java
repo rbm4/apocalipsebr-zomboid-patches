@@ -8,6 +8,8 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.AsmVisitorWrapper;
 import net.bytebuddy.jar.asm.ClassWriter;
@@ -33,19 +35,52 @@ public final class ZombieWorldRemovalModule implements AgentModule {
 
     @Override public List<HookCheck> hookChecks() {
         String helper = getClass().getName();
-        return List.of(
+        var checks = new ArrayList<>(List.of(
             new HookCheck("registered-zombie-removal", ZOMBIE, "removeFromWorld", helper, "removeRegisteredZombie", false),
-            new HookCheck("corpse-conversion", CORPSE, "<init>", helper, "retireForCorpse", false));
+            new HookCheck("corpse-conversion", CORPSE, "<init>", helper, "retireForCorpse", false)));
+        if (HumanLog.enabled(HumanLog.Level.DEBUG)) {
+            checks.add(new HookCheck("last-accepted-owner-update", "zombie.popman.NetworkZombiePacker", "parseZombie",
+                helper, "captureAcceptedUpdate", false));
+        }
+        return List.copyOf(checks);
     }
 
     @Override public AgentBuilder configure(AgentBuilder builder) {
-        return builder.type(named(ZOMBIE)).transform((type, description, loader, module, domain) ->
+        builder = builder.type(named(ZOMBIE)).transform((type, description, loader, module, domain) ->
             type.visit(OptimizationVisitor.method("removeFromWorld", "()V", ZombieWorldRemovalModule::registryRemoval)
                 .writerFlags(ClassWriter.COMPUTE_MAXS)))
             .type(named(CORPSE)).transform((type, description, loader, module, domain) ->
                 type.visit(new AsmVisitorWrapper.ForDeclaredMethods().constructor(
                     hasDescriptor("(Lzombie/characters/IsoGameCharacter;ZZ)V"),
                     (owner, method, downstream, context, pool, writer, reader) -> corpseRetirement(downstream))));
+        if (HumanLog.enabled(HumanLog.Level.DEBUG)) {
+            builder = builder.type(named("zombie.popman.NetworkZombiePacker"))
+                .transform((type, description, loader, module, domain) ->
+                    type.visit(ZombieAcceptedUpdateHook.onAccepted(ZombieWorldRemovalModule.class, "captureAcceptedUpdate")));
+        }
+        return builder;
+    }
+
+    public static void captureAcceptedUpdate(Object character) {
+        if (!GameServer.server) return;
+        var zombie = (IsoZombie) character;
+        int slot = Short.toUnsignedInt(zombie.onlineId);
+        var packet = zombie.zombiePacket;
+        var sample = DiagnosticHistory.lastAccepted[slot];
+        if (sample == null) {
+            sample = new AcceptedUpdate();
+            DiagnosticHistory.lastAccepted[slot] = sample;
+        }
+        sample.instance = zombie.getID();
+        sample.predictedX = packet.x;
+        sample.predictedY = packet.y;
+        sample.predictedZ = packet.z;
+        sample.actualX = packet.realX;
+        sample.actualY = packet.realY;
+        sample.actualZ = packet.realZ;
+        sample.predictionType = packet.predictionType;
+        sample.squarePresent = zombie.getCurrentSquare() != null;
+        sample.acceptedAt = System.nanoTime();
     }
 
     public static void removeRegisteredZombie(IsoObjectID<?> registry, short id, IsoZombie zombie) {
@@ -53,8 +88,15 @@ public final class ZombieWorldRemovalModule implements AgentModule {
             && registry.get(id) == zombie;
         registry.remove(id);
         if (!registered || registry.get(id) != null) return;
+        AcceptedUpdate lastAccepted = null;
+        if (HumanLog.enabled(HumanLog.Level.DEBUG)) {
+            int slot = Short.toUnsignedInt(id);
+            var sample = DiagnosticHistory.lastAccepted[slot];
+            DiagnosticHistory.lastAccepted[slot] = null;
+            if (sample != null && sample.instance == zombie.getID()) lastAccepted = sample;
+        }
         if (CORPSE_SOURCE.get() == zombie) {
-            logRemoval(zombie, id, "corpse_conversion");
+            logRemoval(zombie, id, "corpse_conversion", null);
             return;
         }
         var packer = NetworkZombiePacker.getInstance();
@@ -63,12 +105,12 @@ public final class ZombieWorldRemovalModule implements AgentModule {
         synchronized (pending) {
             // The vanilla explicit removal paths queue the same ID immediately before this call.
             if (!pending.isEmpty() && pending.getLast().onlineId == id) {
-                logRemoval(zombie, id, "delete_already_queued");
+                logRemoval(zombie, id, "delete_already_queued", null);
                 return;
             }
             packer.deleteZombie(zombie); // Vanilla clears the zombie's ID after the intercepted call.
         }
-        logRemoval(zombie, id, "delete_queued");
+        logRemoval(zombie, id, "delete_queued", lastAccepted);
     }
 
     public static void retireForCorpse(IsoGameCharacter character) {
@@ -86,10 +128,41 @@ public final class ZombieWorldRemovalModule implements AgentModule {
         }
     }
 
-    private static void logRemoval(IsoZombie zombie, short id, String phase) {
+    private static void logRemoval(IsoZombie zombie, short id, String phase, AcceptedUpdate lastAccepted) {
         HumanLog.log(HumanLog.Level.DEBUG, () -> "zombie world removal id=" + id
             + "; instance=" + zombie.getID() + "; phase=" + phase
-            + "; position=" + zombie.getX() + "," + zombie.getY() + "," + zombie.getZ());
+            + "; position=" + zombie.getX() + "," + zombie.getY() + "," + zombie.getZ()
+            + ("delete_queued".equals(phase) ? "; caller=" + removalCaller()
+                + "; currentSquarePresent=" + (zombie.getCurrentSquare() != null)
+                + "; clientOwnerPresent=" + (zombie.getOwner() != null)
+                + "; lastAccepted=" + (lastAccepted == null ? "none" : lastAccepted.describe()) : ""));
+    }
+
+    private static String removalCaller() {
+        return DiagnosticHistory.stackWalker.walk(frames -> frames
+            .dropWhile(frame -> !(frame.getClassName().equals(ZOMBIE) && frame.getMethodName().equals("removeFromWorld")))
+            .skip(1).limit(4).map(StackWalker.StackFrame::toString).collect(Collectors.joining(" <- ")));
+    }
+
+    /** Only the server simulation thread writes these samples. Slots hold primitives for one short ID each. */
+    private static final class DiagnosticHistory {
+        static final AcceptedUpdate[] lastAccepted = new AcceptedUpdate[1 << Short.SIZE];
+        static final StackWalker stackWalker = StackWalker.getInstance();
+    }
+
+    private static final class AcceptedUpdate {
+        private int instance;
+        private float predictedX, predictedY, actualX, actualY;
+        private int predictedZ, actualZ, predictionType;
+        private boolean squarePresent;
+        private long acceptedAt;
+
+        private String describe() {
+            return "predicted=(" + predictedX + "," + predictedY + "," + predictedZ + ")"
+                + ",actual=(" + actualX + "," + actualY + "," + actualZ + ")"
+                + ",predictionType=" + predictionType + ",squarePresentAfterApply=" + squarePresent
+                + ",ageMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - acceptedAt);
+        }
     }
 
     private static MethodVisitor registryRemoval(MethodVisitor downstream) {

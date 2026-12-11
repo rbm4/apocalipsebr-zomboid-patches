@@ -53,6 +53,11 @@ final class ServerHumanCombatApproach implements CombatRoutePlanner.Grid {
             // Hold after the leg; the same cached order must not restart another escape.
             return HumanActuator.MotionStatus.SUCCEEDED;
         }
+        if (order.maneuver() == HumanCombatTactics.Maneuver.WAIT_TO_WITHDRAW) {
+            if (routeActive) human.movement.stop();
+            routeActive = false;
+            return HumanActuator.MotionStatus.RUNNING;
+        }
         if(order.maneuver()==HumanCombatTactics.Maneuver.WITHDRAW){
             // Consume this order even when cornered. The tactics cooldown remains in force.
             if(lastRetreatOrder!=order){

@@ -22,7 +22,10 @@ final class ServerHumanZombieVictims implements ZombieVictimPort {
         if(current==null || current.body()!=expected.body())return "victim_lost";
         var human=ServerHumanFactory.activeZombieVictim(expected.id());
         if(human==null)return "victim_lost";
-        if(human.profile.cheats().godMode())return "would_hit_god_mode";
+        if(human.profile.cheats().godMode()){
+            traceStrike(human, attacker, reaction, "would_hit_god_mode");
+            return "would_hit_god_mode";
+        }
         var body=human.player.getBodyDamage();
         if(body==null)return "body_unavailable";
         human.player.setAttackedBy(attacker);
@@ -37,6 +40,16 @@ final class ServerHumanZombieVictims implements ZombieVictimPort {
         if(human.player.isDeathDragDown())human.state.dispatch(new cloud.apocalipse.pz.agent.features.npc.state.HumanMutation.Kill());
         human.physiology.project();
         if(loss>0)human.speech.damage(null,loss,null,System.nanoTime());
-        return hit?"native_damage="+loss:"defended";
+        String outcome = hit ? "native_damage=" + loss : "defended";
+        traceStrike(human, attacker, reaction, outcome);
+        return outcome;
+    }
+
+    private static void traceStrike(ServerHuman human, IsoZombie attacker, String reaction, String outcome) {
+        HumanLog.log(HumanLog.Level.DEBUG, () -> "npc combat authority phase=server_strike; key="
+            + human.definition.key() + "; playerId=" + human.player.getOnlineID() + "; zombieId=" + attacker.getOnlineID()
+            + "; reaction=" + reaction + "; outcome=" + outcome + "; npcHealth=" + human.player.getHealth()
+            + "; npcDead=" + human.player.isDead() + "; dragDown=" + human.player.isDeathDragDown()
+            + "; authoritativeDead=" + human.state.snapshot().dead());
     }
 }

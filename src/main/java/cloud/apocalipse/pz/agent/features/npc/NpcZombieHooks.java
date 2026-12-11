@@ -69,6 +69,28 @@ public final class NpcZombieHooks {
         var zombie = (IsoZombie) character;
         ServerZombieController.getInstance().received(zombie, zombie.zombiePacket);
     }
+    public static void beforeOwnerApply(Object character, Object update) {
+        if (!GameServer.server || !ServerHumanFactory.ready()) return;
+        var zombie = (IsoZombie) character;
+        var packet = (ZombiePacket) update;
+        ServerZombieController.getInstance().protectHandoffHealth(zombie, packet);
+        if (packet.target == -1 || !HumanLog.enabled(HumanLog.Level.DEBUG)) return;
+        if (zombie.target instanceof IsoPlayer player && player.getOnlineID() == packet.target
+            && zombie.realState == packet.realState) return;
+        var human = ServerHumanFactory.activeZombieVictim(packet.target);
+        if (human != null) {
+            HumanLog.log(HumanLog.Level.DEBUG, () -> "npc combat authority phase=client_reported_target; key="
+                + human.definition.key() + "; playerId=" + packet.target + "; zombieId=" + zombie.onlineId
+                + "; state=" + packet.realState + "; npcHealth=" + human.player.getHealth()
+                + "; npcDead=" + human.player.isDead() + "; godMode=" + human.profile.cheats().godMode());
+        }
+    }
+    public static Object resolveOwnerReportedTarget(Map<?, ?> players, Object id) {
+        Object player = players.get(id);
+        if (player != null || !ServerHumanFactory.ready()) return player;
+        var human = ServerHumanFactory.activeZombieVictim((Short) id);
+        return human == null || human.player.isDead() || human.state.snapshot().dead() ? null : human.player;
+    }
     public static void prepare(Object packet,Object object){
         if(!ServerHumanFactory.ready())return;
         var zombie=(IsoZombie)object;

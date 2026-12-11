@@ -134,7 +134,11 @@ update from that owner following authorization submission. The new owner can
 receive movement during this interval. The ID and incarnation must still
 match, and death, registry removal, reacquisition and world shutdown end
 the relay. A different owner invalidates the previous grant. Vanilla assigns
-owners and validates their updates.
+owners and validates their updates. During handoff, a higher client health
+value is capped at the server's health before native application and copying.
+If the first accepted update is stale, movement relay still ends and the
+health cap remains until the accepted owner reports health at or below the
+server's value. Lower health from the validated owner is applied normally.
 
 `ZombieWorldRemovalModule` intercepts the registered ID removal inside
 `IsoZombie.removeFromWorld()` and queues the native `ZombieDeleteOnClient`
@@ -155,8 +159,12 @@ native server acceptance. The stock packet carries no ownership generation.
 
 `zombie world removal` reports the original ID, incarnation, position
 and whether the delete was queued, already pending, or handled by corpse
-conversion. The release log includes registry membership, square presence,
-death and health.
+conversion. At DEBUG, `delete_queued` includes the removal call chain,
+whether the zombie still has a square and client owner, and the last movement
+packet vanilla accepted for that zombie. The packet snapshot records predicted
+and actual coordinates, prediction type, square presence after application,
+and time since acceptance. Late packets rejected after ownership changes and
+snapshots prepared for outbound packets do not replace this sample.
 
 Run `./tools/Test-OptimizationAgent.ps1 -ZombieRelayOnly` to check both modes
 of the transformed original packer, async retry and handoff. The fixture captures the

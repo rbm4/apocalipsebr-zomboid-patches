@@ -23,6 +23,8 @@ final class ServerZombieSession {
     String result = "pursuit";
     private long nextNativeRelay;
     private String lastNativeState;
+    private boolean reactingToHit;
+    private long hitTransitionUntil;
 
     ServerZombieSession(ServerZombieNativeAdapter nativeBody, Victim target, long now,boolean engaged,boolean nativeSimulation) {
         this.nativeBody = nativeBody; identity = target;
@@ -39,9 +41,19 @@ final class ServerZombieSession {
         if (victim == null || victim.body() != identity.body()) return "victim_lost";
         if (!nativeBody.valid()) return "body_removed_or_dead";
         if (nativeBody.needsNativeTraversal()) return "native_stairs";
-        if (nativeBody.interrupted(nativeSimulation)) return "native_reaction";
         if (!engaged && nativeBody.playerTakesPriority(victim)) return "player_priority";
         if (nativeBody.distance(victim) > 24 || nativeBody.z() != victim.z()) return "out_of_scope";
+        if (nativeSimulation && nativeBody.weaponReaction()) {
+            pauseForReaction(now);
+            return null;
+        }
+        if (nativeBody.interrupted(nativeSimulation)) return "native_reaction";
+        if (reactingToHit) {
+            if (now < hitTransitionUntil) return null;
+            reactingToHit = false;
+            nextRoute = now;
+            nativeBody.diagnostic("hit_reaction_resumed", "target=" + identity.id());
+        }
         boolean visible = nativeBody.visible(victim);
         if (visible || nativeBody.distance(victim)<6 && (routeReady || nativeSimulation)) lastSeen = now;
         if (now-lastSeen > 5_000_000_000L) return "target_memory_expired";
@@ -94,6 +106,22 @@ final class ServerZombieSession {
         if (now-progressAt >= 10_000_000_000L) return "pursuit_stalled";
         return null;
     }
+
+    void weaponHit(long now) {
+        // The hit hook runs before the animator enters its reaction state.
+        hitTransitionUntil = now + 250_000_000L;
+        pauseForReaction(now);
+    }
+
+    private void pauseForReaction(long now) {
+        if (!reactingToHit) {
+            reactingToHit = true;
+            nativeBody.diagnostic("hit_reaction_retained", "target=" + identity.id());
+        }
+        committed = true;
+        lastSeen = now;
+        resetProgress(now);
+    }
     private String updateNative(Victim victim,boolean visible,long now) {
         var zombie = nativeBody.zombie;
         // Detached NPCs do not run vanilla's player spotting loop.
@@ -112,7 +140,7 @@ final class ServerZombieSession {
         return now-progressAt>=10_000_000_000L?"pursuit_stalled":null;
     }
     void nativeContact(Victim victim,ZombieVictimPort victims,String reaction) {
-        if(committed)return;
+        if(committed || reactingToHit)return;
         committed=true;
         var zombie=nativeBody.zombie;
         String outcome=victim!=null && victim.body()==identity.body() && zombie.getTarget()==victim.body()

@@ -3,6 +3,8 @@ package cloud.apocalipse.pz.agent.features.optimization;
 import cloud.apocalipse.pz.agent.AgentModules;
 import cloud.apocalipse.pz.agent.features.npc.NpcZombieHooks;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
+import cloud.apocalipse.pz.agent.features.npc.state.HumanState;
+import cloud.apocalipse.pz.agent.features.npc.state.HumanStateStore;
 import cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieController;
 import cloud.apocalipse.pz.agent.features.optimization.entity.EntityDueIndex;
 import cloud.apocalipse.pz.agent.features.optimization.entity.EntitySimulationClock;
@@ -38,12 +40,16 @@ import zombie.characters.component.StateMachineComponent;
 import zombie.core.network.ByteBufferReader;
 import zombie.core.network.ByteBufferWriter;
 import zombie.core.skinnedmodel.BaseGrappleable;
+import zombie.core.skinnedmodel.advancedanimation.AnimationVariableSource;
 import zombie.core.skinnedmodel.animation.AnimationPlayer;
 import zombie.core.skinnedmodel.animation.debug.AnimationPlayerRecorder;
 import zombie.iso.IsoMovingObject;
 import zombie.core.raknet.RakNetPeerInterface;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.raknet.UdpEngine;
+import zombie.debug.DebugLog;
+import zombie.debug.DebugType;
+import zombie.debug.LogSeverity;
 import zombie.entity.Engine;
 import zombie.entity.EngineSystem;
 import zombie.entity.EntityBucket;
@@ -62,13 +68,17 @@ import zombie.iso.IsoWorld;
 import zombie.iso.Vector3;
 import zombie.iso.Vector2;
 import zombie.iso.WorldReuserThread;
+import zombie.iso.objects.IsoDeadBody;
 import zombie.network.NetworkVariables.WalkType;
+import zombie.network.NetworkVariables.ZombieState;
 import zombie.network.GameClient;
 import zombie.network.GameServer;
 import zombie.network.PacketTypes.PacketType;
 import zombie.network.packets.character.ZombieListPacket;
 import zombie.network.packets.character.ZombiePacket;
 import zombie.network.packets.character.ZombieSimulationPacket;
+import zombie.network.fields.hit.Zombie;
+import zombie.network.packets.hit.PlayerHitZombiePacket;
 import zombie.network.ServerLOS;
 import zombie.network.ServerMap;
 import zombie.popman.NetworkZombiePacker;
@@ -325,6 +335,10 @@ final class LegacyHotspotsOriginalSmoke {
     }
 
     static void zombieTransmission(boolean async, boolean handoff) throws Exception {
+        if (handoff) {
+            DebugLog.getInstance().setStdOut(System.out);
+            DebugType.General.setLogSeverity(LogSeverity.General);
+        }
         Class<?> server = gameClass("zombie.network.GameServer");
         IsoCell cell = allocate(IsoCell.class);
         field(IsoCell.class, "zombieList").set(cell, new ArrayList<>());
@@ -356,7 +370,8 @@ final class LegacyHotspotsOriginalSmoke {
         try {
             if (async) checkAsyncRetry(packer, peer);
             if (handoff) sendsServerOwnedSprinter(packer, connection, peer, cell);
-            sendsWorldRemoval(packer, peer);
+            sendsWorldRemoval(packer, peer, handoff ? connection : null);
+            if (handoff) checksFatalHitContract(connection);
             engine.Shutdown();
             check(peer.stopped && !peer.sending.get(), "Native peer shut down with active transmission");
         } finally {
@@ -365,6 +380,45 @@ final class LegacyHotspotsOriginalSmoke {
             field(server, "udpEngine").set(null, null);
             serverGrid.set(ServerMap.instance, previousGrid);
         }
+    }
+
+    private static void checksFatalHitContract(UdpConnection viewer) throws Exception {
+        var body = removalZombie();
+        body.onlineId = 712;
+        field(zombie.characters.IsoGameCharacter.class, "gameVariables").set(body, new AnimationVariableSource());
+        var hitType = gameClass("cloud.apocalipse.pz.agent.features.npc.ServerHumanHitPacket");
+        var hit = allocate(hitType);
+        var target = new Zombie();
+        target.set(body);
+        field(PlayerHitZombiePacket.class, "target").set(hit, target);
+        field(hitType, "targetId").setShort(hit, body.onlineId);
+        body.onlineId = -1;
+        field(zombie.characters.IsoGameCharacter.class, "health").setFloat(body, 0f);
+        var refresh = hitType.getDeclaredMethod("refreshTarget");
+        refresh.setAccessible(true);
+        refresh.invoke(hit);
+        var bytes = ByteBuffer.allocate(256);
+        target.write(new ByteBufferWriter(bytes));
+        bytes.flip();
+        var received = new Zombie();
+        received.parse(new ByteBufferReader(bytes), viewer);
+        check(received.getID() == 712 && !bytes.hasRemaining(), "Fatal hit changed the native target identity on the wire");
+
+        var deathType = gameClass("cloud.apocalipse.pz.agent.features.npc.ServerHumanCombatDeath");
+        var scope = deathType.getDeclaredConstructor(short.class);
+        scope.setAccessible(true);
+        var corpse = allocate(IsoDeadBody.class);
+        field(IsoDeadBody.class, "wasZombie").setBoolean(corpse, true);
+        field(IsoDeadBody.class, "characterOnlineId").setShort(corpse, (short) 712);
+        corpse.setX(2000f);
+        corpse.setY(2000f);
+        var send = GameServer.class.getMethod("sendCharacterDeath", IsoDeadBody.class);
+        try (var deferred = (AutoCloseable) scope.newInstance((short) 712)) {
+            send.invoke(null, corpse);
+            check(field(deathType, "death").get(deferred) == corpse, "Transformed death sender did not defer the fatal corpse");
+        }
+        check(!(boolean) deathType.getMethod("defer", Object.class).invoke(null, corpse),
+            "Fatal hit left the native death sender deferred");
     }
 
     private static void checkAsyncRetry(NetworkZombiePacker packer, RecordingPeer peer) throws Exception {
@@ -463,8 +517,14 @@ final class LegacyHotspotsOriginalSmoke {
                 packer.postupdate();
                 return peer.zombieIds.contains(sprinter.onlineId);
             }, "Periodic movement stopped after the owner grant and initial snapshot");
+            sprinter.setHealth(1.75f);
             completeClientHandoff(viewer, sprinter, initialGrant, revocation, peer.lastAuthorization);
             check(!controller.relayingHandoff(sprinter), "First accepted native owner update did not complete the handoff");
+            check(sprinter.getHealth() == 1.75f && sprinter.zombiePacket.health == 1750,
+                "First owner packet restored zombie health");
+            replayMovement(sprinter.onlineId, viewer, 0f, (short) 3500, (short) -1);
+            check(sprinter.getHealth() == 1.75f, "Second stale owner packet restored zombie health");
+            checkDetachedTarget(factory, sprinter, viewer);
         } finally {
             sessions.remove(sprinter);
             cell.getZombieList().remove(sprinter);
@@ -474,6 +534,24 @@ final class LegacyHotspotsOriginalSmoke {
             factoryField.set(null, null);
             ServerMap.instance.zombieMap.remove(sprinter.onlineId);
         }
+    }
+
+    private static void checkDetachedTarget(ServerHumanFactory factory, IsoZombie zombie, UdpConnection owner) throws Exception {
+        var player = allocate(IsoPlayer.class);
+        player.setOnlineID((short) 972);
+        player.setHealth(100f);
+        var human = allocate(gameClass("cloud.apocalipse.pz.agent.features.npc.ServerHuman"));
+        field(human.getClass(), "player").set(human, player);
+        field(human.getClass(), "state").set(human, new HumanStateStore(HumanState.INITIAL));
+        field(ServerHumanFactory.class, "byId").set(factory, Map.of(player.getOnlineID(), human));
+        field(ServerHumanFactory.class, "acceptMutations").setBoolean(factory, true);
+        // Mark this as a continuation sample so no fake profile is needed for diagnostic logging.
+        zombie.target = player;
+        zombie.realState = ZombieState.Idle;
+        replayMovement(zombie.onlineId, owner, 0f, (short) 1500, player.getOnlineID());
+        check(zombie.target == player && !GameServer.IDToPlayerMap.containsKey(player.getOnlineID()),
+            "Native server did not resolve the detached NPC through its online target ID");
+        check(zombie.getHealth() == 1.5f, "Owner damage was discarded during handoff");
     }
 
     private static void completeClientHandoff(UdpConnection owner, IsoZombie serverBody,
@@ -516,12 +594,26 @@ final class LegacyHotspotsOriginalSmoke {
         check(serverBody.zombiePacketUpdated, "Native server did not store the owner update");
     }
 
-    private static void sendsWorldRemoval(NetworkZombiePacker packer, RecordingPeer peer) throws Exception {
+    private static void sendsWorldRemoval(NetworkZombiePacker packer, RecordingPeer peer, UdpConnection tracedOwner) throws Exception {
         field(GameEntityManager.class, "engine").set(null, new Engine());
         var removed = removalZombie();
         var registry = ServerMap.instance.zombieMap;
         removed.onlineId = 708;
         registry.put(removed.onlineId, removed);
+        if (tracedOwner != null) {
+            removed.setECSComponent(new NetworkZombieComponent(removed));
+            removed.setECSComponent(new StateMachineComponent(removed));
+            field(zombie.characters.IsoGameCharacter.class, "forwardDirection").set(removed, new Vector2(1, 0));
+            removed.zombiePacket = new ZombiePacket();
+            var manager = NetworkZombieManager.getInstance();
+            manager.moveZombie(removed, tracedOwner, null);
+            replayMovement(removed.onlineId, tracedOwner, 8.5f);
+            check(removed.zombiePacketUpdated, "Removal fixture did not accept the owner packet");
+            manager.moveZombie(removed, null, null);
+            replayMovement(removed.onlineId, tracedOwner, 99.5f);
+            check(removed.zombiePacket.x == 8.5f, "Native server accepted a late packet from the revoked owner");
+            removed.zombiePacket.x = 88.5f; // Simulate reuse of the native packet buffer for outbound state.
+        }
         removed.removeFromWorld();
         check(registry.get((short)708) == null, "Native registry removal was skipped");
 
@@ -543,6 +635,35 @@ final class LegacyHotspotsOriginalSmoke {
         }, "World removal did not send the original IDs in the native deletion packet");
         check(peer.deletionIds.stream().filter(id -> id == 709).count() == 1, "Duplicate explicit deletion");
         check(!peer.deletionIds.contains((short)710), "Corpse conversion sent a conflicting explicit deletion");
+    }
+
+    private static void replayMovement(short id, UdpConnection sender, float predictedX) {
+        replayMovement(id, sender, predictedX, (short) 3500, (short) -1);
+    }
+
+    private static void replayMovement(short id, UdpConnection sender, float predictedX, short health, short target) {
+        var packet = new ZombiePacket();
+        packet.id = id;
+        packet.update = 64 | 4; // Z position and prediction fields.
+        if (target != -1) {
+            packet.update |= 2;
+            packet.target = target;
+        }
+        packet.x = predictedX;
+        packet.y = 9.25f;
+        packet.z = 1;
+        packet.realX = 1.5f;
+        packet.realY = 2.25f;
+        packet.health = health;
+        packet.speedMod = 1000;
+        packet.predictionType = 2;
+        packet.walkType = WalkType.fromString("sprint1");
+        var wire = ByteBuffer.allocate(256);
+        var writer = new ByteBufferWriter(wire);
+        writer.putShort((short) 1);
+        packet.write(writer);
+        wire.flip();
+        new ZombieSimulationPacket().parse(new ByteBufferReader(wire), sender);
     }
 
     private static IsoZombie removalZombie() throws Exception {

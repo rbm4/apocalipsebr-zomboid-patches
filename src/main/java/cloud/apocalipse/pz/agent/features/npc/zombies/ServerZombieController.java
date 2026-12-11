@@ -37,6 +37,8 @@ public final class ServerZombieController {
         final int instance;
         long nextRelay;
         UdpConnection authorizedOwner;
+        boolean ownerUpdateAccepted;
+        boolean healthCapped;
 
         Handoff(IsoZombie zombie, long now) {
             id = zombie.onlineId;
@@ -231,8 +233,11 @@ public final class ServerZombieController {
         var handoff = handoffs.get(zombie);
         if (handoff != null && handoff.live(zombie) && handoff.authorizedOwner != null
             && handoff.authorizedOwner == zombie.getOwner()) {
-            handoffs.remove(zombie);
-            logHandoff(zombie, handoff, "first_owner_update_accepted");
+            if (!handoff.ownerUpdateAccepted) {
+                handoff.ownerUpdateAccepted = true;
+                logHandoff(zombie, handoff, "first_owner_update_accepted");
+            }
+            if (!handoff.healthCapped) handoffs.remove(zombie);
         }
         boolean nearby=false;
         for(var candidate:targets)if(candidate.z()==packet.realZ
@@ -272,8 +277,14 @@ public final class ServerZombieController {
         if(sample!=null && sample.instance==zombie.getID() && sample.id==zombie.onlineId)return sample.pace.speed(zombie,System.nanoTime());
         return ServerZombiePace.nativeSpeed(zombie);
     }
-    /** Native weapon damage owns reactions. Cancel our strike before native consequences run. */
-    public void hit(IsoZombie zombie){if(GameServer.server && controls(zombie))release(zombie,"weapon_hit",System.nanoTime());}
+    /** Native weapon damage owns reactions; suppress the current attack without reassigning a native encounter. */
+    public void hit(IsoZombie zombie) {
+        if (!controls(zombie)) return;
+        long stamp = System.nanoTime();
+        var session = sessions.get(zombie);
+        if (session.nativeSimulation) session.weaponHit(stamp);
+        else release(zombie, "weapon_hit", stamp);
+    }
     private void release(IsoZombie zombie,String reason,long stamp){
         var session=sessions.remove(zombie);if(session==null)return;
         session.nativeBody.close();
@@ -312,13 +323,30 @@ public final class ServerZombieController {
     }
     public boolean relayingHandoff(IsoZombie zombie) {
         var handoff = handoffs.get(zombie);
-        return handoff != null && handoff.live(zombie);
+        return handoff != null && !handoff.ownerUpdateAccepted && handoff.live(zombie);
+    }
+
+    public void protectHandoffHealth(IsoZombie zombie, ZombiePacket packet) {
+        var handoff = handoffs.get(zombie);
+        if (handoff == null || !handoff.live(zombie)) return;
+        int serverHealth = Math.round(zombie.getHealth() * 1000F);
+        short reported = packet.health;
+        boolean stale = reported > serverHealth;
+        if (stale) {
+            packet.health = (short) serverHealth;
+            if (!handoff.healthCapped) {
+                HumanLog.log(HumanLog.Level.DEBUG, () -> "zombie handoff id=" + zombie.onlineId
+                    + "; phase=owner_health_capped; reported=" + reported / 1000F + "; server=" + zombie.getHealth());
+            }
+        }
+        handoff.healthCapped = stale;
     }
 
     public void ownerChanged(IsoZombie zombie) {
         var handoff = handoffs.get(zombie);
         if (handoff == null) return;
         handoff.authorizedOwner = null;
+        handoff.ownerUpdateAccepted = false;
         handoff.nextRelay = 0;
         logHandoff(zombie, handoff, zombie.getOwner() == null ? "waiting_for_owner" : "vanilla_owner_assigned");
     }
@@ -349,7 +377,7 @@ public final class ServerZombieController {
             if (!handoff.live(zombie)) {
                 iterator.remove();
                 logHandoff(zombie, handoff, "body_removed_or_dead");
-            } else if (now >= handoff.nextRelay) {
+            } else if (!handoff.ownerUpdateAccepted && now >= handoff.nextRelay) {
                 output.add(zombie);
                 handoff.nextRelay = now + HANDOFF_RELAY_NANOS;
             }

@@ -27,6 +27,8 @@ import zombie.ai.states.BumpedState;
 import zombie.ai.states.ThumpState;
 import zombie.characters.IsoZombie;
 import zombie.characters.IsoPlayer;
+import zombie.inventory.InventoryItemFactory;
+import zombie.inventory.types.HandWeapon;
 import zombie.iso.IsoDirections;
 import zombie.iso.IsoGridSquare;
 import zombie.network.ServerMap;
@@ -57,6 +59,9 @@ public final class NpcZombieSimulationProbe {
     private static Field bonusSpotTime;
     private static int visionUpdate;
     private static float pursuitAfterVision;
+    private static int reactionStartedAt = -1;
+    private static int staggerUpdates;
+    private static boolean reactionCompleted;
     private static IsoZombie subject, sentinel;
     private static int subjectUpdates, sentinelUpdates;
     private static int previousUpdates;
@@ -176,10 +181,38 @@ public final class NpcZombieSimulationProbe {
                 + "," + String.join("|", nodes) + "," + subject.getActionContext().getCurrentStateName()
                 + "," + subject.getVariableBoolean("bAttack") + "," + subject.isFacingTarget()
                 + "," + subject.vectorToTarget.getLength() + "," + subject.getAttackOutcome() + "," + subject.getTargetSeenTime());
+            if (!reactionCompleted && !Boolean.getBoolean(SPRINT)) {
+                if (reactionStartedAt < 0 && pursuitAfterVision > .5F) {
+                    var weapon = (HandWeapon) InventoryItemFactory.CreateItem("Base.Crowbar");
+                    subject.hitConsequences(weapon, visionTarget, true, 0, false);
+                    require(controller.nativeSimulation(subject), "Weapon hit released NPC zombie authority");
+                    subject.setStaggerBack(true);
+                    reactionStartedAt = subjectUpdates;
+                    trace.add("# native weapon hit retained authority at " + subjectUpdates);
+                    return;
+                }
+                if (reactionStartedAt >= 0) {
+                    require(controller.nativeSimulation(subject) && subject.getOwner() == null,
+                        "Zombie lost server authority during its native hit reaction");
+                    require(health == 1f, "Interrupted zombie applied damage during stagger");
+                    if ("staggerback".equals(state)) {
+                        staggerUpdates++;
+                        trace.add("# stagger timer=" + subject.getStateEventDelayTimer()
+                            + "; animationTimer=" + subject.getVariableFloat("stateeventdelaytimer", Float.NaN));
+                        return;
+                    }
+                    reactionCompleted = staggerUpdates >= 3;
+                    if (reactionCompleted) {
+                        trace.add("# retained server authority through " + staggerUpdates + " native updates during stagger");
+                    }
+                    return;
+                }
+            }
             damaged |= health < 1;
             if (damaged && !"attack".equals(state)) {
                 require(controller.nativeSimulation(subject), "NPC zombie lost native authority before striking");
                 require(walked && lunged && attacked && distance > 3, "Native encounter did not walk, lunge, and attack");
+                require(Boolean.getBoolean(SPRINT) || reactionCompleted, "NPC damage preceded the hit reaction regression");
                 require(visionUpdate > 0 && pursuitAfterVision > .5F,
                     "Native zombie did not pursue the slotless NPC after rechecking vision");
                 trace.add("# pursuit after slotless sight check: " + pursuitAfterVision + " tiles");

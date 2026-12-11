@@ -110,6 +110,8 @@ function Invoke-OptimizationFixture([string]$State, [bool]$CheckHotspots = $fals
             foreach ($phase in $phases) {
                 if (-not $output.Contains("phase=$phase")) { throw "Missing handoff trace $phase. See $log" }
             }
+            $removal = 'zombie world removal id=708;[^\r\n]*phase=delete_queued;[^\r\n]*caller=[^\r\n]*\.sendsWorldRemoval\([^\r\n]*clientOwnerPresent=false; lastAccepted=predicted=\(8\.5,9\.25,1\),actual=\(1\.5,2\.25,0\),predictionType=2,squarePresentAfterApply=false'
+            if ($output -notmatch $removal) { throw "Missing accepted movement and caller in removal trace. See $log" }
         }
         return [regex]::Matches($output, '(?m)^OPTIMIZATION_PACKET_(?:true|false)=[0-9a-f]+') |
             ForEach-Object Value

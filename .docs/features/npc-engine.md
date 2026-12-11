@@ -230,6 +230,23 @@ closer player contact, and loss of zombie visibility. The focused tests and
 shaded linkage check passed against the original 42.23.0-RC1 archive. Live
 validation still needs a corpse-hauling encounter with a visible zombie.
 
+NPC fatal hits retain the target zombie's online ID through native corpse
+conversion. When that conversion broadcasts a death synchronously, the
+server sends the native `PlayerHit` first and then releases the matching
+`ZombieDeath` through the stock sender. There are no client packet changes.
+
+At NPC DEBUG level, `npc combat authority` lines correlate a zombie's
+client-reported NPC target with the server's strike result and actual NPC
+death. They include the NPC's presentation ID and the zombie ID. The
+vanilla server zombie target lookup keeps its connected-player lookup first
+and checks the active NPC registry for a detached player with the same
+online ID. A vanilla client does not report its local death presentation.
+
+Combat spacing samples a 200–500 ms response delay. A nearby secondary
+threat can schedule a retreat without waiting on the ordinary spacing timer.
+If that threat clears before the response, the pending retreat is canceled.
+The route still uses normal collision checks and the existing retreat duration.
+
 ## Native zombie simulation
 
 `apocbr.npc.zombieControl.nativeSimulation` defaults to `true` and requires
@@ -248,11 +265,14 @@ vanilla pathfinding, animation state transitions and
 root motion using the loaded animation assets. The native attack callback
 revalidates target identity and contact before applying NPC damage. Native
 mode supplies ordinary zombie movement and prediction fields to the bounded
-relay. The encounter ends on invalid actors, range or target loss, a native
-reaction or traversal handoff, or a stalled pursuit. Release discards the
+relay. A weapon hit cancels the current strike and pauses pursuit while the
+native reaction plays. The encounter keeps server ownership and relays the
+native state through stagger, knockdown and get-up. It resumes pursuit after
+the reaction. Invalid actors, range or target loss, incompatible states,
+native traversal and stalled pursuit can still release ownership. Release discards the
 animation variable source, clears pursuit, and returns reassignment to
 vanilla. When threaded debug animation is enabled, newly acquired encounters
-use the legacy driver.
+use the legacy driver, which hands weapon reactions back to vanilla.
 
 Detached humans have no player lighting slot. The NPC actor module routes
 their server-side zombie vision checks into the game's existing ambient

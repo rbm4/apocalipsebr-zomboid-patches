@@ -64,6 +64,7 @@ final class ServerHumanCombatNetwork {
         boolean critical=hit&&Rand.Next(100)<Math.clamp(criticalChance,0,100);
         actor.setCriticalHit(critical);
         float before=target.getHealth();
+        short targetId=target.getOnlineID();
         float committed=0;
         var hits=new ArrayList<Hit>();
         if(hit){
@@ -89,13 +90,15 @@ final class ServerHumanCombatNetwork {
         // Native client attack presentation is driven by this event, independently of the 500ms movement heartbeat.
         float endurance=actor.getStats().get(CharacterStat.ENDURANCE);
         CombatManager.getInstance().processWeaponEndurance(actor,weapon);
-        // Commit the authored hit locally once; serialization must contain the resulting target state.
-        PlayerHit.resetAttackState();
-        packet.processClient(null);
-        if(packet instanceof ServerHumanHitPacket zombiePacket)zombiePacket.refreshTarget();
-        if(packet instanceof ServerHumanPlayerHitPacket playerPacket)playerPacket.target.set((zombie.characters.IsoPlayer)target);
-        var envelope=new ServerHumanCombatEnvelope(actor,weapon,packetType,packet);
-        for(var viewer:human.viewers)if(human.isRelevant(viewer))envelope.sendToClient(PacketTypes.PacketType.PlayerHit,viewer);
+        // If native processing creates a corpse immediately, observers still need the hit first.
+        try (var death = packet instanceof ServerHumanHitPacket ? new ServerHumanCombatDeath(targetId) : null) {
+            PlayerHit.resetAttackState();
+            packet.processClient(null);
+            if(packet instanceof ServerHumanHitPacket zombiePacket)zombiePacket.refreshTarget();
+            if(packet instanceof ServerHumanPlayerHitPacket playerPacket)playerPacket.target.set((zombie.characters.IsoPlayer)target);
+            var envelope=new ServerHumanCombatEnvelope(actor,weapon,packetType,packet);
+            for(var viewer:human.viewers)if(human.isRelevant(viewer))envelope.sendToClient(PacketTypes.PacketType.PlayerHit,viewer);
+        }
         if(hit)ServerHumanCombatAudio.impact(human,target,weapon);
         float delta=actor.getStats().get(CharacterStat.ENDURANCE)-endurance;
         if(Float.isFinite(delta)&&delta<0)human.state.dispatch(new HumanMutation.Adjust(HumanState.Stat.ENDURANCE,delta));
@@ -110,7 +113,7 @@ final class ServerHumanCombatNetwork {
         if(target instanceof zombie.characters.IsoPlayer player)human.speech.attack(player,weapon,now);
         else if(before>0&&target.isDead())human.speech.zombieKilled(now);
         HumanLog.log(HumanLog.Level.DEBUG,()->"combat commit key="+human.definition.key()+"; execution="+execution+"; strike="+strike+"; weapon="+weapon.getFullType()
-            +"; target="+(target instanceof IsoZombie z?z.getOnlineID():((zombie.characters.IsoPlayer)target).getOnlineID())+"; hit="+hit+"; critical="+critical+"; packetDamage="+packetDamage+"; health="+before+" -> "+after);
+            +"; target="+targetId+"; hit="+hit+"; critical="+critical+"; packetDamage="+packetDamage+"; health="+before+" -> "+after);
         return true;
     }
 }
