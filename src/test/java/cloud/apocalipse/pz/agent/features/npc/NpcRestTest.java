@@ -9,6 +9,8 @@ import cloud.apocalipse.pz.agent.features.npc.rest.NightRestModule;
 import cloud.apocalipse.pz.agent.features.npc.rest.RestModule;
 import cloud.apocalipse.pz.agent.features.npc.rest.RestSettings;
 import cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating;
+import cloud.apocalipse.pz.agent.features.npc.groups.SquadAssistPort;
+import cloud.apocalipse.pz.agent.features.npc.groups.SquadCombatCoordinator;
 import cloud.apocalipse.pz.agent.features.npc.state.HumanState;
 import cloud.apocalipse.pz.agent.features.npc.tasks.HumanTaskWorld;
 import cloud.apocalipse.pz.agent.features.npc.walking.MovementRequest;
@@ -116,6 +118,53 @@ class NpcRestTest {
         assertEquals("night-rest", runtime.selectedModule());
         assertFalse(actor.walking);
         assertEquals(1, actor.groundAttempts);
+    }
+
+    @Test void squadAlertPreemptsNightRestAcrossFloorsAndWaitsForStandUp() {
+        var actor=new Actor();
+        actor.night=true;
+        var board=new SquadCombatCoordinator();
+        var threatId=new HumanSenses.Identity(HumanSenses.Kind.ZOMBIE,(short)11,22,1);
+        class Assist implements SquadAssistPort {
+            Order order;
+            boolean standing;
+            int starts;
+            public Order observe(){return order;}
+            public boolean readyToRespond(){return standing;}
+            public boolean approach(Order requested,long now){starts++;return true;}
+            public HumanActuator.MotionStatus updateApproach(long now){return HumanActuator.MotionStatus.RUNNING;}
+            public void stopApproach(){}
+        }
+        var assist=new Assist();
+        var engage=new EngageZombiesModule(HumanEngagement.Settings.DEFAULT);
+        engage.bindAssistance(assist);
+        var runtime=new HumanModuleRuntime(List.of(
+            new HumanModuleRuntime.Entry("engage-zombies",50,100,engage),
+            new HumanModuleRuntime.Entry("night-rest",500,100,new NightRestModule(8))));
+        runtime.update(observe(SECOND,Frame.EMPTY,true),actor);
+        assertEquals("night-rest",runtime.selectedModule());
+        assertEquals(1,actor.groundAttempts);
+
+        long alarm=2*SECOND;
+        var threat=new SquadCombatCoordinator.Threat(threatId,12,10,0,alarm);
+        var reports=board.update(alarm,List.of(
+            new SquadCombatCoordinator.Member("spotter","a",12,10,0,true,threat),
+            new SquadCombatCoordinator.Member("helper","b",10,10,1,true,null)),
+            Set.of());
+        assertNotNull(reports.get("helper"));
+        assist.order=new SquadAssistPort.Order(alarm,reports.get("helper"));
+        runtime.update(observe(alarm,Frame.EMPTY,true),actor);
+        assertEquals("engage-zombies",runtime.selectedModule());
+        assertTrue(actor.cancelled);
+        assertEquals(0,assist.starts,"Stand-up has not finished");
+
+        assist.standing=true;
+        runtime.update(observe(alarm+100_000_000L,Frame.EMPTY,true),actor);
+        assertEquals(1,assist.starts,"The first standing tick can start movement without a blocked-route backoff");
+        assist.order=null;
+        runtime.update(observe(3*SECOND,Frame.EMPTY,true),actor);
+        assertEquals("night-rest",runtime.selectedModule());
+        assertEquals(2,actor.groundAttempts);
     }
 
     @Test void chairAndGroundRestShareAnExclusiveSquareLease() {

@@ -26,6 +26,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
     private enum FloorPhase { ROUTE, APPROACH, STAIRS, FINISH }
     private final HumanFloorPath floorPath;
     private MovementRequest.To floorRequest;
+    private Predicate<Point> assistFloorScope;
     private FloorPhase floorPhase;
     private HumanStairFlight flight;
     private long floorDeadline;
@@ -65,6 +66,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
         var square=cell.getGridSquare(point.x(),point.y(),point.z());
         if (square==null || !square.isFree(false) || square.has(IsoFlagType.water)
             || (square.HasStairs() ? !treads : !square.TreatAsSolidFloor())) return false;
+        if(assistFloorScope!=null)return assistFloorScope.test(point);
         var pattern=patterns.get(slot);
         if (pattern==null) return slot.equals("background");
         var current=context();
@@ -215,6 +217,15 @@ final class ServerHumanWalking implements WalkingPattern.World {
         return status;
     }
 
+    boolean startAssistFloorRoute(Point destination,Predicate<Point> boundary,long now){
+        if(!human.motionAllowed())return false;
+        stop();
+        assistFloorScope=Objects.requireNonNull(boundary);
+        if(startFloorRoute(new MovementRequest.To(destination,Pace.RUN),now))return true;
+        stop();
+        return false;
+    }
+
     private boolean startFloorRoute(MovementRequest.To request,long now) {
         var goal=request.destination();
         var held=human.movement.heldStairs();
@@ -248,7 +259,14 @@ final class ServerHumanWalking implements WalkingPattern.World {
 
     private boolean startFloorLeg(Point goal,long now) {
         var context=context();
-        var assigned=scope(floorRequest.slot());
+        var assigned=assistFloorScope==null?scope(floorRequest.slot()):new MovementGrid(){
+            @Override public boolean available(){return human.movement.available();}
+            @Override public boolean walkable(Tile tile){
+                return human.movement.walkable(tile)&&assistFloorScope.test(new Point(tile.x(),tile.y(),goal.z()));
+            }
+            @Override public boolean connected(Tile from,Tile to){return walkable(from)&&walkable(to)&&ServerHumanWalking.this.connected(from,to);}
+            @Override public int traversalCost(Tile from,Tile to){return connected(from,to)?ServerHumanWalking.this.traversalCost(from,to):0;}
+        };
         return navigate(assigned==null?this:assigned,context.current(),new Tile(goal.x(),goal.y()),false,
             floorRequest.pace(),floorRequest.passNpcBodies(),now);
     }
@@ -377,6 +395,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
     void stop() {
         floorPath.cancel();
         floorRequest=null;
+        assistFloorScope=null;
         floorPhase=null;
         flight=null;
         refusedFlights.clear();

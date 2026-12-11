@@ -311,8 +311,11 @@ and Ada 90. Their new revisions add survival and preserve the existing
 walking, work, dialogue and rest configuration.
 
 Responders run toward the squad report, then continue closing at run pace
-until they can attack. A report carries a bounded same-floor destination.
-The responder must acquire the target on its own before attacking. Patrol
+until they can attack. A fresh report preempts night rest and waits for the
+seating service to finish standing before starting a route. If the report is
+on a different floor, helpers can use a validated stair route inside the
+bounded assist area. The responder must be off the stairs, on the threat
+floor, and acquire the target on its own before attacking. Patrol
 membership continues to control shared patrol routes and group recovery.
 Focused Windows/JDK 25 validation passed 30 agent tests, including the
 existing NPC transformations against the original 42.23.0-RC1 JAR, and

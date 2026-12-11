@@ -4,6 +4,7 @@ import cloud.apocalipse.pz.agent.features.npc.brain.*;
 import cloud.apocalipse.pz.agent.features.npc.groups.*;
 import cloud.apocalipse.pz.agent.features.npc.movement.*;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile;
+import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
 
 /** Factory-monitor-owned adapter. Detached orders are captured on the world thread;
  * navigation/combat reuse the existing serialized simulation adapters in sync/async mode. */
@@ -15,6 +16,7 @@ final class ServerHumanSquadAssist implements SquadAssistPort {
     void publishStrength(long now,int allies){strength=new HumanObservation.Support(now,allies);}
     HumanObservation.Support strength(){return closed?HumanObservation.Support.NONE:strength;}
     private float routeX,routeY;
+    private boolean floorRoute;
     private long nextRepath;
     private String problem="none";
     private record Pursuit(long at,String ally,String incarnation) { }
@@ -38,16 +40,24 @@ final class ServerHumanSquadAssist implements SquadAssistPort {
     }
     ServerHumanSquadAssist(ServerHuman human){this.human=human;}
     public Order observe(){return closed?null:order;}
+    public boolean readyToRespond(){return human.motionAllowed();}
+    public boolean readyToEngage(){
+        return human.movement.heldStairs()==null&&human.player.getZi()==order.report().threat().z();
+    }
     void publish(long now,SquadCombatCoordinator.Report report){
-        order=report!=null&&contains(report,report.threat().x(),report.threat().y(),report.threat().z())
-            &&contains(report,human.player.getX(),human.player.getY(),human.player.getZi())?new Order(now,report):null;
+        order=report!=null&&withinApproach(report,human.player.getX(),human.player.getY(),human.player.getZi())
+            ?new Order(now,report):null;
     }
     void close(){closed=true;order=null;pursuit=null;support=java.util.List.of();}
     private boolean fresh(long now){return !closed&&order!=null&&now>=order.sampledAt()&&now-order.sampledAt()<=500_000_000L
         &&now>=order.report().threat().observedAt()&&now-order.report().threat().observedAt()<=SquadCombatCoordinator.MEMORY_NANOS;}
     boolean contains(float x,float y,int floor){return order!=null&&contains(order.report(),x,y,floor);}
     private boolean contains(SquadCombatCoordinator.Report report,float x,float y,int floor){
-        if(!Float.isFinite(x)||!Float.isFinite(y)||x<0||y<0||floor!=report.threat().z())return false;
+        return floor==report.threat().z()&&withinApproach(report,x,y,floor);
+    }
+    private boolean withinApproach(SquadCombatCoordinator.Report report,float x,float y,int floor){
+        if(!Float.isFinite(x)||!Float.isFinite(y)||x<0||y<0
+            ||Math.abs(floor-report.threat().z())>SquadCombatCoordinator.MAX_ASSIST_FLOORS)return false;
         double limit=(report.distress()?SquadCombatCoordinator.DISTRESS_RANGE:SquadCombatCoordinator.ASSIST_RANGE)+4;
         return Math.hypot(x-report.threat().x(),y-report.threat().y())<=limit;
     }
@@ -62,8 +72,10 @@ final class ServerHumanSquadAssist implements SquadAssistPort {
     }
     public boolean approach(Order requested,long now){
         if(!fresh(now)||!requested.equals(order)){problem="stale_order";return false;}
-        if(!human.movement.available()){problem="origin_unavailable";return false;}
         var threat=order.report().threat();
+        if(human.player.getZi()!=threat.z()||human.movement.heldStairs()!=null)
+            return startFloorApproach(requested,now);
+        if(!human.movement.available()){problem="origin_unavailable";return false;}
         human.walking.stop();
         var start=new Tile(human.player.getXi(),human.player.getYi());
         var grid=new MovementGrid(){
@@ -84,14 +96,38 @@ final class ServerHumanSquadAssist implements SquadAssistPort {
         boolean started=!route.isEmpty()&&human.movement.start(route,grid,MovementModifiers.Pace.RUN,now);
         problem=started?"none":"no_loaded_route";return started;
     }
+    private boolean startFloorApproach(Order requested,long now){
+        var report=requested.report();
+        var threat=report.threat();
+        int tx=(int)Math.floor(threat.x()),ty=(int)Math.floor(threat.y());
+        Point goal=null;
+        int closest=Integer.MAX_VALUE;
+        for(int dx=-3;dx<=3;dx++)for(int dy=-3;dy<=3;dy++){
+            int distance=dx*dx+dy*dy;
+            if(distance==0||distance>=closest||tx+dx<0||ty+dy<0)continue;
+            var square=human.player.getCell().getGridSquare(tx+dx,ty+dy,threat.z());
+            if(square==null||square.HasStairs()||!square.TreatAsSolidFloor()||!square.isFree(false)
+                ||square.has(zombie.iso.SpriteDetails.IsoFlagType.water)||!human.movement.freeOfBlockingBodies(square))continue;
+            goal=new Point(tx+dx,ty+dy,threat.z());
+            closest=distance;
+        }
+        floorRoute=goal!=null&&human.walking.startAssistFloorRoute(goal,
+            p->withinApproach(report,p.x()+.5F,p.y()+.5F,p.z()),now);
+        problem=floorRoute?"none":"no_loaded_floor_route";
+        return floorRoute;
+    }
     public HumanActuator.MotionStatus updateApproach(long now){
         if(!fresh(now)){stopApproach();return HumanActuator.MotionStatus.FAILED;}
+        if(floorRoute)return human.walking.update(now);
         var threat=order.report().threat();
         if(now>=nextRepath&&Math.hypot(threat.x()-routeX,threat.y()-routeY)>1.5
             &&!human.movement.traversing()&&!approach(order,now))return HumanActuator.MotionStatus.FAILED;
         return human.movement.update(now);
     }
-    public void stopApproach(){human.movement.stop();}
+    public void stopApproach(){
+        if(floorRoute){floorRoute=false;human.walking.stop();}
+        else human.movement.stop();
+    }
     public void transition(String phase,Order value){
         if(phase.equals("APPROACHING")||phase.equals("ENGAGING"))
             human.speech.state(cloud.apocalipse.pz.agent.features.npc.speech.SpeechEvent.ALLY_ASSIST,System.nanoTime());
