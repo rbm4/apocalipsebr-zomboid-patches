@@ -129,6 +129,8 @@ public final class NpcZombieHooks {
             set.variableReference.setVariable(zombie,set.setVariableValue);
         } else if (event instanceof AnimEvent clear && "ClearVariable".equalsIgnoreCase(clear.eventName)) {
             AnimationVariableReference.fromRawVariableName(clear.parameterValue).clearVariable(zombie);
+        } else if (event instanceof AnimEvent stand && "IsAlmostUp".equalsIgnoreCase(stand.eventName)) {
+            ServerZombieController.getInstance().nativeAlmostUp(zombie);
         }
     }
     public static void scheduleNative(Object buckets) {

@@ -2,14 +2,63 @@ package cloud.apocalipse.pz.agent.features.npc;
 
 import java.util.*;
 import java.lang.reflect.InvocationTargetException;
+import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Seat;
 import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureBindings;
 import cloud.apocalipse.pz.agent.features.npc.planning.NpcDecisionPlanner;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
 import org.junit.jupiter.api.Test;
+import zombie.iso.IsoGridSquare;
+import zombie.iso.IsoObject;
+import zombie.iso.SpriteDetails.IsoFlagType;
+import zombie.iso.sprite.IsoSprite;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class NpcAdaptersTest {
+    @Test void onlyCataloguedFurnitureCanAccountForABlockedRestoredSquare() throws Exception {
+        var log = java.nio.file.Path.of("target/npc-restored-seat-fixture.log");
+        var classpath = System.getProperty("pz.game.jar") + java.io.File.pathSeparator + System.getProperty("java.class.path");
+        var process = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin/java").toString(),
+            "-Xverify:all", "-cp", classpath, NpcAdaptersTest.class.getName(), "restored-seat")
+            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertTrue(process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "Restored seat fixture exceeded its timeout");
+            assertEquals(0, process.exitValue(), java.nio.file.Files.readString(log));
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    private void checkRestoredSeatClassification() {
+        var seatSprite = new IsoSprite();
+        seatSprite.getProperties().set(IsoFlagType.solidtrans);
+        var otherSprite = new IsoSprite();
+        otherSprite.getProperties().set(IsoFlagType.solid);
+        var metadata = new ServerHumanFurnitureWorld.Descriptor("W", new Seat(0, 0, 0, Set.of("Front")));
+        var world = new ServerHumanFurnitureWorld(new ServerHumanFurnitureWorld.Catalog() {
+            @Override public ServerHumanFurnitureWorld.Descriptor describe(IsoSprite sprite) {
+                return sprite == seatSprite ? metadata : null;
+            }
+            @Override public void clear() { }
+        });
+        var square = new IsoGridSquare(null, null, 5, 6, 1);
+        square.getProperties().set(IsoFlagType.solidfloor);
+        square.getProperties().set(IsoFlagType.solidtrans);
+        var furniture = new IsoObject(null, square, seatSprite);
+        square.getObjects().add(furniture);
+        assertTrue(world.blockedBySeat(square));
+
+        var unrelatedBlocker = new IsoObject(null, square, otherSprite);
+        square.getObjects().add(unrelatedBlocker);
+        assertFalse(world.blockedBySeat(square));
+        square.getObjects().remove(furniture);
+        assertFalse(world.blockedBySeat(square));
+        square.getObjects().remove(unrelatedBlocker);
+        square.getObjects().add(furniture);
+        square.getProperties().set(IsoFlagType.water);
+        assertFalse(world.blockedBySeat(square));
+    }
+
     public static class Cell {
         private final Set<Object> objectList=new HashSet<>();
         public Set<Object> objects(){return objectList;}
@@ -67,6 +116,10 @@ public class NpcAdaptersTest {
 
     public static void main(String[] args) throws Exception {
         var fixture = new NpcAdaptersTest();
+        if (args.length > 0 && args[0].equals("restored-seat")) {
+            fixture.checkRestoredSeatClassification();
+            return;
+        }
         fixture.transformedFurnitureMutationsInvalidateIssuedBindingsOnly();
         fixture.transformedCellUnloadRejectsStaleTokensBeforeNativeWorkAndRestoresScopeOnFailure();
     }

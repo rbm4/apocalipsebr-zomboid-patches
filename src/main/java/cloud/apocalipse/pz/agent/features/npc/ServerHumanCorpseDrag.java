@@ -46,12 +46,11 @@ final class ServerHumanCorpseDrag {
         var forward = body.getAnimForwardDirection(new Vector2());
         bearing = PZMath.calculateBearing(new Vector3(body.getX(), body.getY(), body.getZ()), forward,
             new Vector3(human.player.getX(), human.player.getY(), human.player.getZ()));
-        boolean head = Math.abs(bearing) >= 90;
         boolean front = body.isFallOnFront();
-        animation = CorpseDragAnimation.load(human, head, front);
+        animation = CorpseDragAnimation.load(human, bearing, front);
         if (animation == null) {
             HumanLog.log(HumanLog.Level.DEBUG, () -> "corpse drag animation unavailable key=" + human.definition.key()
-                + "; head=" + head + "; front=" + front);
+                + "; bearing=" + bearing + "; front=" + front);
             return false;
         }
         if(Math.hypot(dx,dy)>.001)human.player.setDirectionAngle((float)Math.toDegrees(Math.atan2(-dy,-dx)));

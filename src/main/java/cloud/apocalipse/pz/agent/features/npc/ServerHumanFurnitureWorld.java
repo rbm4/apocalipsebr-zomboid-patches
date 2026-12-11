@@ -6,6 +6,8 @@ import static cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordan
 import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Area;
 import zombie.characters.IsoPlayer;
 import zombie.iso.*;
+import zombie.iso.SpriteDetails.IsoFlagType;
+import zombie.iso.SpriteDetails.IsoObjectType;
 import zombie.iso.sprite.IsoSprite;
 import zombie.network.ServerMap;
 import cloud.apocalipse.pz.agent.features.telemetry.OptimizationTelemetry;
@@ -121,6 +123,22 @@ final class ServerHumanFurnitureWorld {
         check();var object=resolve(token);if(object==null)return null;
         var stamp=(Stamp)bindings.revision(token);
         return new Candidate(token,Kind.SIT,stamp.descriptor.facing(),!occupancyComplete||occupied.contains(object),now,stamp.descriptor.seat());
+    }
+
+    boolean blockedBySeat(IsoGridSquare square) {
+        check();
+        var objects = square.getObjects();
+        if ((!square.isSolid() && !square.isSolidTrans()) || square.isFree(false)
+            || !square.has(IsoFlagType.solidfloor) || square.has(IsoObjectType.tree)
+            || square.HasStairs() || square.has(IsoFlagType.water) || objects.size() > 128) return false;
+        boolean seat = false;
+        for (int i = 0; i < objects.size(); i++) {
+            var object = objects.get(i);
+            if (!object.hasProperty(IsoFlagType.solid) && !object.hasProperty(IsoFlagType.solidtrans)) continue;
+            if (seat || object.getSquare() != square || catalog.describe(object.getSprite()) == null) return false;
+            seat = true;
+        }
+        return seat;
     }
     final class View implements FurnitureScanner.World {
         private final IsoCell actorCell;private final int assignedZ;private final Area area;

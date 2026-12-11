@@ -21,17 +21,20 @@ record CorpseDragAnimation(String type, String releaseResult, long typeAt, long 
         }
     }
 
-    static CorpseDragAnimation load(ServerHuman human, boolean head, boolean front) {
+    static CorpseDragAnimation load(ServerHuman human, float bearing, boolean front) {
         var models = ModelManager.instance;
         if (!models.isCreated()) return null;
         var set = AnimationSet.GetAnimationSet(human.player.GetAnimSetName(), false);
-        return load(set, head, front, node -> {
+        return load(set, bearing, front, node -> {
             var clip = models.getAnimationClip(node.animName);
             return clip == null ? Double.NaN : clip.getDuration() / (double)node.getSpeedScale(human.player);
         });
     }
 
-    static CorpseDragAnimation load(AnimationSet set, boolean head, boolean front, ToDoubleFunction<AnimNode> seconds) {
+    static CorpseDragAnimation load(AnimationSet set, float bearing, boolean front, ToDoubleFunction<AnimNode> seconds) {
+        // Match the player action group's pickUpBody transitions, including both ±90° boundaries.
+        boolean withinFrontArc = Math.abs(bearing) < 90;
+        boolean head = front == withinFrontArc;
         String variant = (head ? "HeadEnd" : "LegsEnd") + (front ? "-onFront" : "-onBack");
         var pickup = eventNode(set, "pickUpBody-" + variant, "SetSharedGrappleType");
         var down = eventNode(set, "layDownBody-" + variant, "GrapplerLetGo");

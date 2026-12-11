@@ -41,6 +41,10 @@ final class ServerHuman {
         requireAuthority();if(furnitureOwner==null)return cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating.UNSUPPORTED;
         if(seating==null)seating=new ServerHumanSeating(this,furnitureOwner);return seating;
     }
+    void restoreSeatingPosition(){
+        seatingPort();
+        seating.restorePosition();
+    }
     boolean motionAllowed(){requireAuthority();return seating==null||seating.readyForMotion();}
     void attachFurniture(ServerHumanFurniture service){
         requireAuthority();if(furnitureOwner!=null)throw new IllegalStateException("Furniture already bound");

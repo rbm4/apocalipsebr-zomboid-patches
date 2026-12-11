@@ -31,6 +31,7 @@ import zombie.inventory.InventoryItemFactory;
 import zombie.inventory.types.HandWeapon;
 import zombie.iso.IsoDirections;
 import zombie.iso.IsoGridSquare;
+import zombie.iso.objects.IsoThumpable;
 import zombie.network.ServerMap;
 import zombie.pathfind.PolygonalMap2;
 
@@ -62,6 +63,9 @@ public final class NpcZombieSimulationProbe {
     private static int reactionStartedAt = -1;
     private static int staggerUpdates;
     private static boolean reactionCompleted;
+    private static int encounterState;
+    private static int thumpUpdates;
+    private static IsoThumpable fixtureObstacle;
     private static IsoZombie subject, sentinel;
     private static int subjectUpdates, sentinelUpdates;
     private static int previousUpdates;
@@ -208,6 +212,10 @@ public final class NpcZombieSimulationProbe {
                     return;
                 }
             }
+            if (encounterState < 4 && !Boolean.getBoolean(SPRINT)) {
+                checkEncounterStates(controller, state);
+                return;
+            }
             damaged |= health < 1;
             if (damaged && !"attack".equals(state)) {
                 require(controller.nativeSimulation(subject), "NPC zombie lost native authority before striking");
@@ -223,6 +231,50 @@ public final class NpcZombieSimulationProbe {
         } catch (Exception | AssertionError | LinkageError failure) {
             finish(failure);
         }
+    }
+
+    private static void checkEncounterStates(ServerZombieController controller, String state) {
+        require(controller.nativeSimulation(subject) && subject.getOwner() == null,
+            "NPC zombie handed off while sitting or thumping: " + state);
+        var action = subject.getActionContext();
+        switch (encounterState) {
+            case 0 -> {
+                subject.setMoving(false);
+                action.setCurrentState(action.getGroup().findState("sitting"));
+                encounterState = 1;
+            }
+            case 1 -> {
+                if (!"getup-fromSitting".equalsIgnoreCase(state)) return;
+                trace.add("# seated zombie stood up while still owned by the server");
+                encounterState = 2;
+            }
+            case 2 -> {
+                if (!"walktoward".equals(state) && !"idle".equals(state)) return;
+                var square = subject.getCurrentSquare();
+                fixtureObstacle = new IsoThumpable(subject.getCell(), square, "fixtures_doors_01_0", true);
+                fixtureObstacle.setHealth(1000);
+                fixtureObstacle.setIsThumpable(true);
+                square.AddSpecialObject(fixtureObstacle);
+                subject.setThumpTarget(fixtureObstacle);
+                action.setCurrentState(action.getGroup().findState("thump"));
+                encounterState = 3;
+            }
+            case 3 -> {
+                if (!"thump".equals(state) || ++thumpUpdates < 3) return;
+                clearFixtureObstacle();
+                trace.add("# retained server authority through " + thumpUpdates + " native thump updates");
+                encounterState = 4;
+            }
+            default -> throw new IllegalStateException("Unexpected encounter fixture state " + encounterState);
+        }
+    }
+
+    private static void clearFixtureObstacle() {
+        if (fixtureObstacle == null) return;
+        subject.setThumpTarget(null);
+        var square = fixtureObstacle.getSquare();
+        if (square != null) square.RemoveTileObject(fixtureObstacle);
+        fixtureObstacle = null;
     }
 
     private static IsoGridSquare findStrip(ServerMap map) {
@@ -329,6 +381,7 @@ public final class NpcZombieSimulationProbe {
     private static void finish(Throwable failure) {
         done=true;
         try {
+            clearFixtureObstacle();
             if (guardRegistered) require(ServerHumanFactory.getInstance().remove(GUARD), "Fixture guard cleanup failed");
             if (guardTarget!=null && !guardTarget.isDead()) VirtualZombieManager.instance.removeZombieFromWorld(guardTarget);
             if (registered) require(ServerHumanFactory.getInstance().remove(NPC), "Fixture NPC cleanup failed");

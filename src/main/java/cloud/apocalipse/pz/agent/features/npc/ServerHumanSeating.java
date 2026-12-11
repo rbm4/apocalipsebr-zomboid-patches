@@ -21,6 +21,8 @@ final class ServerHumanSeating implements HumanSeating {
     private Session session;
     private Plan recovery;
     private long nextRecovery;
+    private Position restoredOrigin;
+    private long nextRestoredExit = Long.MIN_VALUE;
     private long lastTick=Long.MIN_VALUE,epoch;
     private boolean closed,issuingMovement;
     private String lastReason="not_started";
@@ -115,6 +117,7 @@ final class ServerHumanSeating implements HumanSeating {
     void tick(long now){
         human.requireAuthority();
         if(now<=lastTick)return;lastTick=now;
+        recoverRestoredExit(now);
         transport.clock(now);
         if(ground!=null)ground.step(now);
         if(active!=null){
@@ -142,6 +145,41 @@ final class ServerHumanSeating implements HumanSeating {
             }
         }
         transport.tick(now);
+    }
+
+    void restorePosition() {
+        human.requireAuthority();
+        restoredOrigin = current();
+    }
+
+    private void recoverRestoredExit(long now) {
+        if (restoredOrigin == null || now < nextRestoredExit) return;
+        nextRestoredExit = now + 1_000_000_000L;
+        var from = current();
+        if (!restoredOrigin.equals(from)) {
+            restoredOrigin = null;
+            return;
+        }
+        var source = human.movement.square(human.player.getXi(), human.player.getYi());
+        if (source == null) return;
+        if (!furniture.blockedBySeat(source)) {
+            restoredOrigin = null;
+            return;
+        }
+        var state = human.state.snapshot();
+        if (closed || active != null || ground != null || recovery != null || human.player.isSitting()
+            || state.dead() || state.injuries().downed() || state.injuries().immobile()
+            || !zombie.util.StringUtils.isNullOrEmpty(human.player.getVariableString("HitReaction"))) return;
+        var exit = geometry.restoredExit(source, from);
+        if (exit == null) return;
+        position(exit);
+        human.player.setCurrentSquare(human.movement.square(human.player.getXi(), human.player.getYi()));
+        human.postX = exit.x();
+        human.postY = exit.y();
+        restoredOrigin = null;
+        HumanLog.log(HumanLog.Level.DEBUG, () -> "restored seat exit key=" + human.definition.key()
+            + "; from=" + from + "; to=" + exit);
+        ServerHumanTransport.movement(human);
     }
     boolean groundSeated(){return ground!=null&&ground.pose;}
     boolean ownsPose(){return groundSeated()||recovery!=null||active!=null&&active.ownsPose();}
@@ -175,7 +213,7 @@ final class ServerHumanSeating implements HumanSeating {
         try{
             if(ground!=null)ground.cancel();
             if(active!=null)active.abort("removed");
-        }finally{active=null;session=null;recovery=null;transport.close();furniture.release(human);}
+        }finally{active=null;session=null;recovery=null;restoredOrigin=null;transport.close();furniture.release(human);}
     }
     private Position current(){return new Position(human.player.getX(),human.player.getY(),human.player.getZi());}
     private void position(Position point){human.player.setX(point.x());human.player.setY(point.y());human.player.setZ(point.z());human.player.realx=point.x();human.player.realy=point.y();human.player.realz=(byte)point.z();}

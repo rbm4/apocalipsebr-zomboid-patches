@@ -21,6 +21,7 @@ final class ServerHumanFurniture {
     void removedFromWorld(Object object, Object square) { world.removedFromWorld(object, square); }
     ServerHumanFurnitureWorld.Unload beginCellUnload(int x, int y) { return world.beginCellUnload(x, y); }
     List<IsoPlayer> bodies(){check();return actors.keySet().stream().map(h->h.player).toList();}
+    boolean blockedBySeat(zombie.iso.IsoGridSquare square){return world.blockedBySeat(square);}
     zombie.iso.IsoObject resolve(cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Token token){check();return world.resolve(token);}
     cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Candidate candidate(cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Token token,long now){check();return world.candidate(token,now);}
     cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Candidate candidateAt(ServerHuman human,int x,int y,int z,String side,long now){

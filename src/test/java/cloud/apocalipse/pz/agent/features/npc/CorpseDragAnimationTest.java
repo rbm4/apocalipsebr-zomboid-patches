@@ -12,13 +12,30 @@ import zombie.core.skinnedmodel.advancedanimation.AnimationSet;
 import zombie.core.skinnedmodel.advancedanimation.GrappleOffsetBehaviour;
 
 class CorpseDragAnimationTest {
+    @Test void pickupSelectionMatchesTheVanillaClientOnBothSidesOfEachBoundary() throws Exception {
+        var set = new AnimationSet();
+        addVariant(set, "HeadEnd-onFront", "BwdDragHeadOnFront", "LayDownOnBack");
+        addVariant(set, "LegsEnd-onFront", "BwdDragLegsOnFront", "LayDownOnFront");
+        addVariant(set, "HeadEnd-onBack", "BwdDragHead", "LayDownOnBack");
+        addVariant(set, "LegsEnd-onBack", "BwdDragLegs", "LayDownOnBack");
+
+        for (float bearing : new float[] {-89, 0, 89}) {
+            assertEquals("BwdDragHeadOnFront", CorpseDragAnimation.load(set, bearing, true, node -> 1).type());
+            assertEquals("BwdDragLegs", CorpseDragAnimation.load(set, bearing, false, node -> 1).type());
+        }
+        for (float bearing : new float[] {-180, -90, 90, 180}) {
+            assertEquals("BwdDragLegsOnFront", CorpseDragAnimation.load(set, bearing, true, node -> 1).type());
+            assertEquals("BwdDragHead", CorpseDragAnimation.load(set, bearing, false, node -> 1).type());
+        }
+    }
+
     @Test void frontAndBackUseTheirOwnPickupEventAndClipTime() throws Exception {
         var set = new AnimationSet();
         addVariant(set, "LegsEnd-onFront", "BwdDragLegsOnFront", "LayDownOnFront");
         addVariant(set, "LegsEnd-onBack", "BwdDragLegs", "LayDownOnBack");
 
-        var front = CorpseDragAnimation.load(set, false, true, node -> 2);
-        var back = CorpseDragAnimation.load(set, false, false, node -> 1);
+        var front = CorpseDragAnimation.load(set, 180, true, node -> 2);
+        var back = CorpseDragAnimation.load(set, 0, false, node -> 1);
         assertNotNull(front);
         assertNotNull(back);
         assertEquals("BwdDragLegsOnFront", front.type());
@@ -33,7 +50,7 @@ class CorpseDragAnimationTest {
     @Test void pickupTweenAndDragPoseUseTheAuthoredSignedOffsetAndYaw() throws Exception {
         var set = new AnimationSet();
         addVariant(set, "HeadEnd-onFront", "BwdDragHeadOnFront", "LayDownOnBack");
-        var animation = CorpseDragAnimation.load(set, true, true, node -> 2);
+        var animation = CorpseDragAnimation.load(set, 0, true, node -> 2);
         assertNotNull(animation);
 
         var start = new CorpseDragAnimation.Transform(10, 10, 0);
@@ -50,11 +67,11 @@ class CorpseDragAnimationTest {
     @Test void missingAnimationDataRejectsTheVariant() throws Exception {
         var set = new AnimationSet();
         addVariant(set, "HeadEnd-onBack", "BwdDragHead", "LayDownOnBack");
-        assertNull(CorpseDragAnimation.load(set, true, false, node -> Double.NaN));
+        assertNull(CorpseDragAnimation.load(set, 180, false, node -> Double.NaN));
 
         set.GetState("layDownBody-HeadEnd-onBack").nodes.getFirst().events.clear();
-        assertNull(CorpseDragAnimation.load(set, true, false, node -> 1));
-        assertNull(CorpseDragAnimation.load(set, false, false, node -> 1));
+        assertNull(CorpseDragAnimation.load(set, 180, false, node -> 1));
+        assertNull(CorpseDragAnimation.load(set, 0, false, node -> 1));
     }
 
     private static void addVariant(AnimationSet set, String variant, String type, String release) throws Exception {

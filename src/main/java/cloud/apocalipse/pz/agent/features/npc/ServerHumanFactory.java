@@ -349,6 +349,7 @@ public final class ServerHumanFactory {
             try{
                 if(furniture==null)furniture=new ServerHumanFurniture();
                 human.attachFurniture(furniture);
+                if(restored!=null&&!respawn)human.restoreSeatingPosition();
             }catch(RuntimeException failure){groups.remove(human);human.dispose();throw failure;}
             humans.put(key,human); byId.put(id,human); instance.active(human.profile.revision());
             checkpoint(key,false);

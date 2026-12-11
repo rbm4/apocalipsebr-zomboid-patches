@@ -86,13 +86,18 @@ public final class ServerZombieController {
     private static final class NativeCallbacks {
         private static final java.lang.reflect.Method CHARACTER=callback(IsoGameCharacter.class);
         private static final java.lang.reflect.Method ZOMBIE=callback(IsoZombie.class);
+        private static final java.lang.reflect.Method ALMOST_UP =
+            callback(IsoZombie.class, "OnAnimEvent_IsAlmostUp", IsoGameCharacter.class);
         private static java.lang.reflect.Method callback(Class<?> owner) {
+            return callback(owner, "registerVariableCallbacks");
+        }
+        private static java.lang.reflect.Method callback(Class<?> owner, String name, Class<?>... arguments) {
             try {
-                var method=owner.getDeclaredMethod("registerVariableCallbacks");
+                var method=owner.getDeclaredMethod(name, arguments);
                 method.setAccessible(true);
                 return method;
             } catch (ReflectiveOperationException failure) {
-                throw new IllegalStateException("Missing native zombie animation callback registration",failure);
+                throw new IllegalStateException("Missing native zombie animation callback " + name,failure);
             }
         }
         private static void register(IsoZombie zombie) {
@@ -102,6 +107,14 @@ public final class ServerZombieController {
             } catch (ReflectiveOperationException failure) {
                 throw new IllegalStateException("Native zombie animation callback registration failed",failure);
             }
+        }
+    }
+    public void nativeAlmostUp(IsoZombie zombie) {
+        // Dedicated zombies omit this listener, which clears the native floor and sitting flags.
+        try {
+            NativeCallbacks.ALMOST_UP.invoke(zombie, zombie);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Native zombie stand-up callback failed", failure);
         }
     }
     public void scheduleNative(java.util.function.Consumer<IsoZombie> add) {
@@ -289,6 +302,7 @@ public final class ServerZombieController {
         var session=sessions.remove(zombie);if(session==null)return;
         session.nativeBody.close();
         session.nativeBody.diagnostic("released", reason + "; currentId=" + zombie.onlineId
+            + "; state=" + (zombie.getCurrentState() == null ? "none" : zombie.getCurrentState().getClass().getSimpleName())
             + "; registered=" + (ServerMap.instance.zombieMap.get(session.nativeBody.onlineId) == zombie)
             + "; square=" + (zombie.getCurrentSquare() != null) + "; dead=" + zombie.isDead()
             + "; health=" + zombie.getHealth());

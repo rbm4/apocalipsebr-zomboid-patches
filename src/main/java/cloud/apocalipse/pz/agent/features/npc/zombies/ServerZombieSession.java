@@ -25,6 +25,7 @@ final class ServerZombieSession {
     private String lastNativeState;
     private boolean reactingToHit;
     private long hitTransitionUntil;
+    private String retainedNativeState;
 
     ServerZombieSession(ServerZombieNativeAdapter nativeBody, Victim target, long now,boolean engaged,boolean nativeSimulation) {
         this.nativeBody = nativeBody; identity = target;
@@ -41,13 +42,29 @@ final class ServerZombieSession {
         if (victim == null || victim.body() != identity.body()) return "victim_lost";
         if (!nativeBody.valid()) return "body_removed_or_dead";
         if (nativeBody.needsNativeTraversal()) return "native_stairs";
-        if (!engaged && nativeBody.playerTakesPriority(victim)) return "player_priority";
         if (nativeBody.distance(victim) > 24 || nativeBody.z() != victim.z()) return "out_of_scope";
         if (nativeSimulation && nativeBody.weaponReaction()) {
             pauseForReaction(now);
             return null;
         }
+        String nativeState = nativeSimulation ? nativeBody.continueEncounterState(victim) : null;
+        if (nativeState != null) {
+            if (!nativeState.equals(retainedNativeState)) {
+                nativeBody.diagnostic("native_state_retained", nativeState + "; target=" + identity.id());
+            }
+            retainedNativeState = nativeState;
+            committed = true;
+            lastSeen = now;
+            resetProgress(now);
+            return null;
+        }
+        if (retainedNativeState != null) {
+            nativeBody.diagnostic("native_state_resumed", retainedNativeState + "; target=" + identity.id());
+            retainedNativeState = null;
+            nextRoute = now;
+        }
         if (nativeBody.interrupted(nativeSimulation)) return "native_reaction";
+        if (!engaged && nativeBody.playerTakesPriority(victim)) return "player_priority";
         if (reactingToHit) {
             if (now < hitTransitionUntil) return null;
             reactingToHit = false;

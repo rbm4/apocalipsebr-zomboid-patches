@@ -47,6 +47,21 @@ final class ServerHumanSeatingGeometry {
             &&PolygonalMap2.instance.canStandAt(point.x(),point.y(),point.z(),human.player,false,true)
             &&bodies(point,point);
     }
+    Position restoredExit(IsoGridSquare source, Position from) {
+        Position nearest = null;
+        double distance = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < 4; i++) {
+            int dx = i == 0 ? -1 : i == 1 ? 1 : 0;
+            int dy = i == 2 ? -1 : i == 3 ? 1 : 0;
+            var point = new Position(source.x + dx + .5f, source.y + dy + .5f, source.z);
+            double length = SeatingGeometry.distance(from, point);
+            if (length >= distance || !free(point) || source.testCollideAdjacentAdvanced(dx, dy, 0, false)
+                || !passage(from, point) || !bodies(from, point)) continue;
+            nearest = point;
+            distance = length;
+        }
+        return nearest;
+    }
     boolean passage(Position from,Position to){
         if(from.z()!=to.z()||SeatingGeometry.distance(from,to)>1.7)return false;
         var result=LosUtil.lineClear(human.player.getCell(),(int)Math.floor(from.x()),(int)Math.floor(from.y()),from.z(),

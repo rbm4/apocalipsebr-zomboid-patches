@@ -76,6 +76,21 @@ Night rest only takes over once the NPC is on a settled room tile. This lets
 an active walk continue through a stair flight or an area with no room
 instead of repeatedly cancelling the walk to attempt a seat there.
 
+On checkpoint restore, the server seating adapter can move an NPC off a
+blocked furniture square. The live sprite must have native seating metadata
+and be the square's sole solid object. The adapter selects the nearest of up
+to four same-floor neighboring tile centers that pass the actor's movement
+scope, native edge and standability checks, and body clearance. It waits for
+streamed squares and retries once per second when the exit is blocked. The
+correction is applied before behavior selection and the ordinary checkpoint
+path records the resulting position. Recovery is scoped to the restored
+position and ends after movement or when that square no longer qualifies.
+`NpcAdaptersTest` checks the furniture classification with original game
+square and object classes and a supplied seating catalog. The focused NPC
+suite and shaded linkage smoke check passed against 42.23.0-RC1.
+Live acceptance requires restoring a seated NPC at the affected furniture
+and observing recovery and resumed walking with a connected client.
+
 ## Human NPC locomotion
 
 Authored `MOVE_TO` accepts an optional `pace` of `walk`, `run` or
@@ -155,6 +170,10 @@ Loaded landings and stair treads must pass the route's scope and collision check
 
 For each grapple the server reads the loaded player animation nodes for the
 selected head- or leg-end grip and the body's front or back pose.
+Grip selection follows the vanilla client's `pickUpBody` transitions. A
+bearing strictly between −90° and 90° selects the head end of a face-down
+body and the leg end of a face-up body. Both boundary angles use the opposite
+grip.
 `CorpseDragAnimation` uses the pickup clip's playback scale and its
 `SetSharedGrappleType` and target floor events to time the lift. The authored
 grapple type includes the face-down variants. Pickup alignment uses the
@@ -268,7 +287,12 @@ mode supplies ordinary zombie movement and prediction fields to the bounded
 relay. A weapon hit cancels the current strike and pauses pursuit while the
 native reaction plays. The encounter keeps server ownership and relays the
 native state through stagger, knockdown and get-up. It resumes pursuit after
-the reaction. Invalid actors, range or target loss, incompatible states,
+the reaction. An existing native encounter also retains ownership while a
+seated zombie stands or a zombie thumps an obstacle. Sitting receives native
+movement intent to stand. The dedicated server dispatches the native
+`IsAlmostUp` callback to clear the floor and sitting flags, and thumping can
+finish before pursuit replans. These states do not broaden admission to new
+encounters. Invalid actors, range or target loss, incompatible states,
 native traversal and stalled pursuit can still release ownership. Release discards the
 animation variable source, clears pursuit, and returns reassignment to
 vanilla. When threaded debug animation is enabled, newly acquired encounters

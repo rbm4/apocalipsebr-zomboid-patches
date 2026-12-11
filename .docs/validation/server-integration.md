@@ -157,8 +157,10 @@ next regular `IsoZombie.update()` must recalculate vision for player index
 In the walking fixture, the observer calls the original weapon-hit entry point
 and requests a native stagger. It verifies that
 the zombie remains server-owned, applies no damage during stagger, and
-resumes pursuit and damages the NPC afterward. The sprint variant keeps
-its uninterrupted lunge scenario.
+then stands up from sitting and thumps a temporary fixture obstacle under
+the same ownership. The observer removes that obstacle and verifies the
+zombie resumes pursuit and damages the NPC. The sprint variant keeps its
+uninterrupted lunge scenario.
 The assertion deactivates the NPC and checks that the zombie leaves native
 simulation before it removes the fixture actors. The run's
 `npc-zombie-trace.txt` records states, animation nodes, movement and health.

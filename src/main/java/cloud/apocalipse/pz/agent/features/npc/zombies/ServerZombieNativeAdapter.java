@@ -1,11 +1,13 @@
 package cloud.apocalipse.pz.agent.features.npc.zombies;
 
 import zombie.ai.states.StaggerBackState;
+import zombie.ai.states.ThumpState;
 import zombie.ai.states.ZombieFallDownState;
 import zombie.ai.states.ZombieGetUpState;
 import zombie.ai.states.ZombieHitReactionState;
 import zombie.ai.states.ZombieOnGroundState;
 import zombie.ai.states.ZombieRagdollOnGroundState;
+import zombie.ai.states.ZombieSittingState;
 
 import java.util.List;
 import cloud.apocalipse.pz.agent.features.npc.HumanLog;
@@ -58,13 +60,28 @@ final class ServerZombieNativeAdapter {
     boolean valid(){return zombie.onlineId==onlineId && zombie.getID()==instanceId && !zombie.isDead()
         && ServerMap.instance.zombieMap.get(onlineId)==zombie && zombie.getCurrentSquare()!=null;}
     boolean weaponReaction() {
-        if (zombie.isCrawling() || zombie.isReanimatedForGrappleOnly() || zombie.isUseless()
-            || zombie.isFakeDead() || zombie.isBeingGrappled() || zombie.isGrappling()) return false;
+        if (!canRetainNativeState()) return false;
         var state = zombie.getCurrentState();
         return zombie.isStaggerBack() || zombie.isKnockedDown()
             || state == ZombieHitReactionState.instance() || state == StaggerBackState.instance()
             || state == ZombieFallDownState.instance() || state == ZombieOnGroundState.instance()
             || state == ZombieRagdollOnGroundState.instance() || state == ZombieGetUpState.instance();
+    }
+    String continueEncounterState(Victim victim) {
+        if (!canRetainNativeState()) return null;
+        var state = zombie.getCurrentState();
+        if (state == ZombieSittingState.instance()) {
+            // Vanilla's seated get-up requires movement intent and a target.
+            target(victim);
+            zombie.setMoving(true);
+            return "sitting";
+        }
+        // Let ThumpState finish the obstacle interaction before issuing another path.
+        return state == ThumpState.instance() ? "thump" : null;
+    }
+    private boolean canRetainNativeState() {
+        return !zombie.isCrawling() && !zombie.isReanimatedForGrappleOnly() && !zombie.isUseless()
+            && !zombie.isFakeDead() && !zombie.isBeingGrappled() && !zombie.isGrappling();
     }
     boolean interrupted(boolean nativeSimulation){
         if(zombie.isCrawling() || zombie.isReanimatedForGrappleOnly() || zombie.isUseless() || !zombie.isCanWalk()
