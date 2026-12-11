@@ -2,10 +2,12 @@ package cloud.apocalipse.pz.agent.features.npc;
 
 import zombie.core.raknet.UdpConnection;
 import zombie.characters.IsoPlayer;
+import zombie.characters.IsoZombie;
 import zombie.characters.NetworkPlayerVariables;
 import zombie.network.GameServer;
 import zombie.network.PacketTypes;
 import zombie.network.packets.INetworkPacket;
+import zombie.network.packets.hit.ZombieHitPlayerPacket;
 import zombie.network.packets.character.PlayerPacketReliable;
 import zombie.network.chat.ChatServer;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers.Animation;
@@ -17,6 +19,17 @@ final class ServerHumanTransport {
     private static final long STATE_RETRY_NANOS = ServerHumanFactory.UPDATE_NANOS;
     record Equipment(int primary,int secondary,int condition,int ammo,boolean chambered,boolean jammed) { }
     private ServerHumanTransport() {
+    }
+
+    /** Send the native client presentation after the authoritative contact has been applied once. */
+    static void bite(ServerHuman human,IsoZombie attacker,String reaction){
+        if(human.viewers.isEmpty())return;
+        var direction=attacker.getHitDir();
+        direction.set(human.player.getX()-attacker.getX(),human.player.getY()-attacker.getY());
+        direction.normalize();
+        var packet=new ZombieHitPlayerPacket();
+        packet.set(attacker,human.player,true,reaction,-1);
+        for(var viewer:human.viewers)if(human.isRelevant(viewer))packet.sendToClient(PacketTypes.PacketType.ZombieHitPlayer,viewer);
     }
 
     static void announce(ServerHuman human, UdpConnection connection) {

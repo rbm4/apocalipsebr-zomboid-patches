@@ -258,6 +258,7 @@ public final class ServerHumanFactory {
             ServerHumanMovement.Presentation previousMotion = human.movement.presentation();
             if(human.player.isDead())human.state.dispatch(new HumanMutation.Kill());
             human.physiology.update(now);
+            human.biteReaction.expire(human.player,human.state.snapshot().dead(),now);
             human.movement.recoverRestoredFloor(now);
             if(human.seating!=null)human.seating.tick(now);
             var inputs=human.movement.inputs();

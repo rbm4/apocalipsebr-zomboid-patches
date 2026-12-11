@@ -76,16 +76,21 @@ public final class PostgresRuntime {
         return pool.borrowTransaction(transactionIsolation);
     }
 
+    /** Dedicated NPC ownership session. The store closes it before pool shutdown. */
+    public static Connection openNpcScopeSession() throws SQLException {
+        return sharedPool().openNpcScopeSession();
+    }
+
     /** Qualified chunk reads share the existing pool without holding the runtime monitor during checkout. */
     public static Connection borrowChunkRead() throws SQLException {
-        return chunkPool().borrowQualifiedRead();
+        return sharedPool().borrowQualifiedRead();
     }
 
     public static Connection borrowChunkWrite() throws SQLException {
-        return chunkPool().borrowQualifiedWrite();
+        return sharedPool().borrowQualifiedWrite();
     }
 
-    private static PostgresConnections chunkPool() throws SQLException {
+    private static PostgresConnections sharedPool() throws SQLException {
         PostgresConnections current = pool;
         if (current == null || closed) {
             synchronized (PostgresRuntime.class) {

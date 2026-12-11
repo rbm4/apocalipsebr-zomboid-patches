@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.npc.persistence;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.agent.features.postgres.PostgresRuntime;
 
 import java.sql.*;
 import java.util.*;
@@ -59,7 +60,6 @@ public final class ApocBRNpcStore {
     private volatile boolean stopping;
     private volatile boolean healthy;
     private Connection connection;
-    private boolean locked;
     private long epoch;
     private volatile boolean initialized;
     private String lastIssue="";
@@ -117,11 +117,11 @@ public final class ApocBRNpcStore {
                         loaded.set(new Loaded(configuration,definitions));initialized=true;nextProfiles=System.nanoTime()+30000000000L;
                     }
                     // Session lock + epoch fence prevent two processes writing the same NPC scope.
-                    try(var ping=statement(connection,"SELECT epoch FROM npc_engine.scope WHERE server_key=? AND world=?",server,world);var rows=ping.executeQuery()) {
-                        if(!rows.next()||rows.getLong(1)!=epoch)throw new SQLException("NPC scope ownership lost","55000");
-                    }
-                    connection.commit();healthy=true;
+                    verifyEpoch(connection,server,world,epoch);
+                    connection.commit();
                     flush();
+                    if(!lastIssue.isEmpty())DebugLog.log("[ApocBR][NPCStore] connection restored; scope ownership verified");
+                    healthy=true;
                     if(System.nanoTime()>=nextProfiles){
                         var configuration=readProfiles(connection);var dialogues=ApocBRNpcDialogues.read(connection);
                         var labels=ApocBRNpcDialogues.labels(connection);
@@ -132,11 +132,15 @@ public final class ApocBRNpcStore {
                 } catch(InterruptedException interrupted){if(!stopping)Thread.currentThread().interrupt();break;}
                 catch(SQLException|RuntimeException failure) {
                     healthy=false;
-                    String issue=failure instanceof SQLException sql?"SQLSTATE="+sql.getSQLState():failure.getClass().getSimpleName();
+                    String issue=switch(failure){
+                        case ScopeOwnershipLost lost -> "SQLSTATE=55000; scope epoch changed or is missing; reload required";
+                        case ScopeLockBusy busy -> "SQLSTATE=55P03; scope lock still held; retrying";
+                        case SQLException sql -> "SQLSTATE="+sql.getSQLState();
+                        default -> failure.getClass().getSimpleName();
+                    };
                     if(!issue.equals(lastIssue)){DebugLog.log("[ApocBR][NPCStore] worker unavailable "+issue);lastIssue=issue;}
                     closeConnection();
-                    // Reconnect only under the same epoch. A superseding owner requires a restart/reload.
-                    if(initialized&&failure instanceof SQLException sql&&"55000".equals(sql.getSQLState()))break;
+                    if(failure instanceof ScopeOwnershipLost)break;
                     try{Thread.sleep(5000);}catch(InterruptedException interrupted){break;}
                 }
             }
@@ -147,25 +151,64 @@ public final class ApocBRNpcStore {
         });
     }
     private void connect()throws SQLException {
-        connection=cloud.apocalipse.pz.agent.features.postgres.PostgresRuntime.borrowBackground(Connection.TRANSACTION_REPEATABLE_READ);
-        try(var s=statement(connection,"SELECT pg_try_advisory_lock(hashtext(?),hashtext(?))","npc-engine:"+server,world);var r=s.executeQuery()){
-            if(!r.next()||!r.getBoolean(1))throw new SQLException("NPC scope already owned","55000");locked=true;
-        }
-        if(initialized) {
-            try(var s=statement(connection,"SELECT epoch FROM npc_engine.scope WHERE server_key=? AND world=?",server,world);var r=s.executeQuery()) {
-                if(!r.next()||r.getLong(1)!=epoch)throw new SQLException("NPC ownership superseded","55000");
-            }
-        } else {
+        connection=PostgresRuntime.openNpcScopeSession();
+        configureScopeTimeouts(connection);
+        boolean acquired=tryScopeLock(connection,server,world);
+        confirmScope(connection,server,world,acquired,initialized?epoch:null);
+        if(!initialized) {
             try(var s=statement(connection,"INSERT INTO npc_engine.scope(server_key,world,epoch) VALUES(?,?,1) ON CONFLICT(server_key,world) DO UPDATE SET epoch=npc_engine.scope.epoch+1 RETURNING epoch",server,world);var r=s.executeQuery()){r.next();epoch=r.getLong(1);}
             materializeServerSpawns(connection,server,world);
             if(bootstrap!=null)insertDefinition(connection,server,world,bootstrap,true);
         }
         connection.commit();
     }
+    static void configureScopeTimeouts(Connection connection) throws SQLException {
+        // The worker normally checks the epoch every second. If a network drop
+        // hides the disconnect from PostgreSQL, let the backend release the lock itself.
+        try (var settings=statement(connection, """
+            SELECT set_config('idle_session_timeout', '15s', false),
+                   set_config('idle_in_transaction_session_timeout', '15s', false)
+            """)) {
+            settings.execute();
+        }
+        // Make both settings effective before a lock can be acquired.
+        connection.commit();
+    }
+
+    static boolean tryScopeLock(Connection connection,String server,String world)throws SQLException {
+        try(var s=statement(connection,"SELECT pg_try_advisory_lock(hashtext(?),hashtext(?))","npc-engine:"+server,world);var r=s.executeQuery()){
+            if(!r.next())throw new SQLException("NPC scope lock returned no result","08006");
+            return r.getBoolean(1);
+        }
+    }
+
+    static void confirmScope(Connection connection,String server,String world,boolean lockAcquired,Long expectedEpoch)throws SQLException {
+        // A session advisory lock survives commit. Read the fence from a new snapshot
+        // so a preceding owner can never be missed by the lock query's snapshot.
+        connection.commit();
+        if(expectedEpoch!=null)verifyEpoch(connection,server,world,expectedEpoch);
+        if(!lockAcquired)throw new ScopeLockBusy();
+    }
+
+    private static void verifyEpoch(Connection connection,String server,String world,long expected)throws SQLException {
+        try(var s=statement(connection,"SELECT epoch FROM npc_engine.scope WHERE server_key=? AND world=?",server,world);var r=s.executeQuery()){
+            if(!r.next()||r.getLong(1)!=expected)throw new ScopeOwnershipLost();
+        }
+    }
+
+    private static final class ScopeLockBusy extends SQLException {
+        ScopeLockBusy(){super("NPC scope lock still held","55P03");}
+    }
+
+    static final class ScopeOwnershipLost extends SQLException {
+        ScopeOwnershipLost(){super("NPC scope epoch changed or is missing","55000");}
+    }
+
     private void closeConnection() {
-        if(connection==null)return;
-        try{connection.rollback();if(locked)try(var s=statement(connection,"SELECT pg_advisory_unlock(hashtext(?),hashtext(?))","npc-engine:"+server,world)){s.execute();}connection.commit();}catch(SQLException ignored){}
-        try{connection.close();}catch(SQLException ignored){}connection=null;locked=false;
+        var session=connection;
+        connection=null;
+        // A physical close releases session locks and rolls back open transactions.
+        if(session!=null)try{session.close();}catch(SQLException ignored){}
     }
     private void flush() {
         ApocBRNpcSpeech.flush(speechMemory,server,world,epoch);

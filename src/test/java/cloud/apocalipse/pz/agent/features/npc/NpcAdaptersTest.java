@@ -69,6 +69,34 @@ public class NpcAdaptersTest {
         assertFalse(actor.isAimAtFloor());
     }
 
+    private void checkBiteReactionExpiry() throws Exception {
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        var unsafe = (sun.misc.Unsafe) field.get(null);
+        var actor = (zombie.characters.IsoPlayer) unsafe.allocateInstance(zombie.characters.IsoPlayer.class);
+        var reaction = new ServerHumanBiteReaction();
+        long now = 2_000_000_000L;
+
+        actor.setHitReaction("Bite");
+        reaction.begin(actor.getHitReaction(), now);
+        reaction.expire(actor, false, now + ServerHumanBiteReaction.HOLD_NANOS - 1);
+        assertEquals("Bite", actor.getHitReaction());
+        reaction.expire(actor, false, now + ServerHumanBiteReaction.HOLD_NANOS);
+        assertEquals("", actor.getHitReaction());
+
+        actor.setHitReaction("Bite");
+        reaction.begin(actor.getHitReaction(), now);
+        actor.setHitReaction("Shot");
+        reaction.expire(actor, false, now + ServerHumanBiteReaction.HOLD_NANOS);
+        assertEquals("Shot", actor.getHitReaction());
+
+        actor.setHitReaction("EndDeath");
+        actor.setDeathDragDown(true);
+        reaction.begin(actor.getHitReaction(), now);
+        reaction.expire(actor, true, now + ServerHumanBiteReaction.HOLD_NANOS);
+        assertEquals("EndDeath", actor.getHitReaction());
+    }
+
     private void checkRestoredSeatClassification() {
         var seatSprite = new IsoSprite();
         seatSprite.getProperties().set(IsoFlagType.solidtrans);
@@ -158,6 +186,7 @@ public class NpcAdaptersTest {
         var fixture = new NpcAdaptersTest();
         if (args.length > 0 && args[0].equals("attack-presentation")) {
             fixture.checkAttackPresentation();
+            fixture.checkBiteReactionExpiry();
             return;
         }
         if (args.length > 0 && args[0].equals("restored-seat")) {

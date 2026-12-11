@@ -42,16 +42,26 @@ final class ServerHumanZombieVictims implements ZombieVictimPort {
         boolean hit=body.AddRandomDamageFromZombie(attacker,reaction,-1);
         body.calculateOverallHealth();
         float loss=Math.clamp((before-body.getOverallBodyHealth())/100F,0,1);
-        if(loss>0&&human.healing!=null)human.healing.hurt(System.nanoTime());
+        if(loss>0&&human.healing!=null)human.healing.hurt(now);
         human.physiology.importNativeDamage(loss,legBefore);
         if(!human.player.isDeathDragDown()&&ServerZombieController.getInstance().legacyDragDown(current,attacker)){
             human.player.setHitReaction("EndDeath");
             human.player.setDeathDragDown(true);
         }
-        if(human.player.isDeathDragDown())human.state.dispatch(new cloud.apocalipse.pz.agent.features.npc.state.HumanMutation.Kill());
+        boolean dragDown=human.player.isDeathDragDown();
+        if(dragDown)human.state.dispatch(new cloud.apocalipse.pz.agent.features.npc.state.HumanMutation.Kill());
         human.physiology.project();
-        if(loss>0)human.speech.damage(null,loss,null,System.nanoTime());
-        String outcome = hit ? "native_damage=" + loss : "defended";
+        String appliedReaction=human.player.getHitReaction();
+        if(appliedReaction!=null&&!appliedReaction.isEmpty()&&!human.state.snapshot().dead())
+            human.biteReaction.begin(appliedReaction,now);
+        boolean damageCommitted=hit||dragDown;
+        if(damageCommitted){
+            String presentation=appliedReaction==null||appliedReaction.isEmpty()?"Bite":appliedReaction;
+            attacker.setAttackDidDamage(true);
+            ServerHumanTransport.bite(human,attacker,presentation);
+        }
+        if(loss>0)human.speech.damage(null,loss,null,now);
+        String outcome = damageCommitted ? "native_damage=" + loss : "defended";
         traceStrike(human, attacker, reaction, outcome);
         return outcome;
     }

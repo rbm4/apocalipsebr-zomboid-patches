@@ -140,7 +140,14 @@ final class ServerHumanSeating implements HumanSeating {
                 var points=new ArrayList<Position>();points.add(recovery.exit());points.add(recovery.approach());
                 for(String side:List.of("Front","Left","Right")){var alternative=geometry.resolve(recovery.target(),side,now);if(alternative!=null)points.add(alternative.exit());}
                 for(var point:points)if(geometry.free(point)&&geometry.passage(current(),point)&&geometry.bodies(current(),point)){
-                    position(point);recovery=null;furniture.release(human);ServerHumanTransport.movement(human);break;
+                    position(point);
+                    human.player.setCurrentSquare(human.movement.square(human.player.getXi(),human.player.getYi()));
+                    human.rememberPost();
+                    recovery=null;
+                    furniture.release(human);
+                    HumanLog.log(HumanLog.Level.DEBUG,()->"seat recovery exited key="+human.definition.key()+"; to="+point);
+                    ServerHumanTransport.movement(human);
+                    break;
                 }
             }
         }

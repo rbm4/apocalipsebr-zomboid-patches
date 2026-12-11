@@ -371,6 +371,15 @@ reachable, unexpired windups missing from vanilla's crowd count. The count
 honors vanilla drag-down settings, crawler eligibility, strength thresholds,
 and distance. The existing authoritative death path handles the result.
 
+The native attack collision event commits NPC bite damage on the server.
+After a damaging bite or drag-down, the server sends the stock
+`ZombieHitPlayer` packet to the NPC's relevant viewers. The client uses the
+packet for its hit reaction and does not apply server body damage. A
+nonfatal server bite reaction expires after 750 ms because a detached body
+does not run the player animation state that normally clears it. This lets
+an interrupted seat exit retry its normal geometry and occupancy checks.
+Drag-down and a newer, different reaction retain their own state.
+
 Combat spacing samples a 200–500 ms response delay. A nearby secondary
 threat can schedule a retreat without waiting on the ordinary spacing timer.
 If that threat clears before the response, the pending retreat is canceled.
@@ -517,7 +526,21 @@ different agent builds.
 
 ## NPC persistence
 
-The five relocated `ApocBRNpc*` adapters hydrate profiles, instances, dialogues, relationships, speech and mortality through `PostgresRuntime.borrowBackground()`. Capture/application and JDBC remain separate. The store retains its scope advisory-lock connection and epoch fencing. Persistence requires at least three shared pool leases; the retained session must not consume the entire pool. This minimum is not a throughput sizing recommendation for all services.
+The store hydrates profiles, instances, dialogues, relationships, speech and
+mortality on a dedicated PostgreSQL session that holds the scope advisory lock.
+Journal replay uses the shared query pool. Capture/application and JDBC remain
+separate. Before acquiring the lock, the store sets PostgreSQL's idle session
+and idle-in-transaction timeouts to 15 seconds on that session. The worker
+normally verifies its epoch every second. If a connection drops without
+PostgreSQL seeing it close, the timeout releases the orphaned session's lock
+after it stops issuing SQL. This uses PostgreSQL 14 or newer.
+
+After losing its connection, the store retries acquisition every five seconds
+while the lock remains held and the epoch is unchanged. NPC activity resumes
+once the journal is reachable and the worker reacquires the same epoch.
+A changed or missing epoch stops the old worker and requires an NPC runtime
+reload. This keeps the old worker from resuming with stale actors or
+checkpoints. NPC persistence requires at least three shared pool leases.
 
 `features.postgres.NpcPersistence` owns a server/world-scoped durable journal and replay worker. Startup replay precedes store admission. Pending checkpoint/flag/relationship/speech values are removed only after durable journal capture. Receipt claim and SQL writes share a PostgreSQL transaction; acknowledgement follows commit. Unknown operations remain unacknowledged. Unhealthy persistence pauses activity/mutations. Store shutdown precedes journal shutdown and both precede shared-pool release.
 
