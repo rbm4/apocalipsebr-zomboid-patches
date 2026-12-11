@@ -22,6 +22,7 @@ import zombie.network.GameServer;
 import zombie.network.PacketTypes.PacketType;
 import zombie.network.ServerMap;
 import zombie.network.packets.character.ZombieListPacket;
+import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieAuthorityPackets;
 import zombie.network.statistics.data.NetworkStatistic;
 import zombie.popman.NetworkZombieManager;
 import zombie.popman.NetworkZombiePacker;
@@ -124,6 +125,13 @@ final class ZombieSendRuntime {
             session.relays.removeIf(zombie -> !relevant(connection, zombie));
             enqueueRelevant(session, serverRelays);
             enqueueRelevant(session, relays);
+            try {
+                updateAuthority(packer, session);
+            } catch (RuntimeException failure) {
+                session.forceAuth = true;
+                System.err.println("[ApocBR-Agent][ZombieSend] Authorization failed: " + failure);
+                continue;
+            }
             if (!workers.reserve(session.lane)) {
                 OptimizationTelemetry.count(OptimizationTelemetry.Counter.ZOMBIE_SEND_BACKPRESSURE);
                 continue;
@@ -206,6 +214,27 @@ final class ZombieSendRuntime {
         session.forceSync = true;
     }
 
+    private static void updateAuthority(NetworkZombiePacker packer, Session session) {
+        UdpConnection connection = session.connection;
+        var auth = (ZombieListPacket) connection.getPacket(PacketType.ZombieList);
+        int hash = NetworkZombieManager.getInstance().getZombieAuth(connection, auth);
+        boolean changed = session.forceAuth || connection.getZombieListHash() != hash;
+        if (changed || !auth.zombiesAuth.isEmpty() && connection.zombieListRefresh.Check()) {
+            ZombieAuthorityPackets.sendList(connection, auth, hash);
+            session.forceAuth = false;
+        }
+        if (!changed) return;
+        var pending = packer.zombiesRequest.getNetworkZombie(connection).zombies;
+        synchronized (pending) {
+            Set<IsoZombie> queued = Collections.newSetFromMap(new IdentityHashMap<>());
+            queued.addAll(pending);
+            for (short id : auth.zombiesAuth) {
+                IsoZombie zombie = ServerMap.instance.zombieMap.get(id);
+                if (zombie != null && zombie.onlineId == id && queued.add(zombie)) pending.add(zombie);
+            }
+        }
+    }
+
     private boolean capture(NetworkZombiePacker packer, Session session,
             Set<zombie.network.IConnection> extra, UpdateLimit reliableLimiter) {
         UdpConnection connection = session.connection;
@@ -219,16 +248,6 @@ final class ZombieSendRuntime {
                 writer.putShort(id);
             }
             messages.add(finish(PacketType.ZombieDeleteOnClient));
-        }
-
-        ZombieListPacket auth = (ZombieListPacket) connection.getPacket(PacketType.ZombieList);
-        int hash = NetworkZombieManager.getInstance().getZombieAuth(connection, auth);
-        boolean hashChanged = session.forceAuth || connection.getZombieListHash() != hash;
-        boolean sendAuth = hashChanged || !auth.zombiesAuth.isEmpty() && connection.zombieListRefresh.Check();
-        if (sendAuth) {
-            begin(PacketType.ZombieList);
-            auth.write(writer);
-            messages.add(finish(PacketType.ZombieList));
         }
 
         var pending = packer.zombiesRequest.getNetworkZombie(connection).zombies;
@@ -249,21 +268,6 @@ final class ZombieSendRuntime {
                 }
                 if (relevant(connection, relay) && selected.add(relay)) {
                     retry.add(new Request(relay, relay.onlineId));
-                }
-            }
-            if (hashChanged) {
-                Set<IsoZombie> deferred = Collections.newSetFromMap(new IdentityHashMap<>());
-                deferred.addAll(pending);
-                for (short id : auth.zombiesAuth) {
-                    IsoZombie zombie = ServerMap.instance.zombieMap.get(id);
-                    if (zombie != null && zombie.onlineId == id && !selected.contains(zombie)) {
-                        if (selected.size() == MAX_ZOMBIES) {
-                            if (deferred.add(zombie)) pending.add(zombie);
-                        } else {
-                            selected.add(zombie);
-                            retry.add(new Request(zombie, id));
-                        }
-                    }
                 }
             }
         }
@@ -301,11 +305,6 @@ final class ZombieSendRuntime {
         workers.submit(session.lane, messages);
         session.deletions.clear();
         session.relays.removeAll(selected);
-        session.forceAuth = false;
-        if (sendAuth) {
-            connection.setZombieListHash(hash);
-            connection.zombieListRefresh.Reset();
-        }
         if (sendSync) {
             extra.remove(connection);
             session.forceSync = false;
@@ -338,7 +337,8 @@ final class ZombieSendRuntime {
     private static boolean relevant(UdpConnection connection, IsoZombie zombie) {
         if (zombie.onlineId == -1 || ServerMap.instance.zombieMap.get(zombie.onlineId) != zombie) return false;
         var owner = zombie.getOwner();
-        if (owner == connection || owner == null && !NpcZombieHooks.ownsServerRelay(zombie)) return false;
+        if (owner == connection && !NpcZombieHooks.awaitingOwnerUpdate(zombie)
+            || owner == null && !NpcZombieHooks.ownsServerRelay(zombie)) return false;
         return connection.RelevantTo(zombie.getX(), zombie.getY(), (connection.getRelevantRange() - 2) * 10);
     }
 

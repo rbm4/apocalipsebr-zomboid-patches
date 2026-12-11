@@ -8,6 +8,7 @@ import java.util.List;
 import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieVictimPort.Victim;
 import cloud.apocalipse.pz.agent.features.npc.HumanLog;
 import zombie.characters.IsoZombie;
+import zombie.core.raknet.UdpConnection;
 import zombie.characters.IsoGameCharacter;
 import zombie.core.skinnedmodel.advancedanimation.AnimationVariableSource;
 import zombie.debug.DebugOptions;
@@ -35,6 +36,7 @@ public final class ServerZombieController {
         final short id;
         final int instance;
         long nextRelay;
+        UdpConnection authorizedOwner;
 
         Handoff(IsoZombie zombie, long now) {
             id = zombie.onlineId;
@@ -153,7 +155,8 @@ public final class ServerZombieController {
         for(var candidate:candidates)if(candidate.z()==zombie.getZi()
             && Math.hypot(candidate.x()-zombie.getX(),candidate.y()-zombie.getY())<12){nearby=true;break;}
         if(!nearby)return false;
-        if(sessions.size()>=MAX_SESSIONS)return rejected(zombie,"session_limit",stamp);
+        if(sessions.size()+handoffs.size()>=MAX_SESSIONS&&!handoffs.containsKey(zombie))
+            return rejected(zombie,"session_limit",stamp);
         var motion=observations.get(zombie);
         if(motion!=null && motion.instance==zombie.getID() && motion.id==zombie.onlineId && stamp<motion.blockedUntil)
             return rejected(zombie,"reaction_or_release_cooldown",stamp);
@@ -225,6 +228,12 @@ public final class ServerZombieController {
     /** Observe accepted owner packets only; use real positions rather than predicted goals. */
     public void received(IsoZombie zombie,ZombiePacket packet){
         if(controls(zombie))return;
+        var handoff = handoffs.get(zombie);
+        if (handoff != null && handoff.live(zombie) && handoff.authorizedOwner != null
+            && handoff.authorizedOwner == zombie.getOwner()) {
+            handoffs.remove(zombie);
+            logHandoff(zombie, handoff, "first_owner_update_accepted");
+        }
         boolean nearby=false;
         for(var candidate:targets)if(candidate.z()==packet.realZ
             && Math.hypot(candidate.x()-packet.realX,candidate.y()-packet.realY)<24){nearby=true;break;}
@@ -288,7 +297,7 @@ public final class ServerZombieController {
         if(ServerMap.instance.zombieMap.get(zombie.onlineId)==zombie){
             if (!reason.equals("shutdown")) {
                 var handoff = new Handoff(zombie, stamp);
-                if (handoff.live(zombie) && zombie.getOwner() == null) {
+                if (handoff.live(zombie)) {
                     handoffs.put(zombie, handoff);
                     logHandoff(zombie, handoff, "waiting_for_owner");
                 }
@@ -303,14 +312,35 @@ public final class ServerZombieController {
     }
     public boolean relayingHandoff(IsoZombie zombie) {
         var handoff = handoffs.get(zombie);
-        return handoff != null && handoff.live(zombie) && zombie.getOwner() == null;
+        return handoff != null && handoff.live(zombie);
+    }
+
+    public void ownerChanged(IsoZombie zombie) {
+        var handoff = handoffs.get(zombie);
+        if (handoff == null) return;
+        handoff.authorizedOwner = null;
+        handoff.nextRelay = 0;
+        logHandoff(zombie, handoff, zombie.getOwner() == null ? "waiting_for_owner" : "vanilla_owner_assigned");
+    }
+
+    public void authorizationSubmitted(UdpConnection owner, java.util.List<Short> ids) {
+        if (handoffs.isEmpty()) return;
+        for (short id : ids) {
+            var zombie = ServerMap.instance.zombieMap.get(id);
+            var handoff = handoffs.get(zombie);
+            if (handoff != null && handoff.live(zombie) && zombie.getOwner() == owner
+                && handoff.authorizedOwner != owner) {
+                handoff.authorizedOwner = owner;
+                logHandoff(zombie, handoff, "authorization_submitted");
+            }
+        }
     }
 
     public void addRelays(java.util.Collection<IsoZombie> output){
         for(var entry:sessions.entrySet())if(controls(entry.getKey()) && entry.getValue().relayDue(now))output.add(entry.getKey());
 
-        // The registry bounds this set to live former NPC subjects. An unowned
-        // zombie can need the relay indefinitely, so timeout alone never drops it.
+        // Keep live subjects visible until the currently authorized owner sends
+        // an update that the original server accepts.
         var iterator = handoffs.entrySet().iterator();
         while (iterator.hasNext()) {
             var entry = iterator.next();
@@ -319,9 +349,6 @@ public final class ServerZombieController {
             if (!handoff.live(zombie)) {
                 iterator.remove();
                 logHandoff(zombie, handoff, "body_removed_or_dead");
-            } else if (zombie.getOwner() != null) {
-                iterator.remove();
-                logHandoff(zombie, handoff, "vanilla_owner_assigned");
             } else if (now >= handoff.nextRelay) {
                 output.add(zombie);
                 handoff.nextRelay = now + HANDOFF_RELAY_NANOS;
@@ -330,6 +357,7 @@ public final class ServerZombieController {
     }
 
     private static void logHandoff(IsoZombie zombie, Handoff handoff, String phase) {
+        ZombieHandoffTrace.server(zombie, phase);
         HumanLog.log(HumanLog.Level.DEBUG, () -> "zombie handoff id=" + handoff.id
             + "; instance=" + handoff.instance + "; phase=" + phase + "; currentId=" + zombie.onlineId
             + "; registered=" + (ServerMap.instance.zombieMap.get(handoff.id) == zombie)

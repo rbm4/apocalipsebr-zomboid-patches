@@ -30,6 +30,23 @@ public final class NpcZombieHooks {
     public static boolean move(Object object,Object owner){
         return ServerHumanFactory.ready()&&owner!=null&&controlled((IsoZombie)object);
     }
+    public static Object ownerBeforeMove(Object character) {
+        return GameServer.server && ServerHumanFactory.ready() ? ((IsoZombie) character).getOwner() : null;
+    }
+    public static void ownershipChanged(Object character, Object previousOwner) {
+        var zombie = (IsoZombie) character;
+        var previous = (UdpConnection) previousOwner;
+        if (!GameServer.server || !ServerHumanFactory.ready() || previous == zombie.getOwner()) return;
+        ServerZombieController.getInstance().ownerChanged(zombie);
+        if (previous != null && (awaitingOwnerUpdate(zombie) || zombie.getOwner() == null && controlled(zombie))) {
+            if (ZombieAuthorityPackets.revoke(previous)) {
+                ZombieHandoffTrace.server(zombie, "revocation_submitted");
+            }
+        }
+    }
+    public static boolean awaitingOwnerUpdate(IsoZombie zombie) {
+        return ServerHumanFactory.ready() && ServerZombieController.getInstance().relayingHandoff(zombie);
+    }
     private static boolean controlled(IsoZombie z){return ServerZombieController.getInstance().controls(z)||ServerCorpseDragAuthority.controls(z);}
     public static void beginFrame(){
         relays=List.of();if(ServerHumanFactory.ready())ServerZombieController.getInstance().beginFrame();
@@ -47,8 +64,10 @@ public final class NpcZombieHooks {
             || ServerZombieController.getInstance().relayingHandoff(zombie));
     }
 
-    public static void received(Object packer,Object zombie){
-        if(ServerHumanFactory.ready())ServerZombieController.getInstance().received((IsoZombie)zombie,(ZombiePacket)NpcNativeAccess.get(packer,"packet"));
+    public static void received(Object character){
+        if (!ServerHumanFactory.ready()) return;
+        var zombie = (IsoZombie) character;
+        ServerZombieController.getInstance().received(zombie, zombie.zombiePacket);
     }
     public static void prepare(Object packet,Object object){
         if(!ServerHumanFactory.ready())return;
@@ -62,7 +81,7 @@ public final class NpcZombieHooks {
         var ids=(Map<UdpConnection,List<Short>>)NpcNativeAccess.get(packer,"zombiesToSend");
         for(var z:relays){
             if(packet.sendQueue.size()>=300)break;
-            if(!ownsServerRelay(z)||z.onlineId==-1||z.getOwner()==connection||packet.sendQueue.contains(z)
+            if(!ownsServerRelay(z)||z.onlineId==-1||z.getOwner()==connection&&!awaitingOwnerUpdate(z)||packet.sendQueue.contains(z)
                 ||!connection.RelevantTo(z.getX(),z.getY(),(connection.getRelevantRange()-2)*10))continue;
             z.zombiePacket.set(z);prepare(z.zombiePacket,z);packet.sendQueue.add(z);
             ids.computeIfAbsent(connection,k->new ArrayList<>()).add(z.getOnlineID());z.zombiePacketUpdated=false;count++;

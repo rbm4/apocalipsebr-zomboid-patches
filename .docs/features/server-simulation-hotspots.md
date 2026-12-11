@@ -112,6 +112,13 @@ packet header and payload before the worker is scheduled. The worker receives
 bytes and a captured peer/GUID, and calls the original JAR's `SendRaw` with
 its own direct buffer. The worker never prepares a native zombie packet.
 
+The asynchronous sender submits native `ZombieList` authorization lists on a
+reliable ordered channel from the simulation thread. With NPC actors enabled,
+the synchronous sender uses the same channel. When the NPC engine takes over a
+client-owned zombie, the previous connection immediately receives its
+updated full list immediately, including an empty revocation. This control
+packet bypasses worker admission, and a later grant follows it in order.
+
 The owner drains completions, accounts for attempted packets, and restores
 still-current requests and retained deletions after failure. Disconnect
 invalidates the connection's lane. `UdpEngine.Shutdown()` waits for the
@@ -122,10 +129,12 @@ The separate legacy all-zombie per-frame bookkeeping and demand-driven packet
 field cache remain outside this port.
 
 After releasing an NPC encounter, the server relays a live, registered zombie
-every 200 ms until vanilla assigns a connection owner. A temporarily missing
-square does not cancel the handoff. The old ID and incarnation must still
+every 200 ms through owner assignment. It stops after vanilla accepts an
+update from that owner following authorization submission. The new owner can
+receive movement during this interval. The ID and incarnation must still
 match, and death, registry removal, reacquisition and world shutdown end
-the relay. Vanilla remains responsible for assigning the owner.
+the relay. A different owner invalidates the previous grant. Vanilla assigns
+owners and validates their updates.
 
 `ZombieWorldRemovalModule` intercepts the registered ID removal inside
 `IsoZombie.removeFromWorld()` and queues the native `ZombieDeleteOnClient`
@@ -136,16 +145,25 @@ normal death packet path because the client needs its zombie to construct
 the corpse.
 
 With `-Dapocbr.npc.logLevel=DEBUG`, `zombie handoff` shows whether the relay
-waited for an owner, handed off to vanilla, was reacquired or lost the live
-body. `zombie world removal` reports the original ID, incarnation, position
+waited for an owner, submitted an authorization, accepted its first update,
+was reacquired or lost the live body. For a connected-client trace, set
+`-Dapocbr.npc.zombieHandoffTrace=true` on both JVMs with the NPC module enabled.
+Match the wire zombie ID across both logs. Instance IDs are local to each
+process. The trace shows server revocation and grant submission, client
+receipt and local/remote transition, the first owner update encoded, and
+native server acceptance. The stock packet carries no ownership generation.
+
+`zombie world removal` reports the original ID, incarnation, position
 and whether the delete was queued, already pending, or handled by corpse
 conversion. The release log includes registry membership, square presence,
 death and health.
 
-Run `./tools/Test-OptimizationAgent.ps1 -ZombieRelayOnly` to check the
-transformed original packer, retry and handoff. The fixture runs the original
-zombie removal method and captures the native relay and deletion packets
-without connecting a live client.
+Run `./tools/Test-OptimizationAgent.ps1 -ZombieRelayOnly` to check both modes
+of the transformed original packer, async retry and handoff. The fixture captures the
+native relay, deletion and authorization packets, replays client ownership
+transitions, and checks server rejection of the wrong owner before accepting
+the correct owner. It runs the original methods with a recording transport.
+Live delivery and rendered playback use the connected-client trace.
 
 ## On-demand entity bucket removal positions
 

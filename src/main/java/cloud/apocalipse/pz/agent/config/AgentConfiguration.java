@@ -248,6 +248,12 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     public static final String NPC_ARG_APOCBR_NPC_ZOMBIECONTROL = "apocbr.npc.zombieControl";
     /** NPC encounters: {@code -Dapocbr.npc.zombieControl.nativeSimulation=false} selects the previous movement driver. */
     public static final String NPC_NATIVE_ZOMBIE_SIMULATION = "apocbr.npc.zombieControl.nativeSimulation";
+    /** NPC zombie authority: {@code -Dapocbr.npc.zombieHandoffTrace=true} traces the transfer on servers and agent-equipped clients. */
+    public static final String NPC_ZOMBIE_HANDOFF_TRACE = "apocbr.npc.zombieHandoffTrace";
+
+    public static boolean npcZombieHandoffTrace() {
+        return Boolean.parseBoolean(systemProperty(NPC_ZOMBIE_HANDOFF_TRACE, "false"));
+    }
     /** Human NPC locomotion: {@code -Dapocbr.npc.nativeHumanStride=false} selects fixed-speed route movement. */
     public static final String NPC_NATIVE_HUMAN_STRIDE = "apocbr.npc.nativeHumanStride";
     public static boolean booleanProperty(String name) { return Boolean.parseBoolean(systemProperty(name, "true")); }

@@ -1,6 +1,8 @@
 package cloud.apocalipse.pz.agent.features.npc;
 
 import net.bytebuddy.asm.Advice;
+import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieHandoffTrace;
+import java.util.Set;
 import net.bytebuddy.implementation.bytecode.assign.Assigner;
 
 public final class NpcZombieAdvice {
@@ -72,14 +74,44 @@ public final class NpcZombieAdvice {
         @Advice.OnMethodEnter(skipOn=Advice.OnNonDefaultValue.class) public static boolean enter(@Advice.Argument(0) Object z){return NpcZombieHooks.auth(z);}
     }
     public static class Move {
-        @Advice.OnMethodEnter(skipOn=Advice.OnNonDefaultValue.class) public static boolean enter(@Advice.Argument(0) Object z,@Advice.Argument(1) Object owner){return NpcZombieHooks.move(z,owner);}
+        @Advice.OnMethodEnter(skipOn=Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.Argument(0) Object zombie, @Advice.Argument(1) Object owner,
+                @Advice.Local("previousOwner") Object previous) {
+            previous = NpcZombieHooks.ownerBeforeMove(zombie);
+            return NpcZombieHooks.move(zombie,owner);
+        }
+        @Advice.OnMethodExit
+        public static void exit(@Advice.Argument(0) Object zombie, @Advice.Local("previousOwner") Object previous) {
+            NpcZombieHooks.ownershipChanged(zombie, previous);
+        }
     }
     public static class Frame {
         @Advice.OnMethodEnter public static void enter(){NpcZombieHooks.beginFrame();}
         @Advice.OnMethodExit public static void exit(){NpcZombieHooks.endFrame();}
     }
-    public static class Receive {
-        @Advice.OnMethodExit public static void exit(@Advice.This Object packer,@Advice.Argument(0) Object z){NpcZombieHooks.received(packer,z);}
+    public static class ClientAuthorization {
+        @Advice.OnMethodEnter public static void enter(@Advice.FieldValue("authoriseZombiesCurrent") Set<Short> current,
+                @Advice.FieldValue("authoriseZombiesLast") Set<Short> previous) {
+            ZombieHandoffTrace.authorization(current, previous);
+        }
+    }
+    public static class ClientLocal {
+        @Advice.OnMethodExit public static void exit(@Advice.Argument(0) Object zombie) {
+            ZombieHandoffTrace.becameLocal(zombie);
+        }
+    }
+    public static class ClientRemote {
+        @Advice.OnMethodExit public static void exit(@Advice.Argument(0) Object zombie) {
+            ZombieHandoffTrace.becameRemote(zombie);
+        }
+    }
+    public static class ClientUpload {
+        @Advice.OnMethodExit public static void exit(@Advice.FieldValue("id") short id) {
+            ZombieHandoffTrace.ownerUpdateEncoded(id);
+        }
+    }
+    public static class ClientReset {
+        @Advice.OnMethodExit public static void exit() { ZombieHandoffTrace.resetClient(); }
     }
     public static class Packet {
         @Advice.OnMethodExit public static void exit(@Advice.This Object packet,@Advice.Argument(0) Object z){NpcZombieHooks.prepare(packet,z);}

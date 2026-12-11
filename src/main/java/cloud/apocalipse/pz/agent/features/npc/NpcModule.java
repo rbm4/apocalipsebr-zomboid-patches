@@ -4,6 +4,9 @@ import cloud.apocalipse.pz.agent.AgentModule;
 import cloud.apocalipse.pz.agent.HookCheck;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration.NpcSettings;
+import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieAuthorityPackets;
+import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieHandoffTrace;
+import cloud.apocalipse.pz.agent.features.optimization.OptimizationVisitor;
 import java.util.List;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.agent.builder.AgentBuilder;
@@ -25,7 +28,8 @@ public final class NpcModule implements AgentModule {
         "zombie.popman.NetworkZombiePacker","zombie.network.packets.character.ZombiePacket","zombie.characters.IsoGameCharacter",
         "zombie.network.packets.hit.PlayerHitPlayerPacket","zombie.network.packets.hit.PlayerHitPacket",
         "zombie.network.packets.hit.HitCharacter","zombie.network.fields.hit.Hit","zombie.characters.BodyDamage.BodyPart","zombie.iso.IsoWorld","zombie.network.ServerMap$ServerCell",
-        "zombie.MovingObjectUpdateScheduler","zombie.characters.IsoZombie","zombie.ai.states.AttackState","zombie.ai.states.LungeState");
+        "zombie.MovingObjectUpdateScheduler","zombie.characters.IsoZombie","zombie.ai.states.AttackState","zombie.ai.states.LungeState",
+        "zombie.popman.NetworkZombieSimulator");
     @Override public String name() { return "npc-engine"; }
     @Override public String disabledReason() {
         if (settings == null) throw new IllegalStateException("NPC module not initialized");
@@ -57,6 +61,20 @@ public final class NpcModule implements AgentModule {
             for(String target:ACTOR_TARGETS.subList(5,11))
                 checks.add(new HookCheck("npc-trade-"+target.substring(target.lastIndexOf('.')+1),target,"processServer",hooks,"trade",false));
             String zombies=NpcZombieHooks.class.getName(),combat=NpcCombatHooks.class.getName();
+            checks.add(new HookCheck("npc-reliable-zombie-authorization","zombie.popman.NetworkZombiePacker",
+                "postupdate",ZombieAuthorityPackets.class.getName(),"sendAuth",false));
+            checks.add(new HookCheck("npc-zombie-ownership-change","zombie.popman.NetworkZombieManager",
+                "moveZombie",zombies,"ownershipChanged",false));
+            if (AgentConfiguration.npcZombieHandoffTrace()) {
+                String trace = ZombieHandoffTrace.class.getName();
+                String simulator = "zombie.popman.NetworkZombieSimulator";
+                checks.add(new HookCheck("npc-client-zombie-auth",simulator,"added",trace,"authorization",false));
+                checks.add(new HookCheck("npc-client-zombie-local",simulator,"becomeLocal",trace,"becameLocal",false));
+                checks.add(new HookCheck("npc-client-zombie-remote",simulator,"becomeRemote",trace,"becameRemote",false));
+                checks.add(new HookCheck("npc-client-zombie-reset",simulator,"reset",trace,"resetClient",false));
+                checks.add(new HookCheck("npc-client-zombie-upload","zombie.network.packets.character.ZombiePacket",
+                    "write",trace,"ownerUpdateEncoded",false));
+            }
             checks.add(new HookCheck("npc-zombie-ambient-vision","zombie.characters.IsoZombie",
                 "updateVisionRadius",zombies,"usesAmbientVisionLight",false));
             String[][] contracts={
@@ -64,7 +82,7 @@ public final class NpcModule implements AgentModule {
                 {"zombie.popman.NetworkZombieManager","moveZombie",zombies,"move"},
                 {"zombie.popman.NetworkZombiePacker","updateAuth",zombies,"beginFrame"},
                 {"zombie.popman.NetworkZombiePacker","updateAuth",zombies,"endFrame"},
-                {"zombie.popman.NetworkZombiePacker","applyZombie",zombies,"received"},
+                {"zombie.popman.NetworkZombiePacker","parseZombie",zombies,"received"},
                 {"zombie.popman.NetworkZombiePacker","getZombieData",zombies,"append"},
                 {"zombie.network.packets.character.ZombiePacket","set",zombies,"prepare"},
                 {"zombie.characters.IsoGameCharacter","hitConsequences",zombies,"hit"},
@@ -175,10 +193,22 @@ public final class NpcModule implements AgentModule {
                 .visit(Advice.to(NpcZombieAdvice.Auth.class).on(named("updateAuth").and(takesArguments(1))))
                 .visit(Advice.to(NpcZombieAdvice.Move.class).on(named("moveZombie").and(takesArguments(3))));
             case "zombie.popman.NetworkZombiePacker"->builder
+                .visit(OptimizationVisitor.method("postupdate","()V",NpcZombieAuthorityVisitor::new))
                 .visit(Advice.to(NpcZombieAdvice.Frame.class).on(named("updateAuth").and(takesArguments(0))))
-                .visit(Advice.to(NpcZombieAdvice.Receive.class).on(named("applyZombie").and(takesArguments(1))))
+                .visit(OptimizationVisitor.method("parseZombie","(Lzombie/core/network/ByteBufferReader;Lzombie/network/IConnection;)V",
+                    NpcZombieAuthorityVisitor::acceptedUpdate).writerFlags(net.bytebuddy.jar.asm.ClassWriter.COMPUTE_MAXS))
                 .visit(Advice.to(NpcZombieAdvice.Send.class).on(named("getZombieData").and(takesArguments(2))));
-            case "zombie.network.packets.character.ZombiePacket"->builder.visit(Advice.to(NpcZombieAdvice.Packet.class).on(named("set").and(takesArguments(1))));
+            case "zombie.network.packets.character.ZombiePacket"->{
+                var packet=builder.visit(Advice.to(NpcZombieAdvice.Packet.class).on(named("set").and(takesArguments(1))));
+                yield AgentConfiguration.npcZombieHandoffTrace() ? packet.visit(Advice.to(NpcZombieAdvice.ClientUpload.class)
+                    .on(named("write").and(hasDescriptor("(Lzombie/core/network/ByteBufferWriter;)V")))) : packet;
+            }
+            case "zombie.popman.NetworkZombieSimulator"-> AgentConfiguration.npcZombieHandoffTrace() ? builder
+                .visit(Advice.to(NpcZombieAdvice.ClientAuthorization.class).on(named("added").and(hasDescriptor("()V"))))
+                .visit(Advice.to(NpcZombieAdvice.ClientLocal.class).on(named("becomeLocal").and(hasDescriptor("(Lzombie/characters/IsoZombie;)V"))))
+                .visit(Advice.to(NpcZombieAdvice.ClientRemote.class).on(named("becomeRemote").and(hasDescriptor("(Lzombie/characters/IsoZombie;)V"))))
+                .visit(Advice.to(NpcZombieAdvice.ClientReset.class).on(named("reset").and(hasDescriptor("()V"))))
+                : builder;
             case "zombie.characters.IsoGameCharacter"->builder
                 .visit(new NpcZombieVariableVisitor())
                 .visit(Advice.to(NpcZombieAdvice.Hit.class).on(named("hitConsequences").and(takesArguments(5))))
