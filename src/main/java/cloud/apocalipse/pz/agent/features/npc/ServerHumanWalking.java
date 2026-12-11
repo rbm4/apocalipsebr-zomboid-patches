@@ -6,6 +6,7 @@ import java.util.function.Predicate;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator.MotionStatus;
 import cloud.apocalipse.pz.agent.features.npc.movement.*;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile;
+import cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers.Pace;
 import cloud.apocalipse.pz.agent.features.npc.walking.*;
 import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
 import zombie.iso.SpriteDetails.IsoFlagType;
@@ -18,7 +19,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
     private boolean walkLocallyNext;
     private boolean returning;
     private long sequence;
-    private record Pending(MovementGrid scope,Tile start,Tile goal,int z,boolean partial,boolean hauling,long deadline) { }
+    private record Pending(MovementGrid scope,Tile start,Tile goal,int z,boolean partial,boolean hauling,Pace pace,long deadline) { }
     private Pending pending;
     private boolean submitted;
     private enum FloorPhase { ROUTE, APPROACH, STAIRS, FINISH }
@@ -117,7 +118,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
         } else if(request instanceof MovementRequest.Nearby nearby){
             if(nearby.destination().z()!=context.z())return false;
             scope=new VicinityGrid(recoveryGrid(context.current()),context.current(),new Tile(nearby.center().x(),nearby.center().y()),nearby.radius());
-            return navigate(scope,context.current(),new Tile(nearby.destination().x(),nearby.destination().y()),true,now);
+            return navigate(scope,context.current(),new Tile(nearby.destination().x(),nearby.destination().y()),true,Pace.WALK,now);
         } else {
             var objective = (MovementRequest.To)request;
             var destination = objective.destination();
@@ -132,7 +133,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
                 if(!assigned.walkable(context.current()))scope=recoveryGrid(context.current());
             }
             if(!objective.companions().isEmpty())scope=new CohesionGrid(scope,objective.companions());
-            return navigate(scope,context.current(),goal,objective.partialLeg(),now);
+            return navigate(scope,context.current(),goal,objective.partialLeg(),objective.pace(),now);
         }
         if (!human.movement.start(route, scope, now)) { finish(false); return false; }
         return true;
@@ -159,7 +160,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
         return true;
     }
 
-    private boolean navigate(MovementGrid scope,Tile start,Tile goal,boolean partial,long now){
+    private boolean navigate(MovementGrid scope,Tile start,Tile goal,boolean partial,Pace pace,long now){
         if(!scope.available()||!scope.walkable(start)){
             logRouteFailure(start,goal,"start_blocked",0);
             return false;
@@ -167,16 +168,16 @@ final class ServerHumanWalking implements WalkingPattern.World {
         if (human.planning != null) {
             boolean hauling = human.movement.dragging();
             long timeout = hauling ? 5_000_000_000L : 2_000_000_000L;
-            pending = new Pending(scope, start, goal, human.player.getZi(), partial, hauling, now + timeout);
+            pending = new Pending(scope, start, goal, human.player.getZi(), partial, hauling, pace, now + timeout);
             return true;
         }
         var search=DestinationRoutePlanner.search(scope,start,goal,partial);
-        return startPlannedLeg(scope,start,goal,search,now);
+        return startPlannedLeg(scope,start,goal,search,pace,now);
     }
 
-    private boolean startPlannedLeg(MovementGrid scope,Tile start,Tile goal,DestinationRoutePlanner.Search search,long now){
+    private boolean startPlannedLeg(MovementGrid scope,Tile start,Tile goal,DestinationRoutePlanner.Search search,Pace pace,long now){
         var route=search.route();
-        if(human.movement.start(route,scope,now))return true;
+        if(human.movement.start(route,scope,pace,now))return true;
         String reason=route.isEmpty()?search.outcome().name().toLowerCase(Locale.ROOT):"movement_start_rejected";
         logRouteFailure(start,goal,reason,route.size());
         return false;
@@ -246,7 +247,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
     private boolean startFloorLeg(Point goal,long now) {
         var context=context();
         var assigned=scope(floorRequest.slot());
-        return navigate(assigned==null?this:assigned,context.current(),new Tile(goal.x(),goal.y()),false,now);
+        return navigate(assigned==null?this:assigned,context.current(),new Tile(goal.x(),goal.y()),false,floorRequest.pace(),now);
     }
 
     /** Indoor routes may need a door interaction before or after the stairs.
@@ -346,7 +347,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
             var search = advanceRoute(request, now);
             if(search==null)return MotionStatus.RUNNING;
             pending=null;submitted=false;
-            if(!startPlannedLeg(request.scope(),request.start(),request.goal(),search,now)){
+            if(!startPlannedLeg(request.scope(),request.start(),request.goal(),search,request.pace(),now)){
                 finish(false);
                 return MotionStatus.FAILED;
             }

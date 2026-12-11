@@ -41,6 +41,7 @@ All installation contracts are declared in `hookChecks()` for automatic discover
 | Packer `updateAuth/applyZombie/getZombieData`, `ZombiePacket.set`, character `hitConsequences` | Preserve frame ordering, accepted-owner receive handling and native packet preparation; append eligible controlled relays and NPC/corpse overlays. Frame relay selection is shared across viewers. |
 | `MovingObjectUpdateScheduler.startFrame()`, `IsoGameCharacter` and `IsoZombie` simulation guards | Schedule only the live NPC encounter's controlled zombie in the vanilla full-update bucket. Give it local pathfinding, a private animation variable source and full animation cadence on the simulation thread. |
 | `IsoZombie.setTarget/isTargetVisible`, `LungeState.execute`, `AttackState.enter/triggerPlayerReaction` | Limit targeting to the current encounter NPC, account for its detached line of sight, preserve facing at coincident positions and route the native attack animation's contact event through the NPC damage port once per attack. |
+| `IsoZombie.updateVisionRadius()` | A server-owned human NPC with player index `-1` uses vanilla's ambient-light branch. Other targets retain the native lighting lookup. Weather, vision modifiers, and spotting remain native. |
 
 `NpcChat` constructs native say/shout messages with original channel/member/range eligibility, without fake accounts or arbitrary broadcasts. Factory ticks reinstall trusted `ApocBRHumanAPI` version 5 and the seating facade when the Lua environment changes. Announcements use the existing agent Lua/events provider. These trusted server APIs do not authorize arbitrary client commands.
 
@@ -74,6 +75,52 @@ modules release the pose, and the indoor routine resumes in the morning.
 Night rest only takes over once the NPC is on a settled room tile. This lets
 an active walk continue through a stair flight or an area with no room
 instead of repeatedly cancelling the walk to attempt a seat there.
+
+## Human NPC locomotion
+
+Authored `MOVE_TO` accepts an optional `pace` of `walk`, `run` or
+`sprint`. Existing commands and roaming default to walking. The server
+resolves the permitted gait from health, endurance, stance and movement
+settings. A leg wound or recovery can reduce a fast request to a walk.
+Native damage imports the signed vanilla lower-body injury alongside health
+loss so subsequent movement can select a limp. The NPC physiology store
+continues to own injury persistence and treatment.
+
+The installed NPC tick in `GameServer.main` drives flat travel through
+`ServerHumanMovement`. While an actor is traveling, `ServerHumanStride`
+advances the native player `AdvancedAnimator` and nonvisual
+`AnimationPlayer` on the simulation thread. The resolved gait selects the
+native `movement`, `run` or `sprint` animation state. The loaded nodes and
+clips supply displacement, including the blend selected by `WalkInjury` and
+`WalkSpeed`. The route mover spends only the step length, with the existing
+scope, edge, occupancy, and collision checks. Prediction uses that step's
+speed and the collision-checked stretch before the next turn. Stairs retain
+the existing fractional-Z motor. Aiming, guarded movement, corpse dragging
+and traverse actions retain their existing movement paths.
+
+Set `-Dapocbr.npc.nativeHumanStride=false` to select the fixed-speed motor.
+It also covers unavailable animation resources. A ready animator gets a
+bounded transition window to produce displacement before the mover uses the
+fixed-speed fallback, and motion returns to native stride once the tracks
+produce usable displacement again. Stop, obstruction and traversal clear the
+flat animation state. Actor teardown releases the animation player used by
+the stride driver.
+
+The server sends the stock `PlayerUpdateReliable` movement flags and native
+`WalkInjury`/`WalkSpeed` variables from the same snapshot. Stock
+`PlayerInjuries` supplies the cached movement scales. The ordered native
+`State` packet carries the `PlayerMovementState` parameters `run` and
+`sprint` on announcement and gait changes, including stop. One delayed
+resend allows for a newly announced player joining the observer's cell.
+Stock clients already read these packet layouts.
+
+On December 10, 2026, the [isolated stride assertion](../validation/server-integration.md#human-npc-stride-and-player-packets)
+and north/west stair assertion passed with the shaded agent, Windows JDK
+25.0.1 and the installed original 42.23.0-RC4 JAR
+(`c01e7275185421bf7f772853fc33024b111f6dac51ff8d5fa7e2dfc02943cb16`).
+Run evidence is under `target/server-integration/run-5092165894644437198`.
+The 42.23.0-RC1 archive and rendered playback on a connected client remain
+to be validated.
 
 ## NPC stair movement
 
@@ -118,6 +165,11 @@ the idle or walking node's body offset and yaw. The lay-down clip's
 settles on the task's drop tile. If the loaded nodes, clips or required
 events are unavailable, the grab fails before the native corpse conversion
 and uses the normal task retry policy.
+
+Once conversion starts, the cleanup task follows the drag session by its
+body token. Pickup alignment can cross a checked tile boundary before the
+lift. The task refreshes the converted body's position and waits for the
+session to report dragging before starting the haul route.
 
 The server-owned drag session keeps the body on the NPC's checked stair square
 at the same fractional height and waits for the NPC to finish the flight before
@@ -201,6 +253,12 @@ reaction or traversal handoff, or a stalled pursuit. Release discards the
 animation variable source, clears pursuit, and returns reassignment to
 vanilla. When threaded debug animation is enabled, newly acquired encounters
 use the legacy driver.
+
+Detached humans have no player lighting slot. The NPC actor module routes
+their server-side zombie vision checks into the game's existing ambient
+calculation before it can request square lighting for index `-1`. The guard
+matches the server-owned actor by identity and also covers a sight update
+while zombie ownership is being handed back to vanilla.
 
 The [isolated zombie scenario](../validation/server-integration.md#npc-zombie-simulation)
 exercises movement, combat and release. Connected-client playback and

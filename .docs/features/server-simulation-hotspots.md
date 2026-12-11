@@ -121,10 +121,31 @@ transmission to the original JAR's packet preparation and ownership APIs.
 The separate legacy all-zombie per-frame bookkeeping and demand-driven packet
 field cache remain outside this port.
 
+After releasing an NPC encounter, the server relays a live, registered zombie
+every 200 ms until vanilla assigns a connection owner. A temporarily missing
+square does not cancel the handoff. The old ID and incarnation must still
+match, and death, registry removal, reacquisition and world shutdown end
+the relay. Vanilla remains responsible for assigning the owner.
+
+`ZombieWorldRemovalModule` intercepts the registered ID removal inside
+`IsoZombie.removeFromWorld()` and queues the native `ZombieDeleteOnClient`
+notification at the old position before the actor's ID is cleared. This
+also works with synchronous sends. Vanilla's already queued delete is reused
+for the stock explicit removal paths. The native corpse constructor keeps the
+normal death packet path because the client needs its zombie to construct
+the corpse.
+
+With `-Dapocbr.npc.logLevel=DEBUG`, `zombie handoff` shows whether the relay
+waited for an owner, handed off to vanilla, was reacquired or lost the live
+body. `zombie world removal` reports the original ID, incarnation, position
+and whether the delete was queued, already pending, or handled by corpse
+conversion. The release log includes registry membership, square presence,
+death and health.
+
 Run `./tools/Test-OptimizationAgent.ps1 -ZombieRelayOnly` to check the
-transformed original packer, worker backpressure and retry, and the native
-wire packet for a relevant server-owned sprinter. The fixture records the
-worker output without connecting a live client.
+transformed original packer, retry and handoff. The fixture runs the original
+zombie removal method and captures the native relay and deletion packets
+without connecting a live client.
 
 ## On-demand entity bucket removal positions
 

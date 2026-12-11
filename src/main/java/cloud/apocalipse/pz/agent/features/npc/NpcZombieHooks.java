@@ -2,11 +2,13 @@ package cloud.apocalipse.pz.agent.features.npc;
 
 import java.util.*;
 import cloud.apocalipse.pz.agent.features.npc.zombies.*;
+import zombie.characters.IsoPlayer;
 import zombie.characters.IsoZombie;
 import zombie.MovingObjectUpdateSchedulerUpdateBucket;
 import zombie.UpdateSchedulerSimulationLevel;
 import zombie.core.raknet.UdpConnection;
 import zombie.popman.NetworkZombieManager;
+import zombie.network.GameServer;
 import zombie.network.packets.character.*;
 import zombie.core.skinnedmodel.advancedanimation.AnimEvent;
 import zombie.core.skinnedmodel.advancedanimation.AnimEventSetVariable;
@@ -41,7 +43,8 @@ public final class NpcZombieHooks {
     public static List<IsoZombie> serverRelays() { return relays; }
 
     public static boolean ownsServerRelay(IsoZombie zombie) {
-        return ServerHumanFactory.ready() && controlled(zombie);
+        return ServerHumanFactory.ready() && (controlled(zombie)
+            || ServerZombieController.getInstance().relayingHandoff(zombie));
     }
 
     public static void received(Object packer,Object zombie){
@@ -59,7 +62,7 @@ public final class NpcZombieHooks {
         var ids=(Map<UdpConnection,List<Short>>)NpcNativeAccess.get(packer,"zombiesToSend");
         for(var z:relays){
             if(packet.sendQueue.size()>=300)break;
-            if(!controlled(z)||z.onlineId==-1||z.getOwner()==connection||packet.sendQueue.contains(z)
+            if(!ownsServerRelay(z)||z.onlineId==-1||z.getOwner()==connection||packet.sendQueue.contains(z)
                 ||!connection.RelevantTo(z.getX(),z.getY(),(connection.getRelevantRange()-2)*10))continue;
             z.zombiePacket.set(z);prepare(z.zombiePacket,z);packet.sendQueue.add(z);
             ids.computeIfAbsent(connection,k->new ArrayList<>()).add(z.getOnlineID());z.zombiePacketUpdated=false;count++;
@@ -106,6 +109,12 @@ public final class NpcZombieHooks {
     }
     public static boolean nativeTargetVisible(Object character) {
         return ServerZombieController.getInstance().nativeTargetVisible((IsoZombie) character);
+    }
+    public static boolean usesAmbientVisionLight(IsoZombie subject) {
+        if (!GameServer.server || !(subject.getTarget() instanceof IsoPlayer target)
+            || target.getIndex() != -1 || !ServerHumanFactory.ready()) return false;
+        var human = ServerHumanFactory.tradingHuman(target.getOnlineID());
+        return human != null && human.player == target;
     }
     public static void keepLungeDirection(Object character) {
         if (!(character instanceof IsoZombie z) || z.vectorToTarget.x!=0 || z.vectorToTarget.y!=0

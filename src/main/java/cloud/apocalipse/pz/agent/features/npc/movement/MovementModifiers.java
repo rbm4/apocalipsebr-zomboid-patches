@@ -60,7 +60,7 @@ public final class MovementModifiers {
     }
 
     public record Speeds(float walk, float run, float sprint) {
-        // Native player visual tuning still needs dedicated-server calibration for RUN/SPRINT.
+        // Fixed-speed fallback for unavailable native tracks and special traversal.
         public static final Speeds DEFAULT = new Speeds(2, 4, 6);
         public Speeds {
             speed(walk); speed(run); speed(sprint);
@@ -118,12 +118,16 @@ public final class MovementModifiers {
                 && health.endurance() >= settings.sprintMinimum()) {
                 pace = settings.burstStyle() == BurstStyle.SPRINTER && !context.sneaking() ? Pace.SPRINT : Pace.RUN;
                 reason = Reason.BURST;
+            } else if (requested == Pace.SPRINT && settings.allowSprint() && !context.sneaking()
+                && settings.burstStyle() == BurstStyle.SPRINTER && health.endurance() >= settings.sprintMinimum()
+                && settings.rhythm().active(now, rhythmOrigin)) {
+                pace = Pace.SPRINT;
+                reason = Reason.REQUESTED;
             } else if (context.posture() != Posture.RELAXED) {
                 pace = health.endurance() > settings.jogMinimum() ? Pace.RUN : Pace.WALK;
                 reason = Reason.DANGER;
             } else if (health.endurance() < settings.sprintMinimum()) { pace = Pace.WALK; reason = Reason.ENDURANCE; }
             else {
-                // Sprint requests require an admitted burst; ordinary travel runs instead.
                 pace = settings.rhythm().active(now, rhythmOrigin) ? Pace.RUN : Pace.WALK;
                 reason = Reason.RUN_WINDOW;
             }

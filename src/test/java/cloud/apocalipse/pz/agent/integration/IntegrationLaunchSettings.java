@@ -6,6 +6,7 @@ import cloud.apocalipse.pz.agent.integration.probe.RoomRegistrationProbe;
 import cloud.apocalipse.pz.agent.integration.probe.NpcSeatingProbe;
 import cloud.apocalipse.pz.agent.integration.probe.NpcZombieSimulationProbe;
 import cloud.apocalipse.pz.agent.integration.probe.NpcStairsProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcHumanStrideProbe;
 import cloud.apocalipse.pz.agent.integration.probe.NpcIndoorRoutineProbe;
 import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
@@ -102,10 +103,12 @@ final class IntegrationLaunchSettings {
         }
         boolean configured = Boolean.parseBoolean(runner.getProperty(TASK_CONFIGURATION, "false"));
         boolean npcStairs=Boolean.parseBoolean(runner.getProperty(NpcStairsProbe.PROPERTY));
+        boolean humanStride=Boolean.parseBoolean(runner.getProperty(NpcHumanStrideProbe.PROPERTY));
         boolean indoorRoutine=Boolean.parseBoolean(runner.getProperty(NpcIndoorRoutineProbe.PROPERTY));
-        if (npcStairs || indoorRoutine) {
+        if (npcStairs || indoorRoutine || humanStride) {
             if (configured || streaming) throw new IllegalArgumentException("NPC movement scenarios require an isolated server");
             if (npcStairs) settings.put(NpcStairsProbe.PROPERTY,"true");
+            if (humanStride) settings.put(NpcHumanStrideProbe.PROPERTY,"true");
             if (indoorRoutine) settings.put(NpcIndoorRoutineProbe.PROPERTY,"true");
             settings.put(AgentConfiguration.NPC_ENABLED_PROPERTY,"true");
             settings.put(AgentConfiguration.NPC_ACTORS_ENABLED_PROPERTY,"true");

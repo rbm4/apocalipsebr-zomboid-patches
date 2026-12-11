@@ -7,12 +7,14 @@ import cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieController;
 import cloud.apocalipse.pz.agent.features.optimization.entity.EntityDueIndex;
 import cloud.apocalipse.pz.agent.features.optimization.entity.EntitySimulationClock;
 import cloud.apocalipse.pz.agent.features.optimization.los.ServerLosModule;
+import cloud.apocalipse.pz.agent.features.optimization.zombie.transmission.ZombieWorldRemovalModule;
 import cloud.apocalipse.pz.agent.features.telemetry.OptimizationTelemetry;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -24,10 +26,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import zombie.GameTime;
+import zombie.ai.astar.AStarPathFinderResult;
+import zombie.characters.DummyCharacterSoundEmitter;
+import zombie.characters.Imposter;
 import zombie.characters.IsoGameCharacter.LightInfo;
 import zombie.characters.IsoPlayer;
 import zombie.characters.IsoZombie;
 import zombie.characters.Stats;
+import zombie.characters.component.NetworkZombieComponent;
+import zombie.core.skinnedmodel.BaseGrappleable;
+import zombie.core.skinnedmodel.animation.AnimationPlayer;
+import zombie.core.skinnedmodel.animation.debug.AnimationPlayerRecorder;
+import zombie.iso.IsoMovingObject;
 import zombie.core.raknet.RakNetPeerInterface;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.raknet.UdpEngine;
@@ -288,10 +298,26 @@ final class LegacyHotspotsOriginalSmoke {
         return values.getOrDefault("players.los.zombieCandidates", 0L);
     }
 
+    static void checkZombieRemovalHooks(Path directory) throws Exception {
+        for (var hook : new ZombieWorldRemovalModule().hookChecks()) {
+            gameClass(hook.targetClass()).getDeclaredConstructors();
+            var evidence = new Properties();
+            try (var input = Files.newInputStream(directory.resolve(hook.targetClass() + ".properties"))) {
+                evidence.load(input);
+            }
+            var key = hook.method() + "|" + hook.helperClass().replace('.', '/') + "|" + hook.helperMethod();
+            check(evidence.containsKey(key), "Missing removal hook on original JAR: " + hook.id());
+        }
+    }
+
     static void asyncTransmission() throws Exception {
         Class<?> server = gameClass("zombie.network.GameServer");
         IsoCell cell = allocate(IsoCell.class);
         field(IsoCell.class, "zombieList").set(cell, new ArrayList<>());
+        for (String name : List.of("objectList", "removeList", "addList", "processIsoObjectRemove", "processIsoObjectSet", "staticUpdaterObjectSet")) {
+            field(IsoCell.class, name).set(cell, new HashSet<>());
+        }
+        field(IsoCell.class, "staticUpdaterObjectList").set(cell, new ArrayList<>());
         field(gameClass("zombie.iso.IsoWorld"), "currentCell").set(IsoWorld.instance, cell);
         UdpEngine engine = allocate(UdpEngine.class);
         RecordingPeer peer = new RecordingPeer();
@@ -324,6 +350,7 @@ final class LegacyHotspotsOriginalSmoke {
                 "Authorization retry count changed");
             check(peer.workerThread.get(), "Wire serialization did not reach worker transport");
             sendsServerOwnedSprinter(packer, connection, peer);
+            sendsWorldRemoval(packer, peer);
             engine.Shutdown();
             check(peer.stopped && !peer.sending.get(), "Native peer shut down with active transmission");
         } finally {
@@ -340,6 +367,9 @@ final class LegacyHotspotsOriginalSmoke {
         var sprinter = allocate(IsoZombie.class);
         field(IsoObject.class, "ecsComponentMap").set(sprinter, new HashMap<>());
         sprinter.onlineId = 707;
+        sprinter.setHealth(3.5f);
+        sprinter.setECSComponent(new NetworkZombieComponent(sprinter));
+        field(zombie.characters.IsoGameCharacter.class, "grappleable").set(sprinter, new BaseGrappleable(sprinter));
         sprinter.zombiePacket = new ZombiePacket() {
             @Override public void set(IsoZombie body) {
                 id = body.onlineId;
@@ -360,6 +390,9 @@ final class LegacyHotspotsOriginalSmoke {
         var sessions = (Map<IsoZombie, Object>) field(ServerZombieController.class, "sessions").get(controller);
         var adapter = allocate(gameClass("cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieNativeAdapter"));
         field(adapter.getClass(), "onlineId").setShort(adapter, sprinter.onlineId);
+        field(adapter.getClass(), "zombie").set(adapter, sprinter);
+        field(adapter.getClass(), "navigation").set(adapter,
+            allocate(gameClass("cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombiePath")));
         field(adapter.getClass(), "instanceId").setInt(adapter, sprinter.getID());
         var session = allocate(gameClass("cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieSession"));
         field(session.getClass(), "nativeBody").set(session, adapter);
@@ -375,12 +408,72 @@ final class LegacyHotspotsOriginalSmoke {
                 packer.postupdate();
                 return peer.zombieIds.contains(sprinter.onlineId);
             }, "Server-owned sprinter was omitted from the native async synchronization packet");
+
+            var release = ServerZombieController.class.getDeclaredMethod("release", IsoZombie.class, String.class, long.class);
+            release.setAccessible(true);
+            // A temporarily null square does not make a registered, live zombie disappear.
+            release.invoke(controller, sprinter, "native_stairs", System.nanoTime());
+            check(!controller.controls(sprinter) && controller.relayingHandoff(sprinter),
+                "Release failed to preserve the live unowned zombie's relay");
+            peer.zombieIds.clear();
+            await(() -> {
+                NpcZombieHooks.beginFrame();
+                NpcZombieHooks.endFrame();
+                packer.postupdate();
+                return peer.zombieIds.contains(sprinter.onlineId);
+            }, "Live zombie stopped syncing during the owner handoff");
+            sprinter.setOwner(viewer);
+            NpcZombieHooks.beginFrame();
+            NpcZombieHooks.endFrame();
+            check(!controller.relayingHandoff(sprinter) && !NpcZombieHooks.serverRelays().contains(sprinter),
+                "Handoff continued after the native owner took over");
         } finally {
             sessions.remove(sprinter);
             NpcZombieHooks.beginFrame();
             factoryField.set(null, null);
             ServerMap.instance.zombieMap.remove(sprinter.onlineId);
         }
+    }
+
+    private static void sendsWorldRemoval(NetworkZombiePacker packer, RecordingPeer peer) throws Exception {
+        field(GameEntityManager.class, "engine").set(null, new Engine());
+        var removed = removalZombie();
+        var registry = ServerMap.instance.zombieMap;
+        removed.onlineId = 708;
+        registry.put(removed.onlineId, removed);
+        removed.removeFromWorld();
+        check(registry.get((short)708) == null, "Native registry removal was skipped");
+
+        var explicit = removalZombie();
+        explicit.onlineId = 709;
+        registry.put(explicit.onlineId, explicit);
+        packer.deleteZombie(explicit);
+        explicit.removeFromWorld();
+
+        var reanimated = removalZombie();
+        reanimated.onlineId = 710;
+        registry.put(reanimated.onlineId, reanimated);
+        ZombieWorldRemovalModule.retireForCorpse(reanimated);
+        check(registry.get((short)710) == null, "Corpse conversion skipped registry removal");
+
+        await(() -> {
+            packer.postupdate();
+            return peer.deletionIds.contains((short)708) && peer.deletionIds.contains((short)709);
+        }, "World removal did not send the original IDs in the native deletion packet");
+        check(peer.deletionIds.stream().filter(id -> id == 709).count() == 1, "Duplicate explicit deletion");
+        check(!peer.deletionIds.contains((short)710), "Corpse conversion sent a conflicting explicit deletion");
+    }
+
+    private static IsoZombie removalZombie() throws Exception {
+        var zombie = allocate(IsoZombie.class);
+        zombie.setHealth(3.5f);
+        zombie.imposter = new Imposter();
+        field(IsoObject.class, "ecsComponentMap").set(zombie, new HashMap<>());
+        field(zombie.characters.IsoGameCharacter.class, "emitter").set(zombie, new DummyCharacterSoundEmitter(zombie));
+        field(zombie.characters.IsoGameCharacter.class, "finder").set(zombie, new AStarPathFinderResult());
+        field(zombie.characters.IsoGameCharacter.class, "animPlayer").set(zombie, allocate(AnimationPlayer.class));
+        field(IsoMovingObject.class, "animationRecorder").set(zombie, new AnimationPlayerRecorder(zombie));
+        return zombie;
     }
 
     private static void await(BooleanSupplier condition, String failure) throws InterruptedException {
@@ -409,6 +502,7 @@ final class LegacyHotspotsOriginalSmoke {
         final CountDownLatch allowFirst = new CountDownLatch(1);
         final ConcurrentLinkedQueue<Short> ids = new ConcurrentLinkedQueue<>();
         final ConcurrentLinkedQueue<Short> zombieIds = new ConcurrentLinkedQueue<>();
+        final ConcurrentLinkedQueue<Short> deletionIds = new ConcurrentLinkedQueue<>();
         final AtomicBoolean sending = new AtomicBoolean();
         final AtomicBoolean workerThread = new AtomicBoolean();
         volatile boolean stopped;
@@ -431,6 +525,9 @@ final class LegacyHotspotsOriginalSmoke {
                     || packet == PacketType.ZombieSynchronizationUnreliable.getId()) {
                     data.get(); // Neighbor-player flag.
                     if (data.getShort() == 1) zombieIds.add(data.getShort());
+                } else if (packet == PacketType.ZombieDeleteOnClient.getId()) {
+                    int count = data.getShort();
+                    for (int i = 0; i < count; i++) deletionIds.add(data.getShort());
                 }
                 if (ids.size() == 1) {
                     firstAttempt.countDown();

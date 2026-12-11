@@ -86,6 +86,36 @@ class CorpseCleanupTest {
         assertEquals(DUMP, port.body);
     }
 
+    @Test void pickupAlignmentCanCrossATileWithoutReleasingOrReapproaching() {
+        var port = new Port();
+        port.pickupPasses = 2;
+        var task = new AssignedTaskModule();
+        task.assign(ORDER, null, SOURCE);
+        tick(task, port, 1);
+        assertEquals("cleanup_picking_up", task.snapshot().reason());
+
+        // The native pickup alignment advances outside the task tick. The
+        // converted body's token stays the same and resolves at the actor tile.
+        port.here = new Point(SOURCE.x() - 1, SOURCE.y(), SOURCE.z());
+        port.body = port.here;
+        tick(task, port, 2);
+        assertEquals("cleanup_picking_up", task.snapshot().reason());
+        assertTrue(port.claimed);
+        assertTrue(port.routes.isEmpty());
+        tick(task, port, 3);
+        assertEquals("cleanup_hauling", task.snapshot().reason());
+        assertTrue(port.claimed);
+        assertTrue(port.routes.isEmpty());
+
+        tick(task, port, 4);
+        tick(task, port, 5);
+        tick(task, port, 6);
+        assertEquals(1, port.grabs);
+        assertEquals(1, port.drops);
+        assertEquals(DUMP, port.body);
+        assertEquals(List.of(new MovementRequest.To(DUMP,"corpse-cleanup")), port.routes);
+    }
+
     private static void tick(AssignedTaskModule task, Port port, long now) {
         task.update(new HumanObservation(now, List.of(), true), port);
     }
@@ -94,7 +124,7 @@ class CorpseCleanupTest {
         private final List<MovementRequest.To> routes = new ArrayList<>();
         private Point here = SOURCE, body = SOURCE, goal;
         private boolean claimed, settled = true, routeBlocked;
-        private int drops, pendingPasses;
+        private int drops, pendingPasses, pickupPasses, grabs;
 
         public HumanTaskWorld taskWorld() { return this; }
         public HumanCorpsePort corpses() { return this; }
@@ -108,6 +138,14 @@ class CorpseCleanupTest {
         }
         public Body resolve(long token) { return new Body(token, body); }
         public boolean claim(long token) { claimed = true; return true; }
+        public DragStatus beginDrag(long token, Point point, long now) {
+            grabs++;
+            return pickupPasses > 0 ? DragStatus.PICKING_UP : HumanCorpsePort.super.beginDrag(token,point,now);
+        }
+        public DragStatus updateDrag(long token, Point point, long now) {
+            if (pickupPasses > 0) return --pickupPasses > 0 ? DragStatus.PICKING_UP : DragStatus.DRAGGING;
+            return HumanCorpsePort.super.updateDrag(token,point,now);
+        }
         public boolean move(long token, Point point) { assertTrue(claimed); body = point; return true; }
         public void release(long token) { claimed = false; }
         public DragStatus endDrag(long token, long now) {

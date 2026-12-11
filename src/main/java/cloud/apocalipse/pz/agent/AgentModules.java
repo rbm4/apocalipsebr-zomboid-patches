@@ -38,6 +38,7 @@ import cloud.apocalipse.pz.agent.features.optimization.player.thermal.ThermalClo
 import cloud.apocalipse.pz.agent.features.optimization.zombie.culling.ZombieCullingModule;
 import cloud.apocalipse.pz.agent.features.optimization.zombie.packet.ZombiePacketPreparationModule;
 import cloud.apocalipse.pz.agent.features.optimization.zombie.transmission.ZombieAsyncSendModule;
+import cloud.apocalipse.pz.agent.features.optimization.zombie.transmission.ZombieWorldRemovalModule;
 import cloud.apocalipse.pz.agent.features.pathfinding.JavaPathfindingModule;
 import cloud.apocalipse.pz.agent.features.telemetry.TelemetryModule;
 import cloud.apocalipse.pz.agent.features.telemetry.ClientFrameTelemetryModule;
@@ -63,7 +64,7 @@ public final class AgentModules {
         new ZombieCullingModule(), new LuaDispatchModule(), new PlayerNearVehicleModule(),
         new ZombiePacketPreparationModule(), new ThermalClothingModule(), new CharacterStatsModule(),
         new ActorUpdateAllocationModule(), new AnimalGrowthGeneModule(), new AnimalPerceptionModule(), new BlendDirectionsModule(),
-        new EntityRemovalModule(), new EntitySimulationModule(), new ServerLosModule(), new ZombieAsyncSendModule(),
+        new EntityRemovalModule(), new EntitySimulationModule(), new ServerLosModule(), new ZombieAsyncSendModule(), new ZombieWorldRemovalModule(),
         new CellBorderModule(), new CellPerimeterModule(), new CellRelevanceModule(), new RegionCellLookupModule(), new ParkedVehicleModule(), new ChunkContainerModule(),
         new ChunkAdjacencyModule(), new ChunkAsyncSendModule(), new ClientChunkMapModule(), new BuildingReconciliationModule(),
         new RoomIdValidationModule(), new ScopedRoomCommitModule(),

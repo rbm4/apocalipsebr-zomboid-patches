@@ -72,6 +72,7 @@ function Invoke-OptimizationFixture([string]$State, [bool]$CheckHotspots = $fals
         '-cp', ($classpath + [IO.Path]::PathSeparator + $classes), $smokeMain,
         $original, $State, $cache, $evidence, $fixture
     )
+    if ($ZombieRelayOnly) { $arguments = @('-Dapocbr.npc.logLevel=DEBUG') + $arguments }
     if ($State -eq 'false') {
         $switches = @('zombieCulling', 'luaDispatch', 'playerNearVehicle', 'zombiePacket', 'thermalClothing', 'characterStats', 'actorUpdateAllocation', 'animalPerception', 'regionCellLookup', 'animalGrowthGene', 'blendDirections', 'perceptionBuckets',
             'serverLos', 'entityRemoval', 'entitySimulation', 'zombieAsyncSend', 'parkedVehicle', 'chunkContainers', 'chunkAdjacency') |
@@ -106,7 +107,7 @@ function Invoke-OptimizationFixture([string]$State, [bool]$CheckHotspots = $fals
 
 if ($ZombieRelayOnly) {
     Invoke-OptimizationFixture 'true' | Out-Null
-    Write-Output 'Original-JAR async zombie relay and retry fixture passed.'
+    Write-Output 'Original-JAR zombie handoff, world removal and async retry fixture passed.'
     return
 }
 

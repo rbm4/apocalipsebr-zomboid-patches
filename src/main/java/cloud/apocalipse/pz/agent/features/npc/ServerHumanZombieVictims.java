@@ -28,11 +28,12 @@ final class ServerHumanZombieVictims implements ZombieVictimPort {
         human.player.setAttackedBy(attacker);
         body.calculateOverallHealth();
         float before=body.getOverallBodyHealth();
+        float legBefore=ServerHumanPhysiology.nativeLegInjury(human.player);
         boolean hit=body.AddRandomDamageFromZombie(attacker,reaction,-1);
         body.calculateOverallHealth();
         float loss=Math.clamp((before-body.getOverallBodyHealth())/100F,0,1);
         if(loss>0&&human.healing!=null)human.healing.hurt(System.nanoTime());
-        if(loss>0)human.state.dispatch(new cloud.apocalipse.pz.agent.features.npc.state.HumanMutation.Damage(loss,0,0,0));
+        human.physiology.importNativeDamage(loss,legBefore);
         if(human.player.isDeathDragDown())human.state.dispatch(new cloud.apocalipse.pz.agent.features.npc.state.HumanMutation.Kill());
         human.physiology.project();
         if(loss>0)human.speech.damage(null,loss,null,System.nanoTime());

@@ -96,6 +96,7 @@ public final class OptimizationOriginalSmokeMain {
         ZomboidFileSystem.instance.init();
         gameClass("zombie.Lua.LuaManager").getMethod("init").invoke(null);
         if (arguments.length == 5 && "zombie-relay".equals(arguments[4])) {
+            LegacyHotspotsOriginalSmoke.checkZombieRemovalHooks(Path.of(arguments[3]));
             LegacyHotspotsOriginalSmoke.asyncTransmission();
             System.out.println("ORIGINAL_OPTIMIZATION_SMOKE_PASS enabled=" + enabled);
             return;

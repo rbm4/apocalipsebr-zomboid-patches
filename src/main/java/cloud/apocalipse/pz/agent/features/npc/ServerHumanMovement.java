@@ -42,6 +42,8 @@ final class ServerHumanMovement implements MovementGrid {
     }}
     float travelDirection(){return guarded()||dragging?travelDirection:human.player.getDirectionAngleRadians();}
     private final ServerHuman human;
+    private final ServerHumanStride stride;
+    private float stepSpeed;
     private final HumanTraversal traversal;
     private MovementGrid policy;
     private boolean moving;
@@ -63,6 +65,7 @@ final class ServerHumanMovement implements MovementGrid {
 
     ServerHumanMovement(ServerHuman human, TraversalWorld world) {
         this.human = human;
+        stride = new ServerHumanStride(human.player);
         traversal = new HumanTraversal(human.player, world,
             (from, to) -> policy != null && (policy == this || policy.walkable(from) && policy.walkable(to) && policy.connected(from, to)),
             entering -> {
@@ -75,7 +78,13 @@ final class ServerHumanMovement implements MovementGrid {
     private void sendTraversal(zombie.core.raknet.UdpConnection viewer, boolean entering) { traversal.send(viewer, entering); }
     void announceTraversal(zombie.core.raknet.UdpConnection viewer) { traversal.announce(viewer); }
     boolean traversing() { return traversal.active(); }
-    void close() { try { stop(); } finally { traversal.close(); } }
+    void close() {
+        try { stop(); }
+        finally {
+            try { traversal.close(); }
+            finally { stride.close(); }
+        }
+    }
 
     @Override
     public boolean available() { return walkable(new Tile(human.player.getXi(), human.player.getYi())); }
@@ -147,6 +156,10 @@ final class ServerHumanMovement implements MovementGrid {
             resolved=new Resolved(Pace.WALK,resolved.speed()*ratio,
                 new Animation(animation.walkInjury(),animation.walkSpeed()*ratio,animation.runSpeed()*ratio,animation.sneaking()),resolved.reason());
         }
+        if (resolved.speed() == 0) {
+            stride.stop();
+            stepSpeed = 0;
+        }
         if (resolved.speed() == 0 && moving) {
             moving = false;
             human.postX = human.player.getX(); human.postY = human.player.getY();
@@ -155,16 +168,22 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     private Gait gait() {
-        if (!moving) return Gait.IDLE;
+        return moving ? travelGait() : Gait.IDLE;
+    }
+
+    private Gait travelGait() {
         return switch (resolved.pace()) { case RUN -> Gait.RUN; case SPRINT -> Gait.SPRINT; default -> Gait.WALK; };
     }
 
     Presentation presentation() {
-        return new Presentation(gait(), moving ? resolved.speed() : 0, moving ? travelDirection() : 0, resolved.animation());
+        return new Presentation(gait(), moving ? stepSpeed : 0, moving ? travelDirection() : 0, resolved.animation());
     }
 
     private void applyPresentation() {
-        Gait gait = gait();
+        applyPresentation(gait());
+    }
+
+    private void applyPresentation(Gait gait) {
         Animation animation = resolved.animation();
         human.player.setRunning(gait == Gait.RUN);
         human.player.setSprinting(gait == Gait.SPRINT);
@@ -182,7 +201,7 @@ final class ServerHumanMovement implements MovementGrid {
     Snapshot snapshot() {
         return new Snapshot(human.player.getX(), human.player.getY(), human.player.getZ(),
             human.player.getDirectionAngleRadians(), travelDirection(),
-            gait(), moving ? resolved.speed() : 0, predictionDistanceUnits(), resolved.animation());
+            gait(), moving ? stepSpeed : 0, predictionDistanceUnits(), resolved.animation());
     }
 
     HumanActuator.MotionStatus update(long now) {
@@ -200,7 +219,7 @@ final class ServerHumanMovement implements MovementGrid {
             return HumanActuator.MotionStatus.RUNNING;
         }
         if (resolved.speed() == 0) return HumanActuator.MotionStatus.RUNNING;
-        double remaining = resolved.speed() * elapsed;
+        double remaining = distanceBudget((float) elapsed);
         // Consume the full distance budget, including across tile centers. Previously
         // each reached waypoint cost an extra update and discarded leftover time.
         for (int steps = 0; steps <= MAX_WAYPOINTS; steps++) {
@@ -221,7 +240,9 @@ final class ServerHumanMovement implements MovementGrid {
                     float cx = source.x()+.5F, cy = source.y()+.5F;
                     if (Math.hypot(cx-x, cy-y) > .001) { tx = cx; ty = cy; centering = true; }
                     else {
-                        moving = false; applyPresentation();
+                        moving = false;
+                        stride.stop();
+                        applyPresentation();
                         ServerHumanTransport.aim(human,false);
                         traversal.start(edge, now);
                         if (traversal.update(now) == TraversalExecution.Result.FAILED) return fail("traversal_"+traversal.reason());
@@ -259,9 +280,28 @@ final class ServerHumanMovement implements MovementGrid {
         return fail("step_budget");
     }
 
+    private double distanceBudget(float elapsed) {
+        if (elapsed <= 0) return 0;
+        double distance;
+        if (guarded() || dragging || human.player.isAiming()) {
+            stride.stop();
+            distance = resolved.speed() * elapsed;
+        } else {
+            Gait gait = travelGait();
+            applyPresentation(gait);
+            distance = stride.distance(switch (gait) {
+                case RUN -> "run";
+                case SPRINT -> "sprint";
+                default -> "movement";
+            }, elapsed, resolved.speed());
+        }
+        stepSpeed = (float) (distance / elapsed);
+        return distance;
+    }
+
     /** Native prediction distance is quantized in eighths of a tile. */
     int predictionDistanceUnits() {
-        if (stairs!=null || traversal.active() || !moving || waypoint >= route.size()) return 0;
+        if (stairs!=null || traversal.active() || !moving || stepSpeed <= 0 || waypoint >= route.size()) return 0;
         Tile target = route.get(waypoint);
         float x = human.player.getX(), y = human.player.getY();
         double dx = target.x() + 0.5 - x, dy = target.y() + 0.5 - y;
@@ -275,7 +315,7 @@ final class ServerHumanMovement implements MovementGrid {
         double headingX = dx / distance, headingY = dy / distance;
         // Tile centers on a straight run are not stopping points. Look ahead only
         // through connected, collinear route edges; never predict through a turn.
-        for (int i = waypoint + 1; i < route.size() && distance < resolved.speed() * PREDICTION_SECONDS + 0.15; i++) {
+        for (int i = waypoint + 1; i < route.size() && distance < stepSpeed * PREDICTION_SECONDS + 0.15; i++) {
             Tile next = route.get(i);
             int edgeX = next.x() - target.x(), edgeY = next.y() - target.y();
             if (edgeX * headingX + edgeY * headingY < 0.999 || !walkingConnected(target, next)) break;
@@ -283,7 +323,7 @@ final class ServerHumanMovement implements MovementGrid {
             target = next;
         }
         // Leave headroom for the native client's final frame of extrapolation.
-        int units = Math.min(Byte.MAX_VALUE, (int)Math.floor(Math.min(distance - 0.15, resolved.speed() * PREDICTION_SECONDS) * 8));
+        int units = Math.min(Byte.MAX_VALUE, (int)Math.floor(Math.min(distance - 0.15, stepSpeed * PREDICTION_SECONDS) * 8));
         if (units <= 0) return 0;
         double projected = units / 8.0;
         float nx = (float)(x + headingX * projected), ny = (float)(y + headingY * projected);
@@ -296,6 +336,8 @@ final class ServerHumanMovement implements MovementGrid {
 
     void stop() {
         traversal.cancel();
+        stride.stop();
+        stepSpeed = 0;
         stairDirection=0;
         stairScope=null;
         route = List.of();
@@ -477,6 +519,7 @@ final class ServerHumanMovement implements MovementGrid {
         var body=human.player;
         // Keep each validation within one boundary, including after a delayed server tick.
         float step=(float)Math.min(.25,resolved.speed()*elapsed);
+        stepSpeed=elapsed>0?(float)(step/elapsed):0;
         float next=Math.clamp(stairProgress+stairDirection*step,0,4);
         int from=Math.round(stairProgress), to=Math.round(next);
         var a=stairs.square(body.getCell(),from);

@@ -59,13 +59,27 @@ public final class CorpseCleanupExecution {
             interrupt(actuator);reason="cleanup_waiting_scope";retryAt=now+RETRY_NANOS;return null;
         }
         if(returning)return returnToSource(now,actuator);
+        if(pickingUp){
+            // The converted body resolves at the actor's current tile. Native
+            // alignment can move that tile before the lift animation finishes.
+            var status=port.updateDrag(body.token(),here,now);
+            if(status!=HumanCorpsePort.DragStatus.PICKING_UP&&status!=HumanCorpsePort.DragStatus.DRAGGING)
+                return retryBody("cleanup_grab_lost",now,actuator);
+            var aligned=port.resolve(body.token());
+            if(aligned==null)return retryBody("cleanup_grab_lost",now,actuator);
+            body=aligned;
+            if(status==HumanCorpsePort.DragStatus.DRAGGING){
+                pickingUp=false;hauling=true;goal=null;reason="cleanup_hauling";
+            }
+            return null;
+        }
         var current=port.resolve(body.token());
         if(current==null||!current.position().equals(body.position())){clear(actuator);return null;}
         if(!claimed){
             if(!port.claim(body.token()))return retryBody("cleanup_claim_busy",now,actuator);
             claimed=true;
         }
-        if(!moving&&!pickingUp){
+        if(!moving){
             if(hauling)goal=destination;
             else {
                 var approaches=port.approaches(body.token());

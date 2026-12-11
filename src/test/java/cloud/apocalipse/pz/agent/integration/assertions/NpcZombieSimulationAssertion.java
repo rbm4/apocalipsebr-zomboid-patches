@@ -32,6 +32,7 @@ public final class NpcZombieSimulationAssertion implements ServerAssertion {
         } else {
             server.assertHook("zombie.MovingObjectUpdateScheduler","startFrame",hooks,"scheduleNative");
             server.assertHook("zombie.ai.states.AttackState","triggerPlayerReaction",hooks,"nativeAttackContact");
+            server.assertHook("zombie.characters.IsoZombie","updateVisionRadius",hooks,"usesAmbientVisionLight");
         }
     }
 }

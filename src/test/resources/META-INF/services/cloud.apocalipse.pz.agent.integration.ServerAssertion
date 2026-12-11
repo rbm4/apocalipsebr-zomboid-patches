@@ -6,6 +6,7 @@ cloud.apocalipse.pz.agent.integration.assertions.NpcSeatingAssertion
 cloud.apocalipse.pz.agent.integration.assertions.NpcSimonSeatingAssertion
 cloud.apocalipse.pz.agent.integration.assertions.NpcZombieSimulationAssertion
 cloud.apocalipse.pz.agent.integration.assertions.NpcStairsAssertion
+cloud.apocalipse.pz.agent.integration.assertions.NpcHumanStrideAssertion
 cloud.apocalipse.pz.agent.integration.assertions.NpcIndoorRoutineAssertion
 cloud.apocalipse.pz.agent.integration.assertions.PlayerCaptureMeasurementAssertion
 cloud.apocalipse.pz.agent.integration.assertions.PlayerCaptureItemDeltaAssertion

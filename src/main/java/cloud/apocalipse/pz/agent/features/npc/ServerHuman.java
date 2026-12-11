@@ -21,7 +21,8 @@ final class ServerHuman {
     final String incarnation = java.util.UUID.randomUUID().toString();
     final IsoPlayer player;
     final Set<UdpConnection> viewers = Collections.newSetFromMap(new IdentityHashMap<>());
-    final java.util.Map<UdpConnection, cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers.Animation> movementPresentation = new IdentityHashMap<>();
+    final java.util.Map<UdpConnection, ServerHumanTransport.MovementPresentation> movementPresentation = new IdentityHashMap<>();
+    final ServerHumanMovementVariables movementVariables = new ServerHumanMovementVariables();
     final HumanActivityController activity;
     final HumanProfile profile;
     final ServerHumanActuator actuator;

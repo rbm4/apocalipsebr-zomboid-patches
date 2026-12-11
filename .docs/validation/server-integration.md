@@ -70,6 +70,27 @@ continues to belong in `AgentConfiguration`. Do not pass production database or
 API settings into ordinary isolated runs. The configured-services task below
 explicitly opts into its selected external settings.
 
+### Human NPC stride and player packets
+
+Run `mvn verify -Pserver-integration -Dpz.it.npcHumanStride=true` to enable
+the human locomotion assertion. It uses an isolated, zombie-free world and
+an assigned-task profile. A test-only observer at `ServerMap.preupdate`
+issues `MOVE_TO` commands. The production NPC tick still owns pathfinding,
+animation updates, and movement. The assertion compares native clip
+displacement with committed steps on a clear route, checks square ownership
+and stop, and covers walk, run, sprint, both signed limp blends, and running
+after logical treatment with a subsequent unrelated hit. It removes the actor
+on completion.
+
+The observer serializes the production movement and gait packets and the
+vanilla injury packet. It runs the native readers, binds the decoded state
+to the fixture actor, and checks the flags, blend inputs, cached pace
+modifiers, and the flags after the native movement-state transition.
+`npc-human-stride.csv` records the steps, deferred movement, and selected
+blend. This exercises the wire format and state application in the child
+JVM. Delivery timing and rendered transitions on a connected client require
+a separate client session.
+
 ### NPC indoor roaming
 
 ```powershell
@@ -129,6 +150,10 @@ disposable save. The encounter must walk, lunge, deal damage and complete the
 native attack, while the zombie outside the encounter receives zero native
 updates. The sprint variant requires the animator to select the test mod's
 lunge node, which uses the stock `Zombie_Sprint06` clip with a custom scale.
+After the zombie begins walking, the observer places the detached NPC on its
+loaded square and seeds the zombie's remembered target and sight timer. The
+next regular `IsoZombie.update()` must recalculate vision for player index
+`-1`, keep the NPC target, advance toward it, and complete the native attack.
 The assertion deactivates the NPC and checks that the zombie leaves native
 simulation before it removes the fixture actors. The run's
 `npc-zombie-trace.txt` records states, animation nodes, movement and health.
@@ -143,6 +168,14 @@ The custom sprint node advanced 0.52 tiles per update in the two
 unblended lunge samples. Both encounters dealt damage, completed the
 attack, then stopped receiving updates when the NPC deactivated. The
 uncontrolled zombie recorded zero native updates in both runs.
+
+On December 10, 2026, the slotless-NPC sight check passed on Windows with
+JDK 25.0.1 and the original 42.23.0-RC4 JAR
+(`c01e7275185421bf7f772853fc33024b111f6dac51ff8d5fa7e2dfc02943cb16`).
+The zombie retained its target, traveled another 4.62 tiles, and damaged the
+NPC. The server logged no lighting index exception during this run and exited
+cleanly. The probe, hook evidence, and console log are under
+`target/server-integration/run-12642015869107305563`.
 
 ### NPC attacks on thumping and bumped zombies
 

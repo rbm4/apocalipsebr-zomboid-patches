@@ -85,7 +85,7 @@ public final class AssignedTaskModule implements HumanModule {
             actuator.stopMoving();moving=false;
         }
         if(!moving){
-            if(!actuator.startMovement(new MovementRequest.To(goal),now)){finish(Status.FAILED,"route_rejected",actuator);return;}
+            if(!actuator.startMovement(new MovementRequest.To(goal,command.movementPace()),now)){finish(Status.FAILED,"route_rejected",actuator);return;}
             moving=true;routeGoal=goal;nextReplan=now+1_000_000_000L;
         }
         var result=actuator.updateMovement(now);

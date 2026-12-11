@@ -57,6 +57,8 @@ public final class NpcModule implements AgentModule {
             for(String target:ACTOR_TARGETS.subList(5,11))
                 checks.add(new HookCheck("npc-trade-"+target.substring(target.lastIndexOf('.')+1),target,"processServer",hooks,"trade",false));
             String zombies=NpcZombieHooks.class.getName(),combat=NpcCombatHooks.class.getName();
+            checks.add(new HookCheck("npc-zombie-ambient-vision","zombie.characters.IsoZombie",
+                "updateVisionRadius",zombies,"usesAmbientVisionLight",false));
             String[][] contracts={
                 {"zombie.popman.NetworkZombieManager","updateAuth",zombies,"auth"},
                 {"zombie.popman.NetworkZombieManager","moveZombie",zombies,"move"},
@@ -188,6 +190,7 @@ public final class NpcModule implements AgentModule {
                 .visit(Advice.to(NpcZombieAdvice.NativeRemote.class).on(named("isRemote").and(hasDescriptor("()Z"))))
                 .visit(Advice.to(NpcZombieAdvice.NativeGui.class).on(named("updateForServerGui").and(hasDescriptor("()V"))));
             case "zombie.characters.IsoZombie"->builder
+                .visit(new NpcZombieVisionVisitor())
                 .visit(Advice.to(NpcZombieAdvice.NativeRemote.class).on(named("allowsInvisibleAnimationSkips").and(hasDescriptor("()Z"))))
                 .visit(Advice.to(NpcZombieAdvice.NativeRetarget.class).on(named("setTarget").and(hasDescriptor("(Lzombie/iso/IsoMovingObject;)V"))))
                 .visit(Advice.to(NpcZombieAdvice.NativeTargetVisibility.class).on(named("isTargetVisible").and(hasDescriptor("()Z"))));

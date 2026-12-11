@@ -11,6 +11,7 @@ import cloud.apocalipse.pz.agent.features.npc.survival.SurvivalSettings;
 import cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieController;
 import java.lang.instrument.Instrumentation;
 import java.io.PrintWriter;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -25,6 +26,7 @@ import zombie.ai.State;
 import zombie.ai.states.BumpedState;
 import zombie.ai.states.ThumpState;
 import zombie.characters.IsoZombie;
+import zombie.characters.IsoPlayer;
 import zombie.iso.IsoDirections;
 import zombie.iso.IsoGridSquare;
 import zombie.network.ServerMap;
@@ -51,6 +53,10 @@ public final class NpcZombieSimulationProbe {
     private static List<StreamingWorkload.Cell> cells;
     private static long started;
     private static boolean registered, done, walked, lunged, attacked, damaged, customLunge;
+    private static IsoPlayer visionTarget;
+    private static Field bonusSpotTime;
+    private static int visionUpdate;
+    private static float pursuitAfterVision;
     private static IsoZombie subject, sentinel;
     private static int subjectUpdates, sentinelUpdates;
     private static int previousUpdates;
@@ -90,7 +96,24 @@ public final class NpcZombieSimulationProbe {
     }
 
     public static void onUpdate(Object body) {
-        if (body == subject) subjectUpdates++;
+        if (body == subject) {
+            subjectUpdates++;
+            if (!done && walked && visionTarget == null && subject.getTarget() instanceof IsoPlayer target) {
+                try {
+                    require(target.getIndex() == -1, "Vision fixture unexpectedly has a player slot");
+                    var square = ServerMap.instance.getGridSquare(target.getXi(), target.getYi(), target.getZi());
+                    require(square != null, "Vision fixture target square is unloaded");
+                    target.setCurrentSquare(square);
+                    subject.spottedLast = target;
+                    bonusSpotTime.setFloat(subject, 6);
+                    subject.visionRadiusResult = Float.NaN;
+                    visionTarget = target;
+                    visionUpdate = subjectUpdates;
+                } catch (ReflectiveOperationException | AssertionError failure) {
+                    finish(failure);
+                }
+            }
+        }
         if (body == sentinel) sentinelUpdates++;
     }
 
@@ -138,6 +161,14 @@ public final class NpcZombieSimulationProbe {
             customLunge |= "lunge".equals(state) && nodes.contains(SPRINT_NODE);
             float x=subject.getX(), y=subject.getY();
             float step = (float)Math.hypot(x-previousX,y-previousY);
+            if (visionTarget != null && subjectUpdates == visionUpdate) {
+                require(Float.isFinite(subject.visionRadiusResult), "Native NPC sight check did not complete");
+                require(subject.getTarget() == visionTarget, "Native NPC sight check lost the target");
+                trace.add("# slotless NPC sight check completed at update " + visionUpdate
+                    + "; visionRadius=" + subject.visionRadiusResult);
+            } else if (visionTarget != null && subject.getTarget() == visionTarget) {
+                pursuitAfterVision += step;
+            }
             distance += step;
             previousX=x;previousY=y;
             float health=ServerHumanFactory.getInstance().state(NPC).vitals().health();
@@ -149,6 +180,9 @@ public final class NpcZombieSimulationProbe {
             if (damaged && !"attack".equals(state)) {
                 require(controller.nativeSimulation(subject), "NPC zombie lost native authority before striking");
                 require(walked && lunged && attacked && distance > 3, "Native encounter did not walk, lunge, and attack");
+                require(visionUpdate > 0 && pursuitAfterVision > .5F,
+                    "Native zombie did not pursue the slotless NPC after rechecking vision");
+                trace.add("# pursuit after slotless sight check: " + pursuitAfterVision + " tiles");
                 require(!Boolean.getBoolean(SPRINT) || customLunge, "Native animator did not select the custom sprint lunge node");
                 require(ServerHumanFactory.getInstance().deactivate(NPC),"NPC victim did not deactivate");
                 releaseUpdates=subjectUpdates;
@@ -170,8 +204,10 @@ public final class NpcZombieSimulationProbe {
         return start;
     }
 
-    private static void startEncounter(ServerMap map) {
+    private static void startEncounter(ServerMap map) throws ReflectiveOperationException {
         var start = findStrip(map);
+        bonusSpotTime = IsoZombie.class.getDeclaredField("bonusSpotTime");
+        bonusSpotTime.setAccessible(true);
         int x=start.getX(), y=start.getY();
         var factory=ServerHumanFactory.getInstance();
         ServerHumanProfiles.registry().register(new HumanProfile(PROFILE,1,"modules",Map.of(),"","none",false,false,

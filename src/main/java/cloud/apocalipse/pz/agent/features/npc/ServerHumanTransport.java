@@ -8,9 +8,13 @@ import zombie.network.PacketTypes;
 import zombie.network.packets.INetworkPacket;
 import zombie.network.packets.character.PlayerPacketReliable;
 import zombie.network.chat.ChatServer;
+import cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers.Animation;
+import cloud.apocalipse.pz.agent.features.npc.ServerHumanMovement.Gait;
 
-/** Only vanilla 42.22.1 packets cross the wire; clients need no new Java classes. */
+/** Vanilla player packets for server-owned human NPCs. */
 final class ServerHumanTransport {
+    record MovementPresentation(boolean running, boolean sprinting, Animation animation, long retryAt) { }
+    private static final long STATE_RETRY_NANOS = ServerHumanFactory.UPDATE_NANOS;
     record Equipment(int primary,int secondary,int condition,int ammo,boolean chambered,boolean jammed) { }
     private ServerHumanTransport() {
     }
@@ -22,7 +26,7 @@ final class ServerHumanTransport {
         equipment(human,connection);
         if(human.aiming)new ServerHumanAimPacket(human,true).sendToClient(PacketTypes.PacketType.State,connection);
         human.movementPresentation.remove(connection);
-        movementPresentation(human, connection, human.movement.presentation().animation());
+        movementPresentation(human, connection, human.movement.snapshot(), System.nanoTime());
         // Also clear a previously interrupted emote when a known client reloads.
         emote(human, connection, human.emote != null);
         human.movement.announceTraversal(connection);
@@ -34,7 +38,7 @@ final class ServerHumanTransport {
     static void idle(ServerHuman human, UdpConnection connection) {
         if(human.seating!=null&&!human.seating.transport.movementAllowed(connection))return;
         var motion = human.movement.snapshot();
-        movementPresentation(human, connection, motion.animation());
+        movementPresentation(human, connection, motion, System.nanoTime());
         movementPacket(human, motion).sendToClient(PacketTypes.PacketType.PlayerUpdateReliable, connection);
     }
 
@@ -42,6 +46,7 @@ final class ServerHumanTransport {
     static void movement(ServerHuman human) {
         PlayerPacketReliable packet = null;
         ServerHumanMovement.Snapshot motion = null;
+        long now = System.nanoTime();
         for (var viewer : human.viewers) {
             if (!human.isRelevant(viewer)) continue;
             if(human.seating!=null&&!human.seating.transport.movementAllowed(viewer))continue;
@@ -49,7 +54,7 @@ final class ServerHumanTransport {
                 motion = human.movement.snapshot();
                 packet = movementPacket(human, motion);
             }
-            movementPresentation(human, viewer, motion.animation());
+            movementPresentation(human, viewer, motion, now);
             packet.sendToClient(PacketTypes.PacketType.PlayerUpdateReliable, viewer);
         }
     }
@@ -59,6 +64,7 @@ final class ServerHumanTransport {
         var motion=human.movement.snapshot();
         var snapshot=new ServerHumanMovement.Snapshot(point.x(),point.y(),point.z(),human.player.getDirectionAngleRadians(),
             human.player.getDirectionAngleRadians(),ServerHumanMovement.Gait.IDLE,0,0,motion.animation());
+        movementPresentation(human, viewer, snapshot, System.nanoTime());
         movementPacket(human,snapshot).sendToClient(PacketTypes.PacketType.PlayerUpdateReliable,viewer);
     }
 
@@ -97,16 +103,31 @@ final class ServerHumanTransport {
         if (human.player.isPerformingAnAction())
             packet.booleanVariables |= (short)(1 << NetworkPlayerVariables.Flags.isPerformingAction.ordinal());
         packet.disconnected = false;
-        packet.variables.set(human.player);
+        var animation = motion.animation();
+        boolean fast = motion.gait() == Gait.RUN || motion.gait() == Gait.SPRINT;
+        human.movementVariables.set(packet.variables, animation.walkInjury(),
+            fast ? animation.runSpeed() : animation.walkSpeed());
         return packet;
     }
 
-    private static void movementPresentation(ServerHuman human, UdpConnection connection,
-            cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers.Animation animation) {
-        if (animation.equals(human.movementPresentation.get(connection))) return;
-        // Native injury packet supplies the cached walk/run modifiers used by remote-player animation.
-        INetworkPacket.send(connection, PacketTypes.PacketType.PlayerInjuries, human.player);
-        human.movementPresentation.put(connection, animation);
+    private static void movementPresentation(ServerHuman human, UdpConnection connection, ServerHumanMovement.Snapshot motion, long now) {
+        var previous = human.movementPresentation.get(connection);
+        boolean running = motion.gait() == Gait.RUN;
+        boolean sprinting = motion.gait() == Gait.SPRINT;
+        boolean changed = previous == null || running != previous.running() || sprinting != previous.sprinting();
+        boolean retry = !changed && previous.retryAt() != 0 && now - previous.retryAt() >= 0;
+        boolean injuryChanged = previous == null || !motion.animation().equals(previous.animation());
+        if (!changed && !retry && !injuryChanged) return;
+        if (changed || retry) {
+            new ServerHumanGaitPacket(human.player, motion.gait()).sendToClient(PacketTypes.PacketType.State, connection);
+        }
+        if (injuryChanged || retry) {
+            INetworkPacket.send(connection, PacketTypes.PacketType.PlayerInjuries, human.player);
+        }
+        // A newly announced actor may still be queued for addition to the
+        // observer's cell, where vanilla ignores State until it joins the list.
+        long retryAt = changed ? now + STATE_RETRY_NANOS : retry ? 0 : previous.retryAt();
+        human.movementPresentation.put(connection, new MovementPresentation(running, sprinting, motion.animation(), retryAt));
     }
 
     static void remove(ServerHuman human, UdpConnection connection) {

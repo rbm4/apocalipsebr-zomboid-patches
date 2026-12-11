@@ -5,6 +5,7 @@ import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
 import cloud.apocalipse.pz.agent.integration.probe.NpcSeatingProbe;
 import cloud.apocalipse.pz.agent.integration.probe.NpcZombieSimulationProbe;
 import cloud.apocalipse.pz.agent.integration.probe.NpcStairsProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcHumanStrideProbe;
 import cloud.apocalipse.pz.agent.integration.probe.NpcIndoorRoutineProbe;
 import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
 
@@ -120,6 +121,7 @@ public final class ServerTestContext implements AutoCloseable {
         }
         if (Boolean.parseBoolean(settings.getProperty(NpcSeatingProbe.PROPERTY))
                 || Boolean.parseBoolean(settings.getProperty(NpcStairsProbe.PROPERTY))
+                || Boolean.parseBoolean(settings.getProperty(NpcHumanStrideProbe.PROPERTY))
                 || Boolean.parseBoolean(settings.getProperty(NpcIndoorRoutineProbe.PROPERTY))
                 || Boolean.parseBoolean(settings.getProperty(NpcZombieSimulationProbe.PROPERTY))) {
             Files.writeString(config.resolve("agent-integration_SandboxVars.lua"),

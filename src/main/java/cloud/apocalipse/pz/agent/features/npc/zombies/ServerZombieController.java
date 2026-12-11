@@ -24,11 +24,31 @@ public final class ServerZombieController {
     private static final boolean NATIVE_SIMULATION=AgentConfiguration.booleanProperty(AgentConfiguration.NPC_NATIVE_ZOMBIE_SIMULATION);
     private static final int MAX_SESSIONS=128, MAX_OBSERVATIONS=512;
     private final IdentityHashMap<IsoZombie,ServerZombieSession> sessions=new IdentityHashMap<>();
+    private static final long HANDOFF_RELAY_NANOS = 200_000_000L;
+    private final IdentityHashMap<IsoZombie,Handoff> handoffs = new IdentityHashMap<>();
     private final IdentityHashMap<IsoZombie,Motion> observations=new IdentityHashMap<>();
     private ZombieVictimPort victims;
     private List<Victim> targets=List.of();
     private long now, nextTargets;
     private boolean releasing;
+    private static final class Handoff {
+        final short id;
+        final int instance;
+        long nextRelay;
+
+        Handoff(IsoZombie zombie, long now) {
+            id = zombie.onlineId;
+            instance = zombie.getID();
+            nextRelay = now;
+        }
+
+        boolean live(IsoZombie zombie) {
+            return zombie.onlineId == id && zombie.getID() == instance
+                && !zombie.isDead() && zombie.getHealth() > 0
+                && ServerMap.instance.zombieMap.get(id) == zombie;
+        }
+    }
+
     private static final class Motion {
         int instance;short id;float x,y,speed;long at,first,last,blockedUntil,nextDiagnostic;
         final ServerZombiePace pace=new ServerZombiePace();
@@ -165,6 +185,8 @@ public final class ServerZombieController {
         if(current==null || current.body()!=choice.body())return rejected(zombie,"victim_changed",stamp);
         choice=current;
         boolean nativeSimulation=NATIVE_SIMULATION && !DebugOptions.instance.threadAnimation.getValue();
+        var previousHandoff = handoffs.remove(zombie);
+        if (previousHandoff != null) logHandoff(zombie, previousHandoff, "reacquired");
         sessions.put(zombie,new ServerZombieSession(adapter,choice,stamp,engaged,nativeSimulation));
         NetworkZombieManager.getInstance().moveZombie(zombie,null,null);
         adapter.target(choice);adapter.present(false,false);
@@ -246,7 +268,10 @@ public final class ServerZombieController {
     private void release(IsoZombie zombie,String reason,long stamp){
         var session=sessions.remove(zombie);if(session==null)return;
         session.nativeBody.close();
-        session.nativeBody.diagnostic("released",reason);
+        session.nativeBody.diagnostic("released", reason + "; currentId=" + zombie.onlineId
+            + "; registered=" + (ServerMap.instance.zombieMap.get(session.nativeBody.onlineId) == zombie)
+            + "; square=" + (zombie.getCurrentSquare() != null) + "; dead=" + zombie.isDead()
+            + "; health=" + zombie.getHealth());
         if(zombie.getID()!=session.nativeBody.instanceId || zombie.onlineId!=session.nativeBody.onlineId)return;
         var sample=observations.get(zombie);
         if(sample==null && observations.size()<MAX_OBSERVATIONS){sample=new Motion();sample.instance=zombie.getID();sample.id=zombie.onlineId;observations.put(zombie,sample);}
@@ -261,6 +286,13 @@ public final class ServerZombieController {
         zombie.getNetworkCharacterAI().resetSpeedLimiter();
         zombie.lastChangeOwner=0; // A release must not wait for the ordinary transfer cooldown.
         if(ServerMap.instance.zombieMap.get(zombie.onlineId)==zombie){
+            if (!reason.equals("shutdown")) {
+                var handoff = new Handoff(zombie, stamp);
+                if (handoff.live(zombie) && zombie.getOwner() == null) {
+                    handoffs.put(zombie, handoff);
+                    logHandoff(zombie, handoff, "waiting_for_owner");
+                }
+            }
             releasing=true;
             try{NetworkZombieManager.getInstance().updateAuth(zombie);}
             finally{releasing=false;}
@@ -269,11 +301,43 @@ public final class ServerZombieController {
     public void prepare(IsoZombie zombie,ZombiePacket packet){
         if(controls(zombie)&&!nativeSimulation(zombie))sessions.get(zombie).nativeBody.packet(packet);
     }
+    public boolean relayingHandoff(IsoZombie zombie) {
+        var handoff = handoffs.get(zombie);
+        return handoff != null && handoff.live(zombie) && zombie.getOwner() == null;
+    }
+
     public void addRelays(java.util.Collection<IsoZombie> output){
         for(var entry:sessions.entrySet())if(controls(entry.getKey()) && entry.getValue().relayDue(now))output.add(entry.getKey());
+
+        // The registry bounds this set to live former NPC subjects. An unowned
+        // zombie can need the relay indefinitely, so timeout alone never drops it.
+        var iterator = handoffs.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            var zombie = entry.getKey();
+            var handoff = entry.getValue();
+            if (!handoff.live(zombie)) {
+                iterator.remove();
+                logHandoff(zombie, handoff, "body_removed_or_dead");
+            } else if (zombie.getOwner() != null) {
+                iterator.remove();
+                logHandoff(zombie, handoff, "vanilla_owner_assigned");
+            } else if (now >= handoff.nextRelay) {
+                output.add(zombie);
+                handoff.nextRelay = now + HANDOFF_RELAY_NANOS;
+            }
+        }
+    }
+
+    private static void logHandoff(IsoZombie zombie, Handoff handoff, String phase) {
+        HumanLog.log(HumanLog.Level.DEBUG, () -> "zombie handoff id=" + handoff.id
+            + "; instance=" + handoff.instance + "; phase=" + phase + "; currentId=" + zombie.onlineId
+            + "; registered=" + (ServerMap.instance.zombieMap.get(handoff.id) == zombie)
+            + "; square=" + (zombie.getCurrentSquare() != null) + "; dead=" + zombie.isDead()
+            + "; health=" + zombie.getHealth());
     }
     public void reset(){
         for(var zombie:new ArrayList<>(sessions.keySet()))release(zombie,"shutdown",System.nanoTime());
-        observations.clear();targets=List.of();nextTargets=0;victims=null;
+        handoffs.clear();observations.clear();targets=List.of();nextTargets=0;victims=null;
     }
 }
