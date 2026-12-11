@@ -103,7 +103,7 @@ public final class ServerHumanProfiles {
             if(p.walkingPatterns().stream().noneMatch(s->s.slot().equals("background")))throw new IllegalArgumentException("Survival needs a background movement scope");
             if(p.modules().stream().anyMatch(other->!other.moduleId().equals("survival")&&other.priority()<=b.priority()))
                 throw new IllegalArgumentException("Survival must precede all autonomous modules");
-        },(p,b)->new cloud.apocalipse.pz.agent.features.npc.survival.SurvivalModule(p.survival()));
+        },(p,b)->new cloud.apocalipse.pz.agent.features.npc.survival.SurvivalModule(p.survival(),p.combat()));
         registry.registerBehavior("modules",p->{
             announcements(p);modules.validate(p);
             if(p.encounter().enabled()!=p.modules().stream().anyMatch(b->b.moduleId().equals("player-encounter")))

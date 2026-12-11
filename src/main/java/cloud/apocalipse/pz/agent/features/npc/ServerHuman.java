@@ -62,6 +62,7 @@ final class ServerHuman {
         }
     }
     boolean aiming;
+    final ZombieBiteGuard biteGuard=new ZombieBiteGuard();
     final ServerHumanAttackReplay playerAttackReplay = new ServerHumanAttackReplay();
     long nextPlayerHitTrace;
     int playerHitTraceLines;

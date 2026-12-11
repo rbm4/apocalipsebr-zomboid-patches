@@ -27,6 +27,7 @@ final class ServerHumanPerception {
     private final IdentityHashMap<IsoGameCharacter,Binding> bindings=new IdentityHashMap<>();
     private final List<Offset> offsets;
     private final double awarenessRadius;
+    private final double visualRadius;
     private final int nearTiles;
     private final boolean survivalEnabled;
     private final Cursor near=new Cursor(),far=new Cursor(),stairs=new Cursor();
@@ -41,7 +42,8 @@ final class ServerHumanPerception {
     ServerHumanPerception(ServerHuman human){
         this.human=human;
         survivalEnabled=human.profile.modules().stream().anyMatch(m->m.moduleId().equals("survival"));
-        awarenessRadius=survivalEnabled?Math.max(human.profile.perceptionRadius(),Math.min(24,human.profile.survival().retreatDistance()+human.profile.survival().crowdRadius())):human.profile.perceptionRadius();
+        visualRadius=human.profile.combat().perceptionRadius(human.profile.perceptionRadius());
+        awarenessRadius=survivalEnabled?Math.max(visualRadius,Math.min(24,human.profile.survival().retreatDistance()+human.profile.survival().crowdRadius())):visualRadius;
         int radius=(int)Math.ceil(awarenessRadius);
         var offsets=new ArrayList<Offset>();
         for(int x=-radius;x<=radius;x++)for(int y=-radius;y<=radius;y++)offsets.add(new Offset(x,y));
@@ -226,7 +228,7 @@ final class ServerHumanPerception {
             &&human.player.getCell().getGridSquare(zombie.getXi(),zombie.getYi(),zombie.getZi())==zombie.getCurrentSquare()&&membership(zombie)!=null;
     }
     private double distance(IsoGameCharacter body){double dx=body.getX()-human.player.getX(),dy=body.getY()-human.player.getY();return dx*dx+dy*dy;}
-    private double radiusSquared(){return human.profile.perceptionRadius()*human.profile.perceptionRadius();}
+    private double radiusSquared(){return visualRadius*visualRadius;}
     boolean visible(IsoGameCharacter body){
         if(!human.profile.requireLos())return true;
         if(body.getCurrentSquare()==null)return false;

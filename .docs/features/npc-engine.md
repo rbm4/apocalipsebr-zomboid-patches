@@ -278,6 +278,52 @@ hook transformation and shaded linkage were checked against the original
 42.23.0-RC1 JAR. A dedicated-server run with a compatible client is still needed
 to verify live drag animation and body placement on stairs.
 
+## Combat rating and independent squads
+
+The NPC runtime resolves the published profile's `combat_rating` (0–100) and
+`melee_enabled` values when composing the actor. Rating 0 preserves the
+previous accuracy and timing. The first 30 points cover half of the gap to
+each capability's maximum, and ratings 31–100 cover the other half.
+Disabling melee excludes the crowbar from weapon selection while keeping
+the fixed, finite pistol loadout and the existing reload behavior.
+
+The shared server hit commitment blends the weapon's baseline chance
+toward 100% after regular target and attack-line validation. At rating 100,
+the pistol has a 320 ms windup and 280 ms recovery, compared to the
+previous 480–720 ms windup and 560–840 ms recovery. Timing excludes approach,
+initial equip, reload, and simulation-tick quantization. The rating also
+reduces equip delay, movement unlock, spacing reaction, approach replan,
+and survival retry and stall timings. Perception retains its scan and ray
+budgets and adds up to eight visual tiles with a ceiling of 32.
+A retreat keeps the route to its chosen fallback through target loss and
+keeps recent threat positions for a bounded retry. Firing still needs a
+current visual target. Arrival or route failure returns control to survival
+for recovery or replanning.
+
+The manager's V77 migration adds the combat fields and server-scoped
+`npc_engine.combat_squad_member` rows. Apply the migration before deploying
+the agent that reads the new schema. The migration grants the engine role
+`pz_server_01` access to the membership table under the existing
+`apocalipsebr` migration ownership and creator defaults. Combat-enabled members of existing
+patrols are copied into combat rosters. The `apoc-dev` trio shares
+`rpd-survivors` without a group patrol route. Jill has rating 40, Carlos 20,
+and Ada 90. Their new revisions add survival and preserve the existing
+walking, work, dialogue and rest configuration.
+
+Responders run toward the squad report, then continue closing at run pace
+until they can attack. A report carries a bounded same-floor destination.
+The responder must acquire the target on its own before attacking. Patrol
+membership continues to control shared patrol routes and group recovery.
+Focused Windows/JDK 25 validation passed 30 agent tests, including the
+existing NPC transformations against the original 42.23.0-RC1 JAR, and
+built the shaded artifact. Manager validation passed 25 tests, including
+the V77 upgrade and engine-role queries on PostgreSQL 17. The full agent
+suite encountered signed-game-class and test-double conflicts in
+`PostgresHookTest` and `TelemetryWorldSnapshotTest`. The telemetry conflict
+also reproduced on the unchanged checkout. Live validation still needs a
+reported zombie around a corner, the run-to-combat handoff, and withdrawal
+through a temporary loss of sight.
+
 ## Zombie combat outside patrol territory
 
 The zombie engagement module can engage a fresh, visible zombie while the NPC
@@ -306,6 +352,22 @@ vanilla server zombie target lookup keeps its connected-player lookup first
 and checks the active NPC registry for a detached player with the same
 online ID. A vanilla client does not report its local death presentation.
 
+The server uses attack presentation fields while building and applying each
+NPC hit packet and clears them when the commit exits, including an exception.
+Detached NPCs do not execute the vanilla swipe-state exit that normally clears
+`AttackType`. A stale value blocks frontal bites in the original
+`AttackState.animEvent` before the NPC contact advice can run. A standing hit deflects only frontal bites from the
+zombie incarnation that was hit, during the rating-scaled 150–350 ms
+follow-through. Other zombies, misses, floor attacks, and bites outside the
+window use ordinary damage handling. A dead NPC's logical or native state
+rejects outgoing commits.
+
+The legacy zombie driver can present windups to clients without entering a
+server Java attack state. When a legacy strike resolves, the server adds
+reachable, unexpired windups missing from vanilla's crowd count. The count
+honors vanilla drag-down settings, crawler eligibility, strength thresholds,
+and distance. The existing authoritative death path handles the result.
+
 Combat spacing samples a 200–500 ms response delay. A nearby secondary
 threat can schedule a retreat without waiting on the ordinary spacing timer.
 If that threat clears before the response, the pending retreat is canceled.
@@ -318,7 +380,15 @@ The route still uses normal collision checks and the existing retreat duration.
 strike timing. Control belongs to the existing encounter session on the
 simulation thread. Admission requires a valid live zombie and an eligible
 NPC. Vanilla ownership bookkeeping clears the client connection before the
-session can use native simulation.
+session can use native simulation. When vanilla accepts and copies an update
+from the current owner, the server can take over in that same handler if the
+resolved target is the same live NPC on the same floor. This path has no tile
+radius, line-of-sight, or roaming cooldown requirement. Native reactions,
+traversal, and session capacity still constrain takeover. A distant encounter
+uses pathfinding and retains the stall timeout. It returns to the ordinary
+local perception budget once within 24 tiles. Damage still requires a current,
+validated contact. DEBUG logs label the admission `owner_reported_npc` and use
+the same zombie ID for `revocation_submitted` to the previous owner.
 
 The session installs the native character and zombie animation callbacks in
 its private variable source and handles the native animation's set and clear

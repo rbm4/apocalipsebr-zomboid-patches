@@ -59,6 +59,6 @@ final class ServerHumanRetaliation implements RetaliationPort {
                 if(distance()>weapon.reach()||!clearAttackLine(weapon))return false;
                 return ServerHumanCombatNetwork.commit(human,target,weapon.itemId(),0,strike,at);
             }
-        },HumanWeaponCombat.Mode.AUTO);
+        },HumanWeaponCombat.Mode.AUTO,human.profile.combat());
     }
 }

@@ -23,7 +23,10 @@ final class ServerHumanCombatApproach implements CombatRoutePlanner.Grid {
     private java.util.function.Predicate<Tile> assistanceScope;
     void assistanceScope(java.util.function.Predicate<Tile> value){assistanceScope=value;}
     ServerHumanCombatApproach(ServerHuman human,IsoGameCharacter target){this(human,target,()->ThreadLocalRandom.current().nextDouble());}
-    ServerHumanCombatApproach(ServerHuman human,IsoGameCharacter target,DoubleSupplier random){this.human=human;this.target=target;tactics=new HumanCombatTactics(random);}
+    ServerHumanCombatApproach(ServerHuman human,IsoGameCharacter target,DoubleSupplier random){this.human=human;this.target=target;tactics=new HumanCombatTactics(random,human.profile.combat());}
+    private MovementModifiers.Pace closingPace(){
+        return assistanceScope!=null||distance()>3.5?MovementModifiers.Pace.RUN:MovementModifiers.Pace.WALK;
+    }
     double distance(){return Math.hypot(target.getX()-human.player.getX(),target.getY()-human.player.getY());}
     boolean clear(float x,float y,boolean ranged){
         return ServerHumanAttackLine.clear(human,target,x,y,ranged);
@@ -76,13 +79,13 @@ final class ServerHumanCombatApproach implements CombatRoutePlanner.Grid {
         if(!planned||now>=nextRepath&&(moved>2.25||!routeActive)){
             if(failures>=3)return HumanActuator.MotionStatus.FAILED;
             var route=CombatRoutePlanner.plan(this,new Tile(human.player.getXi(),human.player.getYi()),target.getX(),target.getY(),order.minimum(),order.maximum());
-            nextRepath=now+700_000_000L;goalX=target.getX();goalY=target.getY();planned=true;
-            var pace=distance()>3.5?MovementModifiers.Pace.RUN:MovementModifiers.Pace.WALK;
+            nextRepath=now+human.profile.combat().duration(700_000_000L,250_000_000L);goalX=target.getX();goalY=target.getY();planned=true;
+            var pace=closingPace();
             routeActive=!route.isEmpty()&&human.movement.start(route,this,pace,now);
             if(!routeActive){failures++;return HumanActuator.MotionStatus.RUNNING;}
         }
         if(!routeActive)return HumanActuator.MotionStatus.RUNNING;
-        human.movement.requestPace(distance()>3.5?MovementModifiers.Pace.RUN:MovementModifiers.Pace.WALK);
+        human.movement.requestPace(closingPace());
         var motion=human.movement.update(now);
         if(motion!=HumanActuator.MotionStatus.RUNNING)routeActive=false;
         if(motion==HumanActuator.MotionStatus.FAILED){failures++;human.movement.stop();}

@@ -26,7 +26,7 @@ final class ServerHumanWeaponBackend implements ServerHumanCombat.Backend {
             public HumanActuator.MotionStatus approach(HumanCombatInventory.Weapon weapon,long at){
                 if(request.externalMovement()&&human.movement.traversing())return HumanActuator.MotionStatus.RUNNING;
                 if(request.externalMovement())return distance()<=weapon.reach()&&clearAttackLine(weapon)?HumanActuator.MotionStatus.SUCCEEDED:HumanActuator.MotionStatus.FAILED;
-                posture(distance()<=3.5);
+                posture(request.template()!=HumanCombat.Template.SQUAD_ASSIST&&distance()<=3.5);
                 var motion=approach.update(weapon,at);
                 if(human.actuator.intent().guarded()&&!human.movement.traversing())face();
                 return motion;
@@ -55,6 +55,6 @@ final class ServerHumanWeaponBackend implements ServerHumanCombat.Backend {
                 if(human.perception.resolveZombie(request.target())!=target||distance()>weapon.reach()||!clearAttackLine(weapon))return false;
                 return ServerHumanCombatNetwork.commit(human,target,weapon.itemId(),executionId,strike,at);
             }
-        },mode);
+        },mode,human.profile.combat());
     }
 }

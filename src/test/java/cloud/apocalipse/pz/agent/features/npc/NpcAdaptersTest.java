@@ -30,6 +30,45 @@ public class NpcAdaptersTest {
         }
     }
 
+    @Test void serverAttackClearsVanillaBiteGuardOnSuccessAndFailure() throws Exception {
+        var log = java.nio.file.Path.of("target/npc-attack-presentation-fixture.log");
+        var classpath = System.getProperty("pz.game.jar") + java.io.File.pathSeparator + System.getProperty("java.class.path");
+        var process = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin/java").toString(),
+            "-Xverify:all", "-cp", classpath, NpcAdaptersTest.class.getName(), "attack-presentation")
+            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertTrue(process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "Attack presentation fixture timed out");
+            assertEquals(0, process.exitValue(), java.nio.file.Files.readString(log));
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    private void checkAttackPresentation() throws Exception {
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        var unsafe = (sun.misc.Unsafe) field.get(null);
+        var actor = (zombie.characters.IsoPlayer) unsafe.allocateInstance(zombie.characters.IsoPlayer.class);
+        setField(zombie.characters.IsoGameCharacter.class, actor, "gameVariables",
+            new zombie.core.skinnedmodel.advancedanimation.AnimationVariableSource());
+        actor.setAttackType(zombie.AttackType.NONE);
+        try (var attack = new ServerHumanCombatNetwork.AttackPresentation(actor, true, false)) {
+            assertEquals(zombie.AttackType.SHOT, actor.getAttackType());
+            actor.setVariable("ZombieHitReaction", "Shot");
+        }
+        assertEquals("", actor.getAttackType().toString());
+        assertEquals("", actor.getVariableString("ZombieHitReaction"));
+        assertThrows(IllegalStateException.class, () -> {
+            try (var attack = new ServerHumanCombatNetwork.AttackPresentation(actor, false, true)) {
+                assertEquals(zombie.AttackType.MELEE_TO_FLOOR, actor.getAttackType());
+                assertTrue(actor.isAimAtFloor());
+                throw new IllegalStateException("simulated packet failure");
+            }
+        });
+        assertEquals(zombie.AttackType.NONE, actor.getAttackType());
+        assertFalse(actor.isAimAtFloor());
+    }
+
     private void checkRestoredSeatClassification() {
         var seatSprite = new IsoSprite();
         seatSprite.getProperties().set(IsoFlagType.solidtrans);
@@ -117,6 +156,10 @@ public class NpcAdaptersTest {
 
     public static void main(String[] args) throws Exception {
         var fixture = new NpcAdaptersTest();
+        if (args.length > 0 && args[0].equals("attack-presentation")) {
+            fixture.checkAttackPresentation();
+            return;
+        }
         if (args.length > 0 && args[0].equals("restored-seat")) {
             fixture.checkRestoredSeatClassification();
             fixture.checkDialogueReleasePreservesStoppingFloor();

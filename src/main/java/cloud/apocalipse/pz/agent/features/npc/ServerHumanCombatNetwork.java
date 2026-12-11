@@ -5,6 +5,7 @@ import zombie.AttackType;
 import zombie.CombatManager;
 import zombie.characters.CharacterStat;
 import zombie.characters.IsoGameCharacter;
+import zombie.characters.IsoPlayer;
 import zombie.characters.IsoZombie;
 import zombie.core.random.Rand;
 import zombie.inventory.types.HandWeapon;
@@ -40,6 +41,7 @@ final class ServerHumanCombatNetwork {
         return true;
     }
     static boolean commit(ServerHuman human,IsoGameCharacter target,int itemId,long execution,long strike,long now){
+        if(human.state.snapshot().dead()||human.player.isDead())return false;
         HandWeapon weapon=human.inventory.item(itemId);
         if(weapon==null||human.player.getPrimaryHandItem()!=weapon||weapon.getCondition()<=0||target.isDead()||human.movement.traversing())return false;
         if(target instanceof zombie.characters.IsoPlayer player&&(!ServerHumanRetaliation.pvp(human.player,player,weapon.isRanged())
@@ -49,15 +51,29 @@ final class ServerHumanCombatNetwork {
         var actor=human.player;
         if(!ServerHumanAttackLine.clear(human,target,actor.getX(),actor.getY(),weapon.isRanged()))return false;
         if(human.healing!=null)human.healing.combat(now);
-        actor.setUseHandWeapon(weapon);actor.setDoShove(false);actor.setAimAtFloor(target.isOnFloor());
-        actor.setAttackType(weapon.isRanged()?AttackType.SHOT:target.isOnFloor()?AttackType.MELEE_TO_FLOOR:AttackType.MELEE_SWING);
+        actor.setUseHandWeapon(weapon);
+        boolean floor=target.isOnFloor();
+        short targetId=target.getOnlineID();
+        int targetInstance=target.getID();
+        human.biteGuard.clear();
+        boolean hit;
+        try (var attack = new AttackPresentation(actor,weapon.isRanged(),floor)) {
+            hit=commitAttack(human,target,execution,strike,now,weapon,actor);
+        }
+        if(hit&&!floor&&target instanceof IsoZombie)
+            human.biteGuard.hit(targetId,targetInstance,now+human.profile.combat().attackFollowThroughNanos());
+        return true;
+    }
+
+    private static boolean commitAttack(ServerHuman human,IsoGameCharacter target,long execution,long strike,long now,
+                                        HandWeapon weapon,IsoPlayer actor) {
         actor.useChargeDelta=2;
         var vars=actor.getAttackVars();vars.clear();vars.setWeapon(weapon);vars.aimAtFloor=target.isOnFloor();vars.useChargeDelta=2;
         vars.targetDistance=(float)Math.hypot(actor.getX()-target.getX(),actor.getY()-target.getY());
         if(target.isOnFloor())vars.targetOnGround.set(target);else vars.targetStanding.set(target);
         actor.getHitInfoList().clear();
         actor.getHitInfoList().add(new HitInfo().init(target,1,vars.targetDistance*vars.targetDistance,target.getX(),target.getY(),target.getZ()));
-        boolean hit=!weapon.isRanged()||Rand.Next(100)<Math.clamp(weapon.getHitChance(),5,95);
+        boolean hit=!weapon.isRanged()||Rand.Next(10_000)<Math.round(human.profile.combat().hitChance(weapon.getHitChance())*100);
         // Native ranged calculateCritChance reads client lighting using playerIndex.
         // Detached server actors have index -1: use the authored firearm chance instead.
         int criticalChance=weapon.isRanged()?Math.round(weapon.getCriticalChance()):actor.calculateCritChance(target);
@@ -114,6 +130,24 @@ final class ServerHumanCombatNetwork {
         else if(before>0&&target.isDead())human.speech.zombieKilled(now);
         HumanLog.log(HumanLog.Level.DEBUG,()->"combat commit key="+human.definition.key()+"; execution="+execution+"; strike="+strike+"; weapon="+weapon.getFullType()
             +"; target="+targetId+"; hit="+hit+"; critical="+critical+"; packetDamage="+packetDamage+"; health="+before+" -> "+after);
-        return true;
+        return hit;
+    }
+
+    /** A detached actor never enters SwipeStatePlayer, whose exit normally clears the attack. */
+    static final class AttackPresentation implements AutoCloseable {
+        private final IsoPlayer actor;
+
+        AttackPresentation(IsoPlayer actor,boolean ranged,boolean floor) {
+            this.actor=actor;
+            actor.setDoShove(false);
+            actor.setAimAtFloor(floor);
+            actor.setAttackType(ranged?AttackType.SHOT:floor?AttackType.MELEE_TO_FLOOR:AttackType.MELEE_SWING);
+        }
+
+        @Override public void close() {
+            actor.setAttackType(AttackType.NONE);
+            actor.setAimAtFloor(false);
+            actor.clearVariable("ZombieHitReaction");
+        }
     }
 }

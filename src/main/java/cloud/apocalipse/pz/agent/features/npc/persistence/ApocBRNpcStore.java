@@ -248,13 +248,14 @@ public final class ApocBRNpcStore {
             SELECT i.npc_key,i.username,i.display_name,i.home_x,i.home_y,i.home_z,i.facing,i.female,i.outfit,i.profile_id,i.desired_active,
                 r.lifecycle,r.activations,r.profile_revision,r.x,r.y,r.z,r.mutation_revision,r.retired,
                 r.physical_version,r.state_revision,r.body_health,r.body_endurance,r.need_hunger,r.need_thirst,r.need_fatigue,r.need_pain,r.need_cold,r.need_fear,r.need_sickness,r.need_dirtiness,r.need_infection,r.injury_leg,r.injury_arms,r.bleeding_per_second,r.body_immobile,r.body_downed,
-                r.died_at_ms,r.respawn_at_ms,r.death_id,i.respawn_profile_id,i.loot_table_id
+                r.died_at_ms,r.respawn_at_ms,r.death_id,i.respawn_profile_id,i.loot_table_id,COALESCE(squad.squad_id, '')
             FROM npc_engine.instance i LEFT JOIN npc_engine.runtime_state r USING(server_key,world,npc_key)
+            LEFT JOIN npc_engine.combat_squad_member squad ON squad.server_key=i.server_key AND squad.npc_key=i.npc_key
             WHERE i.server_key=? AND i.world=? ORDER BY i.npc_key LIMIT 257
             """,server,world);var r=s.executeQuery()) {
             while(r.next()) {
                 if(result.size()>=256)throw new SQLException("NPC instance limit exceeded","22023");
-                var d=new ServerHumanDefinition(r.getString(1),r.getString(2),r.getString(3),r.getFloat(4),r.getFloat(5),r.getInt(6),IsoDirections.valueOf(r.getString(7)),r.getBoolean(8),r.getString(9),r.getString(10),ApocBRNpcMortality.read(connection,r.getString(41),r.getString(42)),readGroup(connection,server,r.getString(1)));
+                var d=new ServerHumanDefinition(r.getString(1),r.getString(2),r.getString(3),r.getFloat(4),r.getFloat(5),r.getInt(6),IsoDirections.valueOf(r.getString(7)),r.getBoolean(8),r.getString(9),r.getString(10),ApocBRNpcMortality.read(connection,r.getString(41),r.getString(42)),readGroup(connection,server,r.getString(1)),r.getString(43));
                 String life=r.getString(12);boolean fresh=life==null;
                 if(!fresh&&r.getInt(20)!=HumanState.VERSION)throw new SQLException("Unsupported NPC physical state version","22023");
                 var physical=fresh?HumanState.INITIAL:new HumanState(r.getLong(21),
@@ -270,7 +271,7 @@ public final class ApocBRNpcStore {
     static List<HumanProfile> readProfiles(Connection connection)throws SQLException {
         var result=new ArrayList<HumanProfile>();
         try(var s=statement(connection,"""
-            SELECT p.profile_id,p.current_revision,r.dialogue_enabled,r.trading_enabled,r.greeting_key,r.announcement_provider,r.perception_radius,r.perception_interval_ms,r.require_los,r.god_mode,r.ghost_mode,r.invisible,r.health_multiplier
+            SELECT p.profile_id,p.current_revision,r.dialogue_enabled,r.trading_enabled,r.greeting_key,r.announcement_provider,r.perception_radius,r.perception_interval_ms,r.require_los,r.god_mode,r.ghost_mode,r.invisible,r.health_multiplier,r.combat_rating,r.melee_enabled
             FROM npc_engine.profile p JOIN npc_engine.profile_revision r ON r.profile_id=p.profile_id AND r.revision=p.current_revision ORDER BY p.profile_id LIMIT 257
             """);var rows=s.executeQuery()) {
             while(rows.next()) {
@@ -288,7 +289,8 @@ public final class ApocBRNpcStore {
                     }
                 }
                 result.add(new HumanProfile(id,revision,"modules",Map.of(),rows.getString(5),rows.getString(6),rows.getBoolean(3),rows.getBoolean(4),bindings,rows.getDouble(7),rows.getInt(8),rows.getBoolean(9),readWalkingPatterns(connection,id,revision),
-                    new cloud.apocalipse.pz.agent.features.npc.profiles.HumanCheats(rows.getBoolean(10),rows.getBoolean(11),rows.getBoolean(12)),readSurvival(connection,id,revision,bindings),ApocBRNpcRelationships.policy(connection,id,revision,bindings),rows.getDouble(13)));
+                    new cloud.apocalipse.pz.agent.features.npc.profiles.HumanCheats(rows.getBoolean(10),rows.getBoolean(11),rows.getBoolean(12)),readSurvival(connection,id,revision,bindings),ApocBRNpcRelationships.policy(connection,id,revision,bindings),rows.getDouble(13),
+                    new cloud.apocalipse.pz.agent.features.npc.brain.CombatRating(rows.getInt(14),rows.getBoolean(15))));
             }
         }
         return List.copyOf(result);

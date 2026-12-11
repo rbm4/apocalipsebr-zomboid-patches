@@ -1,5 +1,6 @@
 package cloud.apocalipse.pz.agent.features.npc.profiles;
 
+import cloud.apocalipse.pz.agent.features.npc.brain.CombatRating;
 import java.util.Map;
 import java.util.Objects;
 
@@ -9,7 +10,13 @@ public record HumanProfile(String id, int revision, String behaviorId, Map<Strin
                            double perceptionRadius, int perceptionIntervalMs, boolean requireLos,
                            java.util.List<cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec> walkingPatterns,
                            HumanCheats cheats,cloud.apocalipse.pz.agent.features.npc.survival.SurvivalSettings survival,
-                           cloud.apocalipse.pz.agent.features.npc.encounters.EncounterPolicy encounter,double healthMultiplier) {
+                           cloud.apocalipse.pz.agent.features.npc.encounters.EncounterPolicy encounter,double healthMultiplier, CombatRating combat) {
+    public HumanProfile(String id,int revision,String behaviorId,Map<String,Long> parameters,String greetingKey,String announcementId,boolean dialogue,boolean trading,
+                        java.util.List<HumanModuleBinding> modules,double perceptionRadius,int perceptionIntervalMs,boolean requireLos,
+                        java.util.List<cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec> walkingPatterns,HumanCheats cheats,cloud.apocalipse.pz.agent.features.npc.survival.SurvivalSettings survival,
+                        cloud.apocalipse.pz.agent.features.npc.encounters.EncounterPolicy encounter,double healthMultiplier){
+        this(id,revision,behaviorId,parameters,greetingKey,announcementId,dialogue,trading,modules,perceptionRadius,perceptionIntervalMs,requireLos,walkingPatterns,cheats,survival,encounter,healthMultiplier,CombatRating.DEFAULT);
+    }
     public HumanProfile(String id,int revision,String behaviorId,Map<String,Long> parameters,String greetingKey,String announcementId,boolean dialogue,boolean trading,
                         java.util.List<HumanModuleBinding> modules,double perceptionRadius,int perceptionIntervalMs,boolean requireLos,
                         java.util.List<cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec> walkingPatterns,HumanCheats cheats,cloud.apocalipse.pz.agent.features.npc.survival.SurvivalSettings survival,
@@ -37,7 +44,7 @@ public record HumanProfile(String id, int revision, String behaviorId, Map<Strin
         this(id,revision,behaviorId,parameters,greetingKey,announcementId,dialogue,trading,java.util.List.of(),8,100,true);
     }
     public HumanProfile {
-        Objects.requireNonNull(cheats);Objects.requireNonNull(survival);Objects.requireNonNull(encounter);
+        Objects.requireNonNull(combat);Objects.requireNonNull(cheats);Objects.requireNonNull(survival);Objects.requireNonNull(encounter);
         if(!Double.isFinite(healthMultiplier)||healthMultiplier<1||healthMultiplier>10)throw new IllegalArgumentException("Invalid NPC health capacity");
         identifier(id); identifier(behaviorId); identifier(announcementId);
         walkingPatterns=java.util.List.copyOf(walkingPatterns);

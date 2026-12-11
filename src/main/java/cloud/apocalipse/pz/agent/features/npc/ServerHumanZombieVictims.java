@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.npc;
 
 import java.util.List;
+import cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieController;
 import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieVictimPort;
 import zombie.characters.IsoZombie;
 
@@ -26,6 +27,12 @@ final class ServerHumanZombieVictims implements ZombieVictimPort {
             traceStrike(human, attacker, reaction, "would_hit_god_mode");
             return "would_hit_god_mode";
         }
+        long now=System.nanoTime();
+        if(human.biteGuard.matches(attacker.getOnlineID(),attacker.getID(),now)
+            &&"FRONT".equals(human.player.testDotSide(attacker))){
+            traceStrike(human,attacker,reaction,"frontal_attack_defended");
+            return "frontal_attack_defended";
+        }
         var body=human.player.getBodyDamage();
         if(body==null)return "body_unavailable";
         human.player.setAttackedBy(attacker);
@@ -37,6 +44,10 @@ final class ServerHumanZombieVictims implements ZombieVictimPort {
         float loss=Math.clamp((before-body.getOverallBodyHealth())/100F,0,1);
         if(loss>0&&human.healing!=null)human.healing.hurt(System.nanoTime());
         human.physiology.importNativeDamage(loss,legBefore);
+        if(!human.player.isDeathDragDown()&&ServerZombieController.getInstance().legacyDragDown(current,attacker)){
+            human.player.setHitReaction("EndDeath");
+            human.player.setDeathDragDown(true);
+        }
         if(human.player.isDeathDragDown())human.state.dispatch(new cloud.apocalipse.pz.agent.features.npc.state.HumanMutation.Kill());
         human.physiology.project();
         if(loss>0)human.speech.damage(null,loss,null,System.nanoTime());

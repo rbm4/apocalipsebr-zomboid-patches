@@ -132,7 +132,7 @@ final class ServerZombieNativeAdapter {
         return PolygonalMap2.instance.lineClearCollide(x,y,tx,ty,z(),null,false,true);
     }
     boolean route(Victim v){
-        if(!blocked(x(),y(),v.x(),v.y())){navigation.cancel();route=List.of();waypoint=0;return true;}
+        if(distance(v)<=ServerZombieSession.LOCAL_PURSUIT_RANGE&&!blocked(x(),y(),v.x(),v.y())){navigation.cancel();route=List.of();waypoint=0;return true;}
         if(routeDirty || !route.isEmpty() && waypoint>=route.size()){
             navigation.cancel();route=List.of();waypoint=0;routeDirty=false;
         }
@@ -147,7 +147,8 @@ final class ServerZombieNativeAdapter {
             // its root; never round fractional polygon waypoints to tile centres.
             if(route.size()>1)waypoint=1;
         }
-        if(route.isEmpty() && (navigation.pending() || blocked(x(),y(),v.x(),v.y())))return false;
+        boolean distant=distance(v)>ServerZombieSession.LOCAL_PURSUIT_RANGE;
+        if(route.isEmpty() && (navigation.pending() || distant || blocked(x(),y(),v.x(),v.y())))return false;
         // Native blunge starts within 3.5 tiles on a clear direct segment. Detours
         // retain the walking gait; collision and attack contact checks still win.
         lunging=ServerZombiePace.measured(zombie) && waypoint>=route.size()
@@ -162,6 +163,7 @@ final class ServerZombieNativeAdapter {
         for(int work=0;remaining>.00001F && work<32;work++){
             while(waypoint<route.size() && Math.hypot(route.get(waypoint).x()-x(),route.get(waypoint).y()-y())<.001)waypoint++;
             boolean following=waypoint<route.size();
+            if(!following&&distant)break;
             float tx=following?route.get(waypoint).x():v.x(),ty=following?route.get(waypoint).y():v.y();
             double dx=tx-x(),dy=ty-y(),length=Math.hypot(dx,dy);
             float distance=(float)Math.max(0,length-(following?0:.65F));

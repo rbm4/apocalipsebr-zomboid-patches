@@ -9,6 +9,8 @@ import zombie.core.skinnedmodel.advancedanimation.AnimationVariableSource;
 /** One incarnation and one target. Timers never replay attacks after a stalled server tick. */
 final class ServerZombieSession {
     enum Phase { PURSUIT, WINDUP, RECOVERY }
+    static final long STRIKE_GRACE_NANOS=750_000_000L;
+    static final double LOCAL_PURSUIT_RANGE=24;
     final ServerZombieNativeAdapter nativeBody;
     final Victim identity;
     final boolean nativeSimulation;
@@ -26,12 +28,14 @@ final class ServerZombieSession {
     private boolean reactingToHit;
     private long hitTransitionUntil;
     private String retainedNativeState;
+    private boolean distantApproach;
 
-    ServerZombieSession(ServerZombieNativeAdapter nativeBody, Victim target, long now,boolean engaged,boolean nativeSimulation) {
+    ServerZombieSession(ServerZombieNativeAdapter nativeBody, Victim target, long now,boolean engaged,boolean nativeSimulation,boolean ownerPursuit) {
         this.nativeBody = nativeBody; identity = target;
         this.nativeSimulation=nativeSimulation;
         animationVariables=nativeSimulation?new AnimationVariableSource():null;
         this.engaged=engaged;
+        distantApproach=ownerPursuit&&nativeBody.distance(target)>LOCAL_PURSUIT_RANGE;
         lastUpdate = lastSeen = progressAt = now;
         progressX = nativeBody.x(); progressY = nativeBody.y();
     }
@@ -42,7 +46,12 @@ final class ServerZombieSession {
         if (victim == null || victim.body() != identity.body()) return "victim_lost";
         if (!nativeBody.valid()) return "body_removed_or_dead";
         if (nativeBody.needsNativeTraversal()) return "native_stairs";
-        if (nativeBody.distance(victim) > 24 || nativeBody.z() != victim.z()) return "out_of_scope";
+        double distance=nativeBody.distance(victim);
+        if (nativeBody.z()!=victim.z() || distance>LOCAL_PURSUIT_RANGE&&!distantApproach) return "out_of_scope";
+        if (distantApproach && distance<=LOCAL_PURSUIT_RANGE) {
+            distantApproach=false;
+            lastSeen=now;
+        }
         if (nativeSimulation && nativeBody.weaponReaction()) {
             pauseForReaction(now);
             return null;
@@ -71,9 +80,9 @@ final class ServerZombieSession {
             nextRoute = now;
             nativeBody.diagnostic("hit_reaction_resumed", "target=" + identity.id());
         }
-        boolean visible = nativeBody.visible(victim);
-        if (visible || nativeBody.distance(victim)<6 && (routeReady || nativeSimulation)) lastSeen = now;
-        if (now-lastSeen > 5_000_000_000L) return "target_memory_expired";
+        boolean visible = !distantApproach&&nativeBody.visible(victim);
+        if (visible || distance<6 && (routeReady || nativeSimulation)) lastSeen = now;
+        if (!distantApproach && now-lastSeen > 5_000_000_000L) return "target_memory_expired";
         nativeBody.target(victim);
         if (nativeSimulation) return updateNative(victim, visible, now);
 
@@ -89,7 +98,7 @@ final class ServerZombieSession {
             // A late tick must not turn a long-finished animation into a delayed bite.
             if (!committed && now >= phaseUntil) {
                 committed = true;
-                result = now-phaseUntil > 750_000_000L ? "strike_expired"
+                result = now-phaseUntil > STRIKE_GRACE_NANOS ? "strike_expired"
                     : nativeBody.contact(victim,.72) ? victims.strike(victim, nativeBody.zombie,"Bite") : "contact_lost";
                 nativeBody.diagnostic("strike", result);
                 phase = Phase.RECOVERY;
@@ -151,7 +160,7 @@ final class ServerZombieSession {
             zombie.pathToCharacter(victim.body());
             nextRoute=now+750_000_000L;
         }
-        if (state == AttackState.instance() || Math.hypot(nativeBody.x()-progressX,nativeBody.y()-progressY)>=.2) {
+        if (!distantApproach && state == AttackState.instance() || Math.hypot(nativeBody.x()-progressX,nativeBody.y()-progressY)>=.2) {
             resetProgress(now);
         }
         return now-progressAt>=10_000_000_000L?"pursuit_stalled":null;

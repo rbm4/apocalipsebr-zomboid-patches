@@ -9,6 +9,7 @@ public final class HumanCombatTactics {
     public enum Maneuver { HOLD, CLOSE, WAIT_TO_WITHDRAW, WITHDRAW }
     public record Order(Maneuver maneuver,float minimum,float maximum) { }
     private final DoubleSupplier random;
+    private final CombatRating rating;
     private long nextDecision,nextRetreat;
     private long nextEmergency;
     private boolean emergencySampled;
@@ -17,7 +18,10 @@ public final class HumanCombatTactics {
     private boolean sampled;
     private int weaponId;
     private Order order;
-    public HumanCombatTactics(DoubleSupplier random){this.random=Objects.requireNonNull(random);}
+    public HumanCombatTactics(DoubleSupplier random){this(random,CombatRating.DEFAULT);}
+    public HumanCombatTactics(DoubleSupplier random,CombatRating rating){
+        this.random=Objects.requireNonNull(random);this.rating=Objects.requireNonNull(rating);
+    }
     public static float minimum(HumanCombatInventory.Weapon weapon){
         return weapon.ranged()?Math.min(4.5F,weapon.reach()*.45F):weapon.reach()*.55F;
     }
@@ -25,7 +29,7 @@ public final class HumanCombatTactics {
         return weapon.ranged()?Math.min(7F,weapon.reach()*.8F):weapon.reach()*.9F;
     }
     private long delay(long minimum,long spread){return minimum+(long)(Math.clamp(random.getAsDouble(),0,1)*spread);}
-    private long reactionDelay(){return delay(200_000_000L,300_000_000L);}
+    private long reactionDelay(){return rating.duration(delay(200_000_000L,300_000_000L),100_000_000L);}
     public Order update(HumanCombatInventory.Weapon weapon,double distance,boolean clear,boolean recovering,long now){
         return update(weapon,distance,clear,recovering,Double.POSITIVE_INFINITY,now);
     }
@@ -50,7 +54,7 @@ public final class HumanCombatTactics {
                 emergencySampled = true;
                 nextEmergency = now + 500_000_000L;
                 nextRetreat = now + delay(1_600_000_000L,800_000_000L);
-                nextDecision = now + 300_000_000L;
+                nextDecision = now + rating.duration(300_000_000L,100_000_000L);
                 order = new Order(Maneuver.WITHDRAW,min,max);
                 return order;
             }
