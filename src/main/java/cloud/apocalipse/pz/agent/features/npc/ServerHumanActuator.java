@@ -112,10 +112,10 @@ final class ServerHumanActuator implements HumanActuator {
         // End the greeting at its last stopping point, without teleporting to spawn.
         human.player.setX(human.postX);
         human.player.setY(human.postY);
-        human.player.setZ(human.definition.z());
+        human.player.setZ(human.postZ);
         human.player.realx = human.postX;
         human.player.realy = human.postY;
-        human.player.realz = (byte)human.definition.z();
+        human.player.realz = human.postZ;
         human.player.setForwardIsoDirection(human.definition.facing());
         return true;
     }

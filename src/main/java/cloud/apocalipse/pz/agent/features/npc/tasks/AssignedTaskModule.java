@@ -1,8 +1,12 @@
 package cloud.apocalipse.pz.agent.features.npc.tasks;
 
 import cloud.apocalipse.pz.agent.features.npc.brain.*;
+import cloud.apocalipse.pz.agent.features.npc.healing.HealingModule;
 import cloud.apocalipse.pz.agent.features.npc.walking.*;
+import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /** One per actor. Commands replace intent; only the scheduler-selected module actuates. */
 public final class AssignedTaskModule implements HumanModule {
@@ -17,6 +21,29 @@ public final class AssignedTaskModule implements HumanModule {
     private WalkingPatternSpec.Point routeGoal;
     private WalkingPatternSpec.Point cleanupSource;
     private CorpseCleanupExecution cleanup;
+    private final Point automaticDropOff;
+    private final int safetyRadius;
+    private CorpseCleanupExecution automaticCleanup;
+    private boolean night;
+
+    public AssignedTaskModule() { this(null, 0); }
+
+    public AssignedTaskModule(Point automaticDropOff, int safetyRadius) {
+        this.automaticDropOff = automaticDropOff;
+        this.safetyRadius = safetyRadius;
+    }
+
+    public static Point automaticDropOff(Map<String,Long> parameters) {
+        if (parameters.isEmpty()) return null;
+        if (!parameters.keySet().equals(Set.of("corpseDropX", "corpseDropY", "corpseDropZ"))
+            || parameters.values().stream().anyMatch(value -> value < 0 || value > 86_400_000)
+            || parameters.get("corpseDropZ") > 31) {
+            throw new IllegalArgumentException("Automatic cleanup requires all three drop-off coordinates");
+        }
+        if (parameters.values().stream().allMatch(value -> value == 0)) return null;
+        return new Point(parameters.get("corpseDropX").intValue(), parameters.get("corpseDropY").intValue(),
+            parameters.get("corpseDropZ").intValue());
+    }
     public Snapshot snapshot(){return new Snapshot(command,status,reason);}
     public boolean active(){return status==Status.ASSIGNED||status==Status.RUNNING||status==Status.SUSPENDED;}
     /** Caller owns the exclusive dialogue lease, which has already stopped physical actions. */
@@ -28,15 +55,31 @@ public final class AssignedTaskModule implements HumanModule {
         if(stopped)throw new IllegalStateException("Task module stopped");
         if(value.kind()==HumanTaskCommand.Kind.FOLLOW_PLAYER)Objects.requireNonNull(issuer);
         command=value;target=issuer;remaining=value.kind()==HumanTaskCommand.Kind.HOLD_POSITION?value.durationMs()*1_000_000L:0;
-        cleanup=null;cleanupSource=value.source()!=null?value.source():source;
+        cleanup=null;automaticCleanup=null;cleanupSource=value.source()!=null?value.source():source;
         moving=false;routeGoal=null;lastTick=0;nextReplan=0;
         status=value.kind()==HumanTaskCommand.Kind.RESUME_ROUTINE?Status.CANCELLED:Status.ASSIGNED;
         reason=value.kind()==HumanTaskCommand.Kind.RESUME_ROUTINE?"routine_resumed":"accepted";
     }
-    public boolean eligible(HumanObservation observation){return !stopped&&!suspended&&active()&&(cleanup==null||cleanup.ready(observation.nowNanos())&&cleanup.hasWork());}
+    public boolean eligible(HumanObservation observation){
+        if(stopped||suspended||night)return false;
+        if(active())return cleanup==null||cleanup.ready(observation.nowNanos())&&cleanup.hasWork();
+        return automaticCleanup!=null&&HealingModule.safe(observation,safetyRadius)
+            &&automaticCleanup.ready(observation.nowNanos())&&automaticCleanup.hasWork();
+    }
     public boolean available(){return !stopped;}
     @Override public void monitor(HumanObservation observation,HumanActuator actuator){
-        if(stopped||suspended||!active()||command.kind()!=HumanTaskCommand.Kind.CLEAR_CORPSES||cleanupSource==null)return;
+        if(stopped||suspended)return;
+        night=automaticDropOff!=null&&actuator.nightShift();
+        if(night)return;
+        if(!active()){
+            if(automaticDropOff==null||!HealingModule.safe(observation,safetyRadius))return;
+            var here=actuator.taskWorld().position();
+            if(here==null||!actuator.taskWorld().positionSettled())return;
+            if(automaticCleanup==null)automaticCleanup=new CorpseCleanupExecution(here,automaticDropOff,2);
+            automaticCleanup.poll(observation.nowNanos(),actuator.corpses(),here);
+            return;
+        }
+        if(command.kind()!=HumanTaskCommand.Kind.CLEAR_CORPSES||cleanupSource==null)return;
         var before=snapshot();
         if(cleanup==null)cleanup=new CorpseCleanupExecution(cleanupSource,command.destination(),command.radiusTiles(),command.source()==null);
         cleanup.poll(observation.nowNanos(),actuator.corpses(),actuator.taskWorld().position());
@@ -45,6 +88,10 @@ public final class AssignedTaskModule implements HumanModule {
     }
     public void update(HumanObservation observation,HumanActuator actuator) {
         monitor(observation,actuator);
+        if(!active()){
+            if(eligible(observation))automaticCleanup.update(observation.nowNanos(),actuator);
+            return;
+        }
         var before=snapshot();tick(observation,actuator);
         if(!before.equals(snapshot()))actuator.taskWorld().changed(snapshot());
     }
@@ -98,6 +145,7 @@ public final class AssignedTaskModule implements HumanModule {
     private void finish(Status next,String why,HumanActuator actuator){if(moving)actuator.stopMoving();moving=false;status=next;reason=why;}
     public void interrupt(long now,HumanActuator actuator){
         if(cleanup!=null)cleanup.interrupt(actuator);
+        if(automaticCleanup!=null)automaticCleanup.interrupt(actuator);
         if(moving)actuator.stopMoving();moving=false;lastTick=0;routeGoal=null;
         if(active()&&status!=Status.SUSPENDED){status=Status.SUSPENDED;reason="preempted";actuator.taskWorld().changed(snapshot());}
     }

@@ -7,7 +7,8 @@ import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Tok
 public interface HumanSeating {
     enum Status { RUNNING, SUCCEEDED, FAILED, CANCELLED }
     enum Phase { APPROACH, SIT_DOWN, SEATED, WAIT_EXIT, STAND_UP, FINISHED }
-    record Request(Token target,String side,long durationMs) {
+    record Request(Token target,String side,long durationMs,boolean allowRoomChange) {
+        public Request(Token target,String side,long durationMs) {this(target,side,durationMs,false);}
         public Request {Objects.requireNonNull(target);
             if(!Set.of("Front","Left","Right").contains(side)||durationMs<1||durationMs>86_400_000L)throw new IllegalArgumentException("Invalid seating request");}
     }

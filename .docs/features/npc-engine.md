@@ -72,9 +72,48 @@ announces the shift once when it can speak to a nearby player, then reserves
 a free chair or a ground square on the actor's current floor. A shared
 square reservation keeps nearby NPCs apart. Defense and other higher-priority
 modules release the pose, and the indoor routine resumes in the morning.
-Night rest only takes over once the NPC is on a settled room tile. This lets
+Profiles using the local night routine wait for a settled room tile. This lets
 an active walk continue through a stair flight or an area with no room
 instead of repeatedly cancelling the walk to attempt a seat there.
+
+Profiles with a positive `night-rest.homeRadiusTiles` return to their
+configured spawn floor at 20:00. Nearby furniture discovery can include
+rooms in the same building. Night rest filters seats to the spawn radius
+and uses the native checked approach, reservation and get-up sequence.
+The NPC waits and retries when no seat is usable. Defense can interrupt
+the return or release a seat.
+
+`assigned-task` profiles can set all three `corpseDropX`, `corpseDropY`
+and `corpseDropZ` coordinates alongside a `corpse-cleanup` walking slot
+and a configured night return. Three zero coordinates disable automatic
+cleanup. At safe daytime observations, the module
+uses the existing corpse executor to discover bodies within two tiles of
+the NPC, haul them and return to patrol. Explicit orders take precedence
+during the day. Nightfall pauses the task and releases the body and route.
+The simulation thread owns all movement and native state. The manager's
+V75 migration enables this routine for Ada and Jill using the existing
+outdoor drop-off and a 10-tile night radius.
+Focused tests cover discovery without an assigned order, release at nightfall,
+daytime resumption, the route to the spawn floor and seat selection at the
+radius boundary. NPC hook and shaded linkage checks passed against the
+original 42.23.0-RC1 archive. Connected-client validation on the authored map
+is still needed for the full day-to-night transition.
+
+The manager's V76 profile enables a 10-tile night return for Carlos Oliveira.
+With spawn-centered night rest configured, the regular `rest` module runs
+only during the day and releases its seat at 20:00. Night rest attempts the
+spawn tile before choosing furniture and can retry from a permitted nearby
+tile if the spawn tile cannot be reached. Daytime behavior resumes at 07:00.
+
+When dialogue releases the greeting module, its recovery action restores
+the recorded stopping position, including its actual floor. The authoritative
+network Z uses the same value. During checkpoint activation, the movement
+adapter can also repair a saved position over open air when a loaded, clear
+tile directly below is valid in the actor's walking scope. It runs on the
+simulation thread before behavior selection and publishes the corrected
+position through the existing movement transport. The dialogue regression
+uses the original game actor and checks that the action leaves an NPC on
+Z=0 when its spawn floor is Z=1.
 
 On checkpoint restore, the server seating adapter can move an NPC off a
 blocked furniture square. The live sprite must have native seating metadata
@@ -167,6 +206,12 @@ existing floor router with the assigned `corpse-cleanup` walking slot, falling
 back to `background` when that slot is absent. Search still covers the configured
 radius on the source floor, or on the NPC's current floor for mobile discovery.
 Loaded landings and stair treads must pass the route's scope and collision checks.
+Cleanup travel and pickup alignment can pass other registered NPCs. A valid
+grapple-only corpse is nonblocking during ordinary NPC movement as well.
+Cleanup pass-through covers approach, hauling, return, stairs and traversal landings. World geometry,
+live zombies, player bodies, crossing reservations and exclusive corpse claims
+still apply. Live validation should exercise two haulers passing in a corridor
+and on a shared stair flight while both have independent claims.
 
 For each grapple the server reads the loaded player animation nodes for the
 selected head- or leg-end grip and the body's front or back pose.

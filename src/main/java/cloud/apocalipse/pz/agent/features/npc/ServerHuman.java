@@ -70,7 +70,12 @@ final class ServerHuman {
     final ServerHumanPhysiology physiology;
     final ServerHumanHealing healing;
     ServerHumanSquadAssist squadAssist;
-    float postX, postY;
+    float postX, postY, postZ;
+    void rememberPost() {
+        postX = player.getX();
+        postY = player.getY();
+        postZ = player.getZ();
+    }
     String emote;
     private boolean disposed;
     private boolean activitiesStopped;
@@ -127,8 +132,7 @@ final class ServerHuman {
         this.player.realz = (byte)definition.z();
         this.player.setForwardIsoDirection(definition.facing());
         this.player.setVariable("IdleSpeed", 1.0F);
-        this.postX = definition.x();
-        this.postY = definition.y();
+        rememberPost();
         this.movement = new ServerHumanMovement(this, traversalWorld);
         this.walking = new ServerHumanWalking(this);
         this.territory = new ServerHumanTerritory(this);

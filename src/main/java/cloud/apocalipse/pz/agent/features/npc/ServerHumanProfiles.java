@@ -4,6 +4,9 @@ import java.util.Map;
 import java.util.Set;
 import cloud.apocalipse.pz.agent.features.npc.brain.*;
 import cloud.apocalipse.pz.agent.features.npc.profiles.*;
+import cloud.apocalipse.pz.agent.features.npc.rest.NightRestModule;
+import cloud.apocalipse.pz.agent.features.npc.rest.RestModule;
+import cloud.apocalipse.pz.agent.features.npc.rest.RestSettings;
 
 /** Composition root for built-in profile registrations and domain content adapters. */
 public final class ServerHumanProfiles {
@@ -28,23 +31,27 @@ public final class ServerHumanProfiles {
         var registry = new HumanProfileRegistry(WALKING);
         var modules=new cloud.apocalipse.pz.agent.features.npc.profiles.HumanModuleRegistry();
         modules.register("rest",(p,b)->{
-            var settings=cloud.apocalipse.pz.agent.features.npc.rest.RestSettings.from(b.parameters());
+            var settings=RestSettings.from(b.parameters());
             if(settings.clearTiles()>p.perceptionRadius())throw new IllegalArgumentException("Rest clearance must fit perception radius");
             if(p.walkingPatterns().stream().noneMatch(s->s.slot().equals("background")))throw new IllegalArgumentException("Rest requires background walking scope");
             if(p.modules().stream().anyMatch(other->other.moduleId().equals("group-patrol")
                 ||other.moduleId().equals("walk")&&other.priority()<=b.priority()
                 ||Set.of("survival","retaliate-player","healing","engage-zombies","assigned-task","player-encounter","greet").contains(other.moduleId())&&other.priority()>=b.priority()))
                 throw new IllegalArgumentException("Rest follows defense/interactions and precedes walking; shared patrol rest is unsupported");
-        },(p,b)->new cloud.apocalipse.pz.agent.features.npc.rest.RestModule(cloud.apocalipse.pz.agent.features.npc.rest.RestSettings.from(b.parameters())));
+        },(p,b)->new RestModule(RestSettings.from(b.parameters()),p.modules().stream()
+            .anyMatch(other->other.moduleId().equals("night-rest")&&NightRestModule.homeRadius(other.parameters())>0)));
         modules.register("night-rest",(p,b)->{
-            if(!b.parameters().isEmpty()||p.walkingPatterns().stream().noneMatch(s->s.slot().equals("background"))
+            int homeRadius=NightRestModule.homeRadius(b.parameters());
+            if(p.walkingPatterns().stream().noneMatch(s->s.slot().equals("background"))
                 ||p.modules().stream().anyMatch(other->other.moduleId().equals("group-patrol")
-                    ||other.moduleId().equals("rest")
+                    ||other.moduleId().equals("rest")&&homeRadius==0
                     ||other.moduleId().equals("walk")&&other.priority()<=b.priority()
                     ||Set.of("survival","retaliate-player","healing","engage-zombies","assigned-task","player-encounter","greet").contains(other.moduleId())
                         &&other.priority()>=b.priority()))
                 throw new IllegalArgumentException("Night rest requires background walking and follows defense and interactions");
-        },(p,b)->new cloud.apocalipse.pz.agent.features.npc.rest.NightRestModule((int)Math.ceil(Math.min(8,p.perceptionRadius()))));
+        },(p,b)->new NightRestModule((int)Math.ceil(Math.min(8,p.perceptionRadius())),
+            NightRestModule.homeRadius(b.parameters()),
+            p.walkingPatterns().stream().anyMatch(s->s.slot().equals("corpse-cleanup"))?"corpse-cleanup":"background"));
         modules.register("group-patrol",(p,b)->{
             if(!b.parameters().isEmpty()||p.modules().stream().anyMatch(other->other.moduleId().equals("walk")))throw new IllegalArgumentException("Group patrol replaces background walk scheduling");
             var pattern=p.walkingPatterns().stream().filter(s->s.slot().equals("background")).findFirst().orElseThrow();
@@ -73,11 +80,17 @@ public final class ServerHumanProfiles {
                 !other.moduleId().equals("retaliate-player")&&other.priority()<=b.priority()))throw new IllegalArgumentException("Retaliation must follow survival and precede other modules");
         },(p,b)->new cloud.apocalipse.pz.agent.features.npc.encounters.RetaliatePlayerModule(cloud.apocalipse.pz.agent.features.npc.encounters.RetaliatePlayerModule.Settings.from(b.parameters())));
         modules.register("assigned-task",(p,b)->{
-            if(!b.parameters().isEmpty())throw new IllegalArgumentException("Tasks use per-command typed parameters");
+            var dropOff=cloud.apocalipse.pz.agent.features.npc.tasks.AssignedTaskModule.automaticDropOff(b.parameters());
+            if(dropOff!=null&&(p.walkingPatterns().stream().noneMatch(s->s.slot().equals("corpse-cleanup"))
+                ||p.modules().stream().noneMatch(m->m.moduleId().equals("night-rest")
+                    &&cloud.apocalipse.pz.agent.features.npc.rest.NightRestModule.homeRadius(m.parameters())>0)))
+                throw new IllegalArgumentException("Automatic cleanup requires a cleanup scope and a night return area");
             if(p.walkingPatterns().stream().noneMatch(s->s.slot().equals("background")))throw new IllegalArgumentException("Tasks require a movement scope");
             if(p.modules().stream().anyMatch(other->(other.moduleId().equals("survival")||other.moduleId().equals("engage-zombies"))&&other.priority()>=b.priority()
                 ||other.moduleId().equals("walk")&&other.priority()<=b.priority()))throw new IllegalArgumentException("Tasks must follow combat and precede background walking");
-        },(p,b)->new cloud.apocalipse.pz.agent.features.npc.tasks.AssignedTaskModule());
+        },(p,b)->new cloud.apocalipse.pz.agent.features.npc.tasks.AssignedTaskModule(
+            cloud.apocalipse.pz.agent.features.npc.tasks.AssignedTaskModule.automaticDropOff(b.parameters()),
+            (int)Math.ceil(Math.min(8,p.perceptionRadius()))));
         modules.register("player-encounter",(p,b)->{
             if(!p.encounter().enabled()||!b.parameters().isEmpty()||p.encounter().challengeTiles()>p.perceptionRadius())
                 throw new IllegalArgumentException("Typed encounter policy within perception required");

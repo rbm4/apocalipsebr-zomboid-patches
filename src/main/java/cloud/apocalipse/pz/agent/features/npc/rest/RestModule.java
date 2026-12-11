@@ -12,16 +12,25 @@ import cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating;
 public final class RestModule implements HumanModule {
     private final RestSettings settings;
     private final RandomGenerator random;
+    private final boolean daytimeOnly;
     private final Set<FurnitureSelector.Choice> refused=new HashSet<>();
     private HumanSeating.Execution execution;
     private FurnitureSelector.Choice target;
     private long nextAttempt,forgetRefused;
-    private boolean scheduled,suspended,stopped,safe;
-    public RestModule(RestSettings settings){this(settings,new Random());}
-    public RestModule(RestSettings settings,RandomGenerator random){this.settings=Objects.requireNonNull(settings);this.random=Objects.requireNonNull(random);}
+    private boolean scheduled,suspended,stopped,safe,night;
+    public RestModule(RestSettings settings){this(settings,false);}
+    public RestModule(RestSettings settings,boolean daytimeOnly){this(settings,new Random(),daytimeOnly);}
+    public RestModule(RestSettings settings,RandomGenerator random){this(settings,random,false);}
+    private RestModule(RestSettings settings,RandomGenerator random,boolean daytimeOnly){
+        this.settings=Objects.requireNonNull(settings);
+        this.random=Objects.requireNonNull(random);
+        this.daytimeOnly=daytimeOnly;
+    }
     public FurnitureDemand furnitureDemand(){return new FurnitureDemand(Set.of(Kind.SIT),settings.radius(),1000);}
     public boolean available(){return !stopped;}
     public void monitor(HumanObservation o,HumanActuator actuator){
+        night=daytimeOnly&&actuator.nightShift();
+        if(night){cancel();return;}
         safe=HealingModule.safe(o,settings.clearTiles());
         if(!refused.isEmpty()&&o.nowNanos()>=forgetRefused)refused.clear();
     }
@@ -30,7 +39,7 @@ public final class RestModule implements HumanModule {
     }
     public boolean eligible(HumanObservation o){
         // Keep ownership for one update to cancel an unsafe active execution.
-        return !stopped&&!suspended&&(execution!=null||(!scheduled||o.nowNanos()>=nextAttempt)
+        return !night&&!stopped&&!suspended&&(execution!=null||(!scheduled||o.nowNanos()>=nextAttempt)
             &&o.movementAvailable()&&HealingModule.safe(o,settings.clearTiles())&&choice(o)!=null);
     }
     public void update(HumanObservation o,HumanActuator actuator){

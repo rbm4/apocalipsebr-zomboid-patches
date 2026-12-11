@@ -105,7 +105,7 @@ public final class CorpseCleanupExecution {
             port.release(body.token());body=null;hauling=false;claimed=false;attempts=0;reason="cleanup_searching";return null;
         }
         if(!moving){
-            if(!port.permitted(goal)||!actuator.startMovement(new MovementRequest.To(goal,port.movementSlot()),now))return retryBody("cleanup_route_rejected",now,actuator);
+            if(!port.permitted(goal)||!actuator.startMovement(MovementRequest.To.corpseCleanup(goal,port.movementSlot()),now))return retryBody("cleanup_route_rejected",now,actuator);
             moving=true;deadline=now+120_000_000_000L;
         }
         if(now>=deadline)return retryBody("cleanup_route_timeout",now,actuator);
@@ -140,7 +140,7 @@ public final class CorpseCleanupExecution {
         reason="cleanup_returning";
         if(source.equals(actuator.taskWorld().position())&&actuator.taskWorld().positionSettled())return idle(now,actuator);
         if(!moving){
-            if(!actuator.startMovement(new MovementRequest.To(source,actuator.corpses().movementSlot()),now))return retryReturn("cleanup_return_rejected",now,actuator);
+            if(!actuator.startMovement(MovementRequest.To.corpseCleanup(source,actuator.corpses().movementSlot()),now))return retryReturn("cleanup_return_rejected",now,actuator);
             moving=true;deadline=now+120_000_000_000L;
         }
         if(now>=deadline)return retryReturn("cleanup_return_timeout",now,actuator);

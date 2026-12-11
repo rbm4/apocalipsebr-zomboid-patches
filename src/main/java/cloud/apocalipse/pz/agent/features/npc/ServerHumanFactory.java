@@ -258,6 +258,7 @@ public final class ServerHumanFactory {
             ServerHumanMovement.Presentation previousMotion = human.movement.presentation();
             if(human.player.isDead())human.state.dispatch(new HumanMutation.Kill());
             human.physiology.update(now);
+            human.movement.recoverRestoredFloor(now);
             if(human.seating!=null)human.seating.tick(now);
             var inputs=human.movement.inputs();
             human.movement.derivedConditions(HumanConditionCalculator.movement(human.state.snapshot(),inputs.context(),inputs.effects(),human.healing!=null&&human.healing.recovering()));
@@ -345,7 +346,12 @@ public final class ServerHumanFactory {
             try{human.attachPlanning(planner);}catch(RuntimeException failure){human.dispose();throw failure;}
             try{groups.register(human);}catch(RuntimeException failure){human.dispose();throw failure;}
             var restored=checkpoints.get(key);
-            if(restored!=null&&!respawn){human.player.setX(restored.x());human.player.setY(restored.y());human.player.setZ(restored.z());human.player.realx=restored.x();human.player.realy=restored.y();human.player.realz=(byte)restored.z();human.postX=restored.x();human.postY=restored.y();}
+            if(restored!=null&&!respawn){
+                human.player.setX(restored.x());human.player.setY(restored.y());human.player.setZ(restored.z());
+                human.player.realx=restored.x();human.player.realy=restored.y();human.player.realz=restored.z();
+                human.rememberPost();
+                human.movement.checkRestoredFloor();
+            }
             try{
                 if(furniture==null)furniture=new ServerHumanFurniture();
                 human.attachFurniture(furniture);

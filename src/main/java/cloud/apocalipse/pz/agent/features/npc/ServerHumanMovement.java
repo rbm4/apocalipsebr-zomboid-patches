@@ -3,6 +3,7 @@ package cloud.apocalipse.pz.agent.features.npc;
 import java.util.List;
 import java.util.Objects;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator;
+import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Position;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers;
@@ -46,12 +47,15 @@ final class ServerHumanMovement implements MovementGrid {
     private float stepSpeed;
     private final HumanTraversal traversal;
     private MovementGrid policy;
+    private boolean passNpcBodies;
     private boolean moving;
     private HumanStairFlight stairs;
     private Point stairEntry;
     private Predicate<Point> stairScope;
     private int stairDirection;
     private float stairProgress;
+    private Position restoredFloorOrigin;
+    private long nextFloorCheck;
     private List<Tile> route = List.of();
     private int waypoint;
     private long lastStep;
@@ -68,6 +72,7 @@ final class ServerHumanMovement implements MovementGrid {
         stride = new ServerHumanStride(human.player);
         traversal = new HumanTraversal(human.player, world,
             (from, to) -> policy != null && (policy == this || policy.walkable(from) && policy.walkable(to) && policy.connected(from, to)),
+            () -> passNpcBodies,
             entering -> {
                 ServerHumanTransport.movement(human);
                 for (var viewer : human.viewers) if (human.isRelevant(viewer)) {
@@ -98,6 +103,10 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     boolean start(List<Tile> requested, MovementGrid policy, Pace pace, long now) {
+        return start(requested, policy, pace, false, now);
+    }
+
+    boolean start(List<Tile> requested, MovementGrid policy, Pace pace, boolean passNpcBodies, long now) {
         if(!human.motionAllowed())return false;
         stop();
         Objects.requireNonNull(requested);
@@ -115,11 +124,12 @@ final class ServerHumanMovement implements MovementGrid {
         if (!available() || !policy.available()) return false;
         lastFailure=null;
         this.route = copy;
+        this.passNpcBodies = passNpcBodies;
         // Preserve ordinary centering/prediction. In an occupied origin, do not first
         // recenter toward an overlapping body before attempting to separate.
         var origin=square(human.player.getXi(),human.player.getYi());
         waypoint=copy.size()>1&&origin!=null&&(!clearForWalking(origin)
-            ||(occupiedGaps||guarded())&&!bodyClear(human.player.getX(),human.player.getY(),origin.x+.5F,origin.y+.5F))
+            ||(occupiedGaps||guarded())&&!bodyClear(human.player.getX(),human.player.getY(),origin.x+.5F,origin.y+.5F,passNpcBodies))
             &&copy.getFirst().equals(new Tile(human.player.getXi(),human.player.getYi()))?1:0;
         this.policy = policy;
         lastStep = now;
@@ -162,7 +172,7 @@ final class ServerHumanMovement implements MovementGrid {
         }
         if (resolved.speed() == 0 && moving) {
             moving = false;
-            human.postX = human.player.getX(); human.postY = human.player.getY();
+            human.rememberPost();
         }
         applyPresentation();
     }
@@ -260,7 +270,7 @@ final class ServerHumanMovement implements MovementGrid {
             if (!allowed(target) || !allowed(new Tile((int)Math.floor(nx), (int)Math.floor(ny)))) return fail("scope_rejected");
             if(destination==null)return fail("square_unloaded");
             if(!destination.isFree(false))return fail("static_obstacle");
-            if(!occupancyAllows(x,y,nx,ny))return fail("body_occupied",new Tile((int)Math.floor(nx),(int)Math.floor(ny)));
+            if(!occupancyAllows(x,y,nx,ny,passNpcBodies))return fail("body_occupied",new Tile((int)Math.floor(nx),(int)Math.floor(ny)));
             Tile current = new Tile((int)Math.floor(x), (int)Math.floor(y));
             Tile next = new Tile((int)Math.floor(nx), (int)Math.floor(ny));
             if(!current.equals(next)&&!edgeAllowed(current,next))return fail("edge_changed");
@@ -342,13 +352,13 @@ final class ServerHumanMovement implements MovementGrid {
         stairScope=null;
         route = List.of();
         policy = null;
+        passNpcBodies = false;
         waypoint = 0;
         moving = false;
         requestedPace = Pace.WALK;
         refresh(lastResolution);
         // Greeting recovery restores this last stopping point, not the spawn tile.
-        human.postX = human.player.getX();
-        human.postY = human.player.getY();
+        human.rememberPost();
     }
 
     boolean alignCorpsePickup(CorpseDragAnimation.Transform pose, String slot) {
@@ -356,7 +366,7 @@ final class ServerHumanMovement implements MovementGrid {
         int x = (int)Math.floor(pose.x()), y = (int)Math.floor(pose.y());
         var square = square(x, y);
         if (stairs != null || square == null || !human.walking.permitted(new Point(x, y, actor.getZi()), slot)
-            || !occupancyAllows(actor.getX(), actor.getY(), pose.x(), pose.y())
+            || !occupancyAllows(actor.getX(), actor.getY(), pose.x(), pose.y(), true)
             || blocked(actor.getX(), actor.getY(), pose.x(), pose.y())) return false;
         actor.setX(pose.x());
         actor.setY(pose.y());
@@ -364,8 +374,7 @@ final class ServerHumanMovement implements MovementGrid {
         actor.realy = pose.y();
         actor.setCurrentSquare(square);
         actor.setDirectionAngle((float)Math.toDegrees(pose.angle()));
-        human.postX = pose.x();
-        human.postY = pose.y();
+        human.rememberPost();
         return true;
     }
 
@@ -377,12 +386,13 @@ final class ServerHumanMovement implements MovementGrid {
     }
     boolean freeOfBlockingBodies(IsoGridSquare square){return BodyOccupancy.free(square,human.player);}
     private boolean clearForWalking(IsoGridSquare square) {
-        return occupiedGaps || guarded() ? freeOfBlockingBodies(square) : traversal.clearForTravel(square);
+        return !passNpcBodies && (occupiedGaps || guarded()) ? freeOfBlockingBodies(square)
+            : traversal.clearForTravel(square);
     }
-    boolean occupancyAllows(float x,float y,float nx,float ny) {
+    private boolean occupancyAllows(float x,float y,float nx,float ny,boolean passNpcBodies) {
         var destination=square((int)Math.floor(nx),(int)Math.floor(ny));
         if(destination==null)return false;
-        if(occupiedGaps||guarded())return (destination.isFree(true)||!destination.getMovingObjects().isEmpty())&&bodyClear(x,y,nx,ny);
+        if(occupiedGaps||guarded())return (destination.isFree(true)||!destination.getMovingObjects().isEmpty())&&bodyClear(x,y,nx,ny,passNpcBodies);
         if(traversal.clearForTravel(destination))return true;
         // Permit separation from bodies that still block travel.
         if((int)Math.floor(x)!=destination.x||(int)Math.floor(y)!=destination.y)return false;
@@ -406,6 +416,9 @@ final class ServerHumanMovement implements MovementGrid {
     }
     /** Continuous local body clearance for elevated-exposure routes; static geometry remains mandatory elsewhere. */
     boolean bodyClear(float x,float y,float nx,float ny){
+        return bodyClear(x,y,nx,ny,false);
+    }
+    private boolean bodyClear(float x,float y,float nx,float ny,boolean passNpcBodies){
         int inspected=0;
         var seen=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<zombie.iso.IsoMovingObject,Boolean>());
         int left=(int)Math.floor(Math.min(x,nx))-1,right=(int)Math.floor(Math.max(x,nx))+1;
@@ -415,6 +428,7 @@ final class ServerHumanMovement implements MovementGrid {
             var square=square(tx,ty);if(square==null)continue;
             for(var body:square.getMovingObjects()){
                 if(!seen.add(body)||body==human.player)continue;
+                if(passNpcBodies&&!traversal.blocksTravel(body))continue;
                 if(++inspected>64)return false;
                 if(!blocksMovement(body))continue;
                 if(!(body instanceof zombie.characters.IsoGameCharacter c))return false;
@@ -490,13 +504,44 @@ final class ServerHumanMovement implements MovementGrid {
         return human.player.getCell().getGridSquare(x, y, human.player.getZi());
     }
 
+    void checkRestoredFloor() {
+        restoredFloorOrigin=new Position(human.player.getX(),human.player.getY(),human.player.getZi());
+    }
+
+    /** Repair an unsupported saved floor when the square immediately below can support the actor. */
+    void recoverRestoredFloor(long now) {
+        var origin=restoredFloorOrigin;
+        if(origin==null||now<nextFloorCheck)return;
+        nextFloorCheck=now+1_000_000_000L;
+        var body=human.player;
+        int x=body.getXi(),y=body.getYi(),z=body.getZi();
+        if(body.getX()!=origin.x()||body.getY()!=origin.y()||body.getZ()!=origin.z()
+            ||moving||stairs!=null||traversal.active()||human.state.snapshot().dead()||z<=-32){
+            restoredFloorOrigin=null;
+            return;
+        }
+        var upper=body.getCell().getGridSquare(x,y,z);
+        if(upper!=null&&(upper.TreatAsSolidFloor()||upper.HasStairs())){
+            restoredFloorOrigin=null;
+            return;
+        }
+        var lower=body.getCell().getGridSquare(x,y,z-1);
+        if(lower==null||!human.walking.permitted(new Point(x,y,z-1))||!freeOfBlockingBodies(lower))return;
+        restoredFloorOrigin=null;
+        body.setZ(z-1);
+        body.realz=z-1;
+        body.setCurrentSquare(lower);
+        human.rememberPost();
+        ServerHumanTransport.movement(human);
+    }
+
     HumanStairFlight heldStairs() { return stairs; }
     int stairDestinationFloor() {
         return stairDirection == 0 ? human.player.getZi() : stairs.lower().z() + (stairDirection > 0 ? 1 : 0);
     }
     Point stairCheckpoint() { return stairEntry; }
 
-    boolean startStairs(HumanStairFlight flight, boolean ascending, Predicate<Point> scope, long now) {
+    boolean startStairs(HumanStairFlight flight, boolean ascending, Predicate<Point> scope, boolean passNpcBodies, long now) {
         if (!human.motionAllowed() || stairs!=null && !stairs.equals(flight)) return false;
         int entry=ascending?0:4;
         if (stairs==null) {
@@ -509,6 +554,7 @@ final class ServerHumanMovement implements MovementGrid {
         }
         stairDirection=ascending?1:-1;
         stairScope=scope;
+        this.passNpcBodies=passNpcBodies;
         lastStep=rhythmOrigin=now;
         requestedPace=Pace.WALK;
         return true;

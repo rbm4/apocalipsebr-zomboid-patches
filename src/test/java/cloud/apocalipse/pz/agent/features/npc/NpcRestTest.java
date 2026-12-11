@@ -3,14 +3,20 @@ package cloud.apocalipse.pz.agent.features.npc;
 import cloud.apocalipse.pz.agent.features.npc.brain.*;
 import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.*;
 import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureReservations;
+import cloud.apocalipse.pz.agent.features.npc.profiles.HumanModuleBinding;
+import cloud.apocalipse.pz.agent.features.npc.profiles.HumanProfile;
 import cloud.apocalipse.pz.agent.features.npc.rest.NightRestModule;
 import cloud.apocalipse.pz.agent.features.npc.rest.RestModule;
 import cloud.apocalipse.pz.agent.features.npc.rest.RestSettings;
 import cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating;
 import cloud.apocalipse.pz.agent.features.npc.state.HumanState;
+import cloud.apocalipse.pz.agent.features.npc.tasks.HumanTaskWorld;
 import cloud.apocalipse.pz.agent.features.npc.walking.MovementRequest;
+import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec;
+import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -142,6 +148,42 @@ class NpcRestTest {
         assertEquals(1, actor.seatingUpdates);
     }
 
+    @Test void configuredNightRestReturnsToSpawnFloorAndSelectsOnlyFurnitureWithinTheRadius() {
+        var profile = new HumanProfile("survivor-test",1,"modules",Map.of(),"","none",false,false,List.of(
+            new HumanModuleBinding("assigned-task",400,100,Map.of("corpseDropX",13248L,"corpseDropY",1346L,"corpseDropZ",0L)),
+            new HumanModuleBinding("night-rest",500,100,Map.of("homeRadiusTiles",10L))),8,100,true,
+            List.of(WalkingPatternSpec.indoor(),new WalkingPatternSpec("corpse-cleanup","area-wander",24,List.of())));
+        var runtime = ServerHumanProfiles.registry().create(profile);
+        var actor = new Actor();
+        actor.night=true;
+        actor.home=new Point(10,10,1);
+        actor.here=new Point(10,10,0);
+        var nearby = new Token(1,20,10,1,"S");
+        var outside = new Token(2,21,10,1,"S");
+        var seat = new Seat(0,0,0,Set.of("Right"));
+        var onlyOutside = new Frame(true,4*SECOND,List.of(new Candidate(outside,Kind.SIT,"S",false,4*SECOND,seat)),
+            Coverage.COMPLETE,false,new Work(1,1));
+        var inside = new Frame(true,6*SECOND,List.of(new Candidate(nearby,Kind.SIT,"S",false,6*SECOND,seat)),
+            Coverage.COMPLETE,false,new Work(1,1));
+        runtime.update(observe(SECOND,Frame.EMPTY,true),actor);
+        assertEquals(new MovementRequest.To(actor.home,"corpse-cleanup"),actor.request);
+        assertTrue(actor.attempts.isEmpty());
+
+        actor.here=actor.home;
+        actor.walkStatus=HumanActuator.MotionStatus.SUCCEEDED;
+        runtime.update(observe(2*SECOND,Frame.EMPTY,true),actor);
+        runtime.update(observe(4*SECOND,onlyOutside,true,1),actor);
+        assertTrue(actor.attempts.isEmpty());
+        runtime.update(observe(6*SECOND,inside,true,1),actor);
+        assertEquals(nearby,actor.attempts.getFirst().target());
+        assertTrue(actor.attempts.getFirst().allowRoomChange());
+        assertEquals(0,actor.groundAttempts);
+
+        actor.night=false;
+        runtime.update(observe(7*SECOND,inside,true,1),actor);
+        assertTrue(actor.cancelled);
+    }
+
     @Test void anIndoorWalkSchedulesTheNextTripFourSecondsAfterArrival() {
         var actor = new Actor();
         var walk = WalkingModule.forPattern("indoor-wander", 3000);
@@ -160,6 +202,34 @@ class NpcRestTest {
         assertEquals(2, actor.walksStarted);
     }
 
+    @Test void daytimeSeatingYieldsToNightReturnEvenWhenAlreadyNearHome() {
+        var profile = new HumanProfile("survivor-test",1,"modules",Map.of(),"","none",true,false,List.of(
+            new HumanModuleBinding("rest",500,100,Map.of()),
+            new HumanModuleBinding("night-rest",500,100,Map.of("homeRadiusTiles",10L)),
+            new HumanModuleBinding("walk",1000,100,Map.of())),8,100,true,List.of(WalkingPatternSpec.indoor()));
+        var runtime=ServerHumanProfiles.registry().create(profile);
+        var actor=new Actor();
+        actor.home=new Point(10,10,0);
+        actor.here=new Point(11,10,0);
+        var chair=new Token(1,11,10,0,"S");
+        var frame=new Frame(true,SECOND,List.of(new Candidate(chair,Kind.SIT,"S",false,SECOND,
+            new Seat(0,0,0,Set.of("Right")))),Coverage.COMPLETE,false,new Work(1,1));
+
+        runtime.update(observe(SECOND,frame,true),actor);
+        assertEquals("rest",((HumanModuleRuntime)runtime).selectedModule());
+        assertEquals(chair,actor.attempts.getFirst().target());
+
+        actor.night=true;
+        runtime.update(observe(2*SECOND,frame,true),actor);
+        assertTrue(actor.cancelled);
+        assertEquals(new MovementRequest.To(actor.home,"background"),actor.request);
+        assertEquals(1,actor.attempts.size());
+
+        actor.night=false;
+        runtime.update(observe(3*SECOND,Frame.EMPTY,true),actor);
+        assertFalse(actor.walking);
+    }
+
     @Test void nightRestUsesTheExistingIndoorShiftHours() {
         assertFalse(NightRestModule.isNightShift(19.99f));
         assertTrue(NightRestModule.isNightShift(20f));
@@ -168,10 +238,13 @@ class NpcRestTest {
     }
 
     private static HumanObservation observe(long now, Frame furniture, boolean safe) {
+        return observe(now,furniture,safe,0);
+    }
+    private static HumanObservation observe(long now, Frame furniture, boolean safe,int floor) {
         var awareness = safe ? new HumanSenses.Frame(true, now, List.of(), HumanSenses.Coverage.COMPLETE,
             HumanSenses.Coverage.COMPLETE, false, new HumanSenses.Work(0, 0, 0, 0, 0)) : HumanSenses.Frame.EMPTY;
         return new HumanObservation(now, List.of(), true, HumanState.INITIAL, awareness,
-            HumanTerritory.UNAVAILABLE, awareness, HumanObservation.Support.NONE, furniture, new Position(10.5f, 10.5f, 0));
+            HumanTerritory.UNAVAILABLE, awareness, HumanObservation.Support.NONE, furniture, new Position(10.5f, 10.5f, floor));
     }
 
     private static final class NightDefense implements HumanModule {
@@ -186,7 +259,7 @@ class NpcRestTest {
         public boolean available() { return true; }
     }
 
-    private static final class Actor implements HumanActuator {
+    private static final class Actor implements HumanActuator, HumanTaskWorld {
         final List<HumanSeating.Request> attempts = new ArrayList<>();
         boolean walking, cancelled;
         boolean night;
@@ -194,8 +267,10 @@ class NpcRestTest {
         int seatingUpdates, groundAttempts, spoken, walksStarted;
         MotionStatus walkStatus = MotionStatus.RUNNING;
         TacticalIntent intent = TacticalIntent.NONE;
+        Point home,here;
+        MovementRequest request;
 
-        public boolean startMovement(MovementRequest request, long now) { walking = true; walksStarted++; return true; }
+        public boolean startMovement(MovementRequest request, long now) { this.request=request; walking = true; walksStarted++; return true; }
         public MotionStatus updateMovement(long now) { return walkStatus; }
         public void stopMoving() { walking = false; }
         public HumanSeating seating() {
@@ -224,5 +299,10 @@ class NpcRestTest {
         public boolean nightShift() { return night; }
         public void tactical(TacticalIntent intent) { this.intent = intent; }
         public boolean returnHome() { return false; }
+        public HumanTaskWorld taskWorld() { return this; }
+        public Point spawn() { return home; }
+        public Point position() { return here; }
+        public Point locate(HumanObservation.Identity target) { return null; }
+        public boolean permitted(Point point) { return true; }
     }
 }

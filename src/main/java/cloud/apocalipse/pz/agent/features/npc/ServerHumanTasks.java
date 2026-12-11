@@ -37,6 +37,7 @@ final class ServerHumanTasks implements HumanTaskWorld {
         HumanLog.log(HumanLog.Level.DEBUG,()->"task accepted key="+human.definition.key()+"; kind="+command.kind());
     }
     public Point position(){return new Point(human.player.getXi(),human.player.getYi(),human.player.getZi());}
+    @Override public Point spawn(){return new Point((int)human.definition.x(),(int)human.definition.y(),human.definition.z());}
     @Override public boolean positionSettled(){return human.movement.heldStairs()==null;}
     public Point locate(HumanObservation.Identity target){
         var player=target==null?null:GameServer.IDToPlayerMap.get(target.onlineId());

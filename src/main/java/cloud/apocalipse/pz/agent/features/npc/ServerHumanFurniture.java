@@ -71,7 +71,7 @@ final class ServerHumanFurniture {
         Observer(ServerHuman human,FurnitureDemand demand){
             this.human=human;scanner=new FurnitureScanner(demand);
             var area=human.profile.walkingPatterns().stream().filter(p->p.slot().equals("background")).map(p->p.area()).filter(Objects::nonNull).findFirst().orElse(null);
-            view=world.view(human.player.getCell(),human.definition.z(),area);
+            view=world.view(human.player.getCell(),human.definition.z(),area,demand.nearbyRooms());
         }
         public void capture(long now,FurnitureScanBudget budget){
             check();human.requireAuthority();if(closed||failed)return;

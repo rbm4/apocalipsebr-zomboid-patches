@@ -2,6 +2,7 @@ package cloud.apocalipse.pz.agent.features.npc.traversal;
 
 import zombie.characters.IsoGameCharacter;
 import zombie.characters.IsoPlayer;
+import zombie.characters.IsoZombie;
 import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoMovingObject;
 import zombie.iso.objects.IsoDeadBody;
@@ -17,8 +18,9 @@ public final class BodyOccupancy {
     static boolean blocks(IsoMovingObject body, IsoMovingObject self, TraversalWorld peers) {
         if (peers != null && body instanceof IsoPlayer peer && peers.isActor(peer)) return false;
         if(body==self||body instanceof IsoDeadBody||body instanceof IsoZombieGiblets)return false;
-        if(body instanceof zombie.characters.IsoZombie z&&z.isReanimatedForGrappleOnly()
-            &&self instanceof IsoGameCharacter actor&&actor.getGrapplingTarget()==z&&z.getGrappledBy()==actor)return false;
+        if (body instanceof IsoZombie zombie && zombie.isReanimatedForGrappleOnly()
+            && zombie.getGrappledBy() instanceof IsoGameCharacter carrier && carrier.getGrapplingTarget() == zombie)
+            return false;
         return !(body instanceof IsoGameCharacter c)||!c.isDead()&&c.getHealth()>0;
     }
     public static boolean free(IsoGridSquare square,IsoMovingObject self){

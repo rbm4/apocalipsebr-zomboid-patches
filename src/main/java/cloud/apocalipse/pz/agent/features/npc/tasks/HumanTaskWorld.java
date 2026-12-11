@@ -7,6 +7,7 @@ import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
 public interface HumanTaskWorld {
     default boolean positionSettled(){ return true; }
     Point position();
+    default Point spawn() { return null; }
     Point locate(Identity target);
     boolean permitted(Point destination);
     default void changed(AssignedTaskModule.Snapshot snapshot) { }

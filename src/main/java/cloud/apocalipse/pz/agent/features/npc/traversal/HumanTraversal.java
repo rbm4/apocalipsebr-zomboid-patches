@@ -2,6 +2,7 @@ package cloud.apocalipse.pz.agent.features.npc.traversal;
 
 import java.util.LinkedHashMap;
 import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile;
@@ -23,6 +24,7 @@ public final class HumanTraversal implements TraversalExecution.Port {
     private final IsoPlayer player;
     private final TraversalWorld world;
     private final BiPredicate<Tile, Tile> policy;
+    private final BooleanSupplier passNpcBodies;
     private final Consumer<Boolean> presentation;
     private final Runnable positionChanged;
     private final TraversalExecution execution;
@@ -33,8 +35,10 @@ public final class HumanTraversal implements TraversalExecution.Port {
     private long clock = Long.MIN_VALUE;
 
     public HumanTraversal(IsoPlayer player, TraversalWorld world,
-                          BiPredicate<Tile, Tile> policy, Consumer<Boolean> presentation, Runnable positionChanged) {
+                          BiPredicate<Tile, Tile> policy, BooleanSupplier passNpcBodies,
+                          Consumer<Boolean> presentation, Runnable positionChanged) {
         this.player = player; this.world = world; this.policy = policy; this.presentation = presentation;
+        this.passNpcBodies = passNpcBodies;
         this.positionChanged = positionChanged;
         execution = new TraversalExecution(player, world.reservations, this);
         world.add(player);
@@ -136,13 +140,17 @@ public final class HumanTraversal implements TraversalExecution.Port {
         if (edge.z()!=player.getZi() || !walkable(edge.to())
             || !PolygonalMap2.instance.canStandAt(edge.to().x()+.5F, edge.to().y()+.5F, edge.z(), null, false, true))
             return TraversalExecution.Landing.BLOCKED;
-        if (!clearOfBodies(b)) return TraversalExecution.Landing.OCCUPIED;
+        boolean passPeers = passNpcBodies.getAsBoolean();
+        if (passPeers ? !clearForTravel(b) : !BodyOccupancy.free(b, player) || world.occupied(player, b))
+            return TraversalExecution.Landing.OCCUPIED;
         return TraversalExecution.Landing.CLEAR;
     }
-    private boolean clearOfBodies(IsoGridSquare square) { return BodyOccupancy.free(square,player) && !world.occupied(player,square); }
-
-    public boolean clearForTravel(IsoGridSquare square) { return BodyOccupancy.free(square, player, world); }
-    public boolean blocksTravel(IsoMovingObject body) { return BodyOccupancy.blocks(body, player, world); }
+    public boolean clearForTravel(IsoGridSquare square) {
+        return BodyOccupancy.free(square, player, world);
+    }
+    public boolean blocksTravel(IsoMovingObject body) {
+        return BodyOccupancy.blocks(body, player, world);
+    }
     @Override public boolean prepare(TraversalEdge edge) {
         Object object = edge.obstacle();
         if (edge.kind() == TraversalEdge.Kind.DOOR) return at(square(edge.from()), () -> {

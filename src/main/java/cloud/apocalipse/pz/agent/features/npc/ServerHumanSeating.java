@@ -41,12 +41,12 @@ final class ServerHumanSeating implements HumanSeating {
         if(motion.forSide(request.side())==null)return reject(request,"seating_animation_unavailable");
         furniture.retain(human);
         try{
-            var plan=geometry.resolve(request.target(),request.side(),now);var object=furniture.resolve(request.target());
+            var plan=geometry.resolve(request.target(),request.side(),now,request.allowRoomChange());var object=furniture.resolve(request.target());
             if(plan==null||object==null||geometry.occupied(object)){
                 furniture.release(human);
                 return reject(request,"unusable_geometry_or_occupied");
             }
-            var next=new Session(plan,object,human.state.snapshot().vitals().health());
+            var next=new Session(plan,object,human.state.snapshot().vitals().health(),request.allowRoomChange());
             var execution=new SeatingExecution(human.incarnation,furniture.reservations,request,next,now);
             if(execution.status()!=Status.RUNNING){
                 furniture.release(human);
@@ -174,8 +174,7 @@ final class ServerHumanSeating implements HumanSeating {
         if (exit == null) return;
         position(exit);
         human.player.setCurrentSquare(human.movement.square(human.player.getXi(), human.player.getYi()));
-        human.postX = exit.x();
-        human.postY = exit.y();
+        human.rememberPost();
         restoredOrigin = null;
         HumanLog.log(HumanLog.Level.DEBUG, () -> "restored seat exit key=" + human.definition.key()
             + "; from=" + from + "; to=" + exit);
@@ -274,13 +273,16 @@ final class ServerHumanSeating implements HumanSeating {
     }
 
     private final class Session implements SeatingExecution.Port {
-        final Plan plan;final IsoObject object;final float health;
+        final Plan plan;final IsoObject object;final float health;final boolean allowRoomChange;
         Plan exit;boolean walking,pose;
-        Session(Plan plan,IsoObject object,float health){this.plan=plan;this.object=object;this.health=health;}
+        Session(Plan plan,IsoObject object,float health,boolean allowRoomChange){
+            this.plan=plan;this.object=object;this.health=health;this.allowRoomChange=allowRoomChange;
+        }
         public boolean valid(){
             var state=human.state.snapshot();
             return !closed&&!state.dead()&&!state.injuries().downed()&&!state.injuries().immobile()
-                &&state.vitals().health()>=health&&furniture.resolve(plan.target())==object&&geometry.sameRoom(object)
+                &&state.vitals().health()>=health&&furniture.resolve(plan.target())==object
+                &&geometry.canApproachRoom(object,allowRoomChange&&!pose)
                 &&object.getSquare().getObjects().size()<=128&&!geometry.occupied(object);
         }
         public SeatingExecution.Motion approach(long now){
@@ -305,7 +307,8 @@ final class ServerHumanSeating implements HumanSeating {
             }finally{issuingMovement=false;}
         }
         public void sit(){
-            if(!valid()||!geometry.passage(plan.approach(),plan.entry())||!geometry.bodies(current(),plan.entry()))throw new IllegalStateException("Seat changed before commit");
+            if(!valid()||!geometry.sameRoom(object)||!geometry.passage(plan.approach(),plan.entry())
+                ||!geometry.bodies(current(),plan.entry()))throw new IllegalStateException("Seat changed before commit");
             human.walking.stop();position(plan.entry());pose=true;
             object.setSatChair(true);human.player.setSitOnFurnitureObject(object);human.player.setSitOnFurnitureDirection(IsoDirections.fromString(plan.facing()));
             human.player.setSittingOnFurniture(true);human.player.setVariable("SitOnFurnitureDirection",plan.side());human.player.setVariable("SitOnFurnitureStarted",false);

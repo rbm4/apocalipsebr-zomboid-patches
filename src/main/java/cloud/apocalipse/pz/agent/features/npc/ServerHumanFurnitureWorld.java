@@ -104,7 +104,10 @@ final class ServerHumanFurnitureWorld {
             unloading = parent;
         }
     }
-    View view(IsoCell actorCell,int assignedZ,Area area){check();return new View(actorCell,assignedZ,area);}
+    View view(IsoCell actorCell,int assignedZ,Area area){return view(actorCell,assignedZ,area,false);}
+    View view(IsoCell actorCell,int assignedZ,Area area,boolean nearbyRooms){
+        check();return new View(actorCell,assignedZ,area,nearbyRooms);
+    }
     /** Resolve only on the server, then revalidate occupancy and approach at the actual effect boundary. */
     IsoObject resolve(Token token){
         check();var object=bindings.resolve(token);
@@ -142,22 +145,29 @@ final class ServerHumanFurnitureWorld {
     }
     final class View implements FurnitureScanner.World {
         private final IsoCell actorCell;private final int assignedZ;private final Area area;
+        private final boolean nearbyRooms;
         private Object room;
+        private BuildingDef building;
         private IsoGridSquare square;
         private List<IsoObject> objects;
-        View(IsoCell actorCell,int assignedZ,Area area){this.actorCell=actorCell;this.assignedZ=assignedZ;this.area=area;}
-        void clear(){check();room=null;square=null;objects=null;}
+        View(IsoCell actorCell,int assignedZ,Area area,boolean nearbyRooms){
+            this.actorCell=actorCell;this.assignedZ=assignedZ;this.area=area;this.nearbyRooms=nearbyRooms;
+        }
+        void clear(){check();room=null;building=null;square=null;objects=null;}
         Object begin(int x,int y,int z){
             clear();
             var origin=actorCell==cell&&cell!=null&&z==assignedZ?cell.getGridSquare(x,y,z):null;
-            room=origin==null?null:origin.getRoom();return room;
+            room=origin==null?null:origin.getRoom();
+            building=room!=null&&nearbyRooms?origin.getBuildingDef():null;
+            return building!=null?building:room;
         }
         public int objectCount(int x,int y,int z){
             check();square=null;objects=null;
             if(cell==null||actorCell!=cell||z!=assignedZ||room==null)return -1;
             square=cell.getGridSquare(x,y,z);
             if(square==null)return -1;
-            if(square.getRoom()!=room||area!=null&&!area.contains(x,y))return 0;
+            if((building==null?square.getRoom()!=room:square.getRoom()==null||square.getBuildingDef()!=building)
+                ||area!=null&&!area.contains(x,y))return 0;
             objects=square.getObjects();return objects.size();
         }
         public long revision(int x,int y,int z){check();return UNTRACKED_REVISION;}

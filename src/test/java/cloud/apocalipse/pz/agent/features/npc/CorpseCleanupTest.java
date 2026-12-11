@@ -2,6 +2,8 @@ package cloud.apocalipse.pz.agent.features.npc;
 
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanObservation;
+import cloud.apocalipse.pz.agent.features.npc.brain.HumanModuleRuntime;
+import cloud.apocalipse.pz.agent.features.npc.brain.HumanSenses;
 import cloud.apocalipse.pz.agent.features.npc.tasks.AssignedTaskModule;
 import cloud.apocalipse.pz.agent.features.npc.tasks.HumanCorpsePort;
 import cloud.apocalipse.pz.agent.features.npc.tasks.HumanTaskCommand;
@@ -43,9 +45,24 @@ class CorpseCleanupTest {
         tick(task, port, 5);
         tick(task, port, 6);
         assertEquals(SOURCE, port.here);
-        assertEquals(List.of(new MovementRequest.To(DUMP, "corpse-cleanup"),
-            new MovementRequest.To(SOURCE, "corpse-cleanup")), port.routes);
+        assertEquals(List.of(MovementRequest.To.corpseCleanup(DUMP, "background"),
+            MovementRequest.To.corpseCleanup(SOURCE, "background")), port.routes);
+        assertTrue(port.routes.stream().allMatch(MovementRequest.To::passNpcBodies));
         assertEquals("cleanup_waiting_corpses", task.snapshot().reason());
+    }
+
+    @Test void corpseApproachUsesTheOccupancyExceptionBeforePickup() {
+        var port = new Port();
+        port.here = DUMP;
+        var execution = new cloud.apocalipse.pz.agent.features.npc.tasks.CorpseCleanupExecution(SOURCE,DUMP,2,false);
+        execution.update(1,port);
+        var approach = port.routes.getFirst();
+        assertEquals(SOURCE, approach.destination());
+        assertTrue(approach.passNpcBodies());
+        assertFalse(new MovementRequest.To(SOURCE, approach.slot()).passNpcBodies());
+        assertEquals(0, port.grabs);
+        execution.update(2,port);
+        assertEquals(1, port.grabs);
     }
 
     @Test void unreachableDumpReleasesClaimAndRetriesFromTheActualPosition() {
@@ -64,6 +81,41 @@ class CorpseCleanupTest {
         assertEquals(SOURCE, port.body);
         tick(task, port, 3);
         assertEquals(1, port.routes.size());
+    }
+
+    @Test void configuredCleanupFindsBodiesWithoutAnOrderAndPausesAtNight() {
+        var port = new Port();
+        var task = new AssignedTaskModule(DUMP,8);
+        var runtime = new HumanModuleRuntime(List.of(new HumanModuleRuntime.Entry("assigned-task",400,100,task)));
+        long second = 1_000_000_000L;
+        runtime.update(safeObservation(second),port);
+        assertEquals(1,port.grabs);
+        assertTrue(port.claimed);
+        assertFalse(task.active());
+
+        port.night=true;
+        runtime.update(safeObservation(2*second),port);
+        assertFalse(port.claimed);
+        assertTrue(port.routes.isEmpty());
+        assertNull(runtime.selectedModule());
+
+        port.night=false;
+        for(int tick=3;tick<=8;tick++)runtime.update(safeObservation(tick*second),port);
+        assertEquals(2,port.grabs);
+        assertEquals(1,port.drops);
+        assertEquals(DUMP,port.body);
+        assertEquals(SOURCE,port.here);
+    }
+
+    @Test void managerDefaultDropOffLeavesAutomaticCleanupDisabled() {
+        assertNull(AssignedTaskModule.automaticDropOff(Map.of("corpseDropX",0L,"corpseDropY",0L,"corpseDropZ",0L)));
+        assertThrows(IllegalArgumentException.class, () -> AssignedTaskModule.automaticDropOff(Map.of("corpseDropX",104L)));
+    }
+
+    private static HumanObservation safeObservation(long now) {
+        var frame = new HumanSenses.Frame(true,now,List.of(),HumanSenses.Coverage.COMPLETE,
+            HumanSenses.Coverage.COMPLETE,false,new HumanSenses.Work(0,0,0,0,0));
+        return new HumanObservation(now,List.of(),true,cloud.apocalipse.pz.agent.features.npc.state.HumanState.INITIAL,frame);
     }
 
     @Test void keepsTheClaimAndBodyWhileTheHaulRouteIsPending() {
@@ -113,7 +165,7 @@ class CorpseCleanupTest {
         assertEquals(1, port.grabs);
         assertEquals(1, port.drops);
         assertEquals(DUMP, port.body);
-        assertEquals(List.of(new MovementRequest.To(DUMP,"corpse-cleanup")), port.routes);
+        assertEquals(List.of(MovementRequest.To.corpseCleanup(DUMP,"background")), port.routes);
     }
 
     private static void tick(AssignedTaskModule task, Port port, long now) {
@@ -123,16 +175,17 @@ class CorpseCleanupTest {
     private static final class Port implements HumanActuator, HumanTaskWorld, HumanCorpsePort {
         private final List<MovementRequest.To> routes = new ArrayList<>();
         private Point here = SOURCE, body = SOURCE, goal;
-        private boolean claimed, settled = true, routeBlocked;
+        private boolean claimed, settled = true, routeBlocked, night;
         private int drops, pendingPasses, pickupPasses, grabs;
 
         public HumanTaskWorld taskWorld() { return this; }
         public HumanCorpsePort corpses() { return this; }
+        public boolean nightShift() { return night; }
         public Point position() { return here; }
         public boolean positionSettled() { return settled; }
         public Point locate(HumanObservation.Identity target) { return null; }
         public boolean permitted(Point point) { return SOURCE.equals(point) || DUMP.equals(point); }
-        public String movementSlot() { return "corpse-cleanup"; }
+        public String movementSlot() { return "background"; }
         public Search find(Point center, int radius, Point destination) {
             return new Search(center.equals(body) && !body.equals(destination) ? resolve(1) : null, true, true);
         }

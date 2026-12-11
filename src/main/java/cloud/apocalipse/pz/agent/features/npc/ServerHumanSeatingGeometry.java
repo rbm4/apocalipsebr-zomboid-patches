@@ -18,12 +18,19 @@ final class ServerHumanSeatingGeometry {
         this.human=human;this.furniture=furniture;this.motion=motion;
     }
     Plan resolve(Token token,String side,long now){
+        return resolve(token,side,now,false);
+    }
+    Plan resolve(Token token,String side,long now,boolean allowRoomChange){
         human.requireAuthority();var object=furniture.resolve(token);var candidate=furniture.candidate(token,now);
-        if(object==null||candidate==null||object.getSquare().getObjects().size()>128||!sameRoom(object))return null;
+        if(object==null||candidate==null||object.getSquare().getObjects().size()>128||!canApproachRoom(object,allowRoomChange))return null;
         var displacement=motion.forSide(side);
         if(displacement==null)return null;
         var square=object.getSquare();var plan=SeatingGeometry.plan(candidate,side,square.isSolid()||square.isSolidTrans(),displacement);
         if(plan==null||!free(plan.approach())||!free(plan.exit())||!passage(plan.approach(),plan.seat())||!passage(plan.seat(),plan.exit()))return null;
+        if(allowRoomChange){
+            var entry=human.movement.square((int)Math.floor(plan.approach().x()),(int)Math.floor(plan.approach().y()));
+            if(entry==null||entry.getRoom()!=square.getRoom())return null;
+        }
         // Only the owned seat may account for solid furniture on the mechanical transition tile.
         for(var other:square.getObjects())if(other!=object&&other.getProperties()!=null
             &&(other.getProperties().has(IsoFlagType.solid)||other.getProperties().has(IsoFlagType.solidtrans)))return null;
@@ -33,6 +40,13 @@ final class ServerHumanSeatingGeometry {
         var origin=human.player.getCell().getGridSquare(human.player.getXi(),human.player.getYi(),human.player.getZi());
         return origin!=null&&origin.getRoom()!=null&&object.getSquare()!=null&&origin.getRoom()==object.getSquare().getRoom()
             &&object.getSquare().z==human.player.getZi();
+    }
+    boolean canApproachRoom(IsoObject object,boolean allowRoomChange){
+        if(sameRoom(object))return true;
+        var target=object.getSquare();
+        if(!allowRoomChange||target==null||target.getRoom()==null||target.z!=human.player.getZi())return false;
+        var home=human.player.getCell().getGridSquare((int)human.definition.x(),(int)human.definition.y(),human.definition.z());
+        return home!=null&&home.getBuildingDef()!=null&&home.getBuildingDef()==target.getBuildingDef();
     }
     boolean occupied(IsoObject object){
         if(GameServer.Players.size()>128)return true;

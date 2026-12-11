@@ -16,7 +16,15 @@ public sealed interface MovementRequest {
         public Pattern { HumanProfile.identifier(slot); }
     }
     record To(WalkingPatternSpec.Point destination, String slot,boolean partialLeg,
-              boolean returnToArea,java.util.List<WalkingPatternSpec.Point> companions, Pace pace) implements MovementRequest {
+              boolean returnToArea,java.util.List<WalkingPatternSpec.Point> companions, Pace pace,
+              boolean passNpcBodies) implements MovementRequest {
+        public To(WalkingPatternSpec.Point destination,String slot,boolean partialLeg,
+                  boolean returnToArea,java.util.List<WalkingPatternSpec.Point> companions,Pace pace) {
+            this(destination,slot,partialLeg,returnToArea,companions,pace,false);
+        }
+        public static To corpseCleanup(WalkingPatternSpec.Point destination,String slot) {
+            return new To(destination,slot,false,false,java.util.List.of(),Pace.WALK,true);
+        }
         public To(WalkingPatternSpec.Point destination,String slot,boolean partialLeg,
                   boolean returnToArea,java.util.List<WalkingPatternSpec.Point> companions) {
             this(destination,slot,partialLeg,returnToArea,companions,Pace.WALK);
