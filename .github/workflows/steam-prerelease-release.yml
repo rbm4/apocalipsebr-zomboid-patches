@@ -3,14 +3,6 @@ name: Release agent for Steam pre-release
 on:
   workflow_dispatch:
     inputs:
-      steam_build_id:
-        description: Steam build ID for dedicated server app 380870 on pre-release
-        required: true
-        type: string
-      linux_jar_sha256:
-        description: SHA-256 of java/projectzomboid.jar from that Linux installation
-        required: true
-        type: string
       server_heap:
         description: Maximum server heap (for example 6g or 8g)
         default: 6g
@@ -27,6 +19,4 @@ jobs:
       contents: write
     with:
       prerelease: true
-      expected_steam_build_id: ${{ inputs.steam_build_id }}
-      expected_jar_sha256: ${{ inputs.linux_jar_sha256 }}
       server_heap: ${{ inputs.server_heap }}

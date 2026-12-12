@@ -22,12 +22,6 @@ on:
       prerelease:
         required: true
         type: boolean
-      expected_steam_build_id:
-        required: true
-        type: string
-      expected_jar_sha256:
-        required: true
-        type: string
       server_heap:
         default: 6g
         type: string
@@ -50,8 +44,8 @@ jobs:
     env:
       STEAM_BRANCH: ${{ inputs.prerelease && 'pre-release' || inputs.steam_branch || 'public' }}
       PZ_SERVER_HEAP: ${{ inputs.server_heap || '6g' }}
-      EXPECTED_JAR_SHA256: ${{ vars.PZ_LINUX_JAR_SHA256 || '3c4a7c5f149d784758c6fb5f8fa85f3a21d572e38bc081400e89035f8120d287' }}
-      EXPECTED_STEAM_BUILD_ID: ${{ vars.PZ_STEAM_BUILD_ID || '26486687' }}
+      EXPECTED_JAR_SHA256: ${{ !inputs.prerelease && (vars.PZ_LINUX_JAR_SHA256 || '3c4a7c5f149d784758c6fb5f8fa85f3a21d572e38bc081400e89035f8120d287') || '' }}
+      EXPECTED_STEAM_BUILD_ID: ${{ !inputs.prerelease && (vars.PZ_STEAM_BUILD_ID || '26486687') || '' }}
 
     steps:
       - uses: actions/checkout@v6
@@ -76,28 +70,10 @@ jobs:
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
           printf 'MAVEN_ARGS=-Drevision=%s\n' "$revision" >> "$GITHUB_ENV"
 
-      - name: Select prerelease build pins
-        if: inputs.prerelease
-        env:
-          PRERELEASE_STEAM_BUILD_ID: ${{ inputs.expected_steam_build_id }}
-          PRERELEASE_JAR_SHA256: ${{ inputs.expected_jar_sha256 }}
-        shell: bash
-        run: |
-          if [[ ! "$PRERELEASE_STEAM_BUILD_ID" =~ ^[0-9]+$ || ! "$PRERELEASE_JAR_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
-            echo "::error::Supply a numeric Steam build ID and the 64-digit SHA-256 of the original Linux game JAR."
-            exit 1
-          fi
-          printf 'EXPECTED_STEAM_BUILD_ID=%s\nEXPECTED_JAR_SHA256=%s\n' \
-            "$PRERELEASE_STEAM_BUILD_ID" "$PRERELEASE_JAR_SHA256" >> "$GITHUB_ENV"
-
       - uses: ./.github/actions/setup-pz-integration
-
-      - name: Record verified game runtime
         id: runtime
-        shell: bash
-        run: |
-          printf 'steam-branch=%s\nsteam-build-id=%s\njar-sha256=%s\n' \
-            "$STEAM_BRANCH" "$EXPECTED_STEAM_BUILD_ID" "${EXPECTED_JAR_SHA256,,}" >> "$GITHUB_OUTPUT"
+        with:
+          discover-runtime: ${{ inputs.prerelease && 'true' || 'false' }}
 
       - name: Package integration build
         id: suite

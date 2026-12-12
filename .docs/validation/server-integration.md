@@ -331,26 +331,15 @@ The release asset and local build output use the same filename.
 
 From the repository's **Actions** tab, open [**Release agent for Steam
 pre-release**](../../.github/workflows/steam-prerelease-release.yml) and select
-**Run workflow** on the default branch. Enter the Steam build ID and the
-SHA-256 of `java/projectzomboid.jar` from an original Linux installation of
-dedicated server app `380870` on Steam's `pre-release` branch. The build ID
-is the `buildid` field in `steamapps/appmanifest_380870.acf`. Use
-`sha256sum java/projectzomboid.jar` from the installation root to get the digest.
+**Run workflow** on the default branch. You can use the default server heap
+and run it without entering any values.
 
-To obtain both inputs from a fresh Linux download, point SteamCMD at an empty
-directory.
-
-```sh
-steamcmd +force_install_dir /absolute/path/to/pz-beta +login anonymous \
-  +app_update 380870 -beta pre-release validate +quit
-cd /absolute/path/to/pz-beta
-awk -F '"' '$2 == "buildid" { print $4 }' steamapps/appmanifest_380870.acf
-sha256sum java/projectzomboid.jar
-```
-
-The workflow downloads the beta through SteamCMD. The build and every server
-scenario verify the supplied pins and stop if Steam serves a different build
-or JAR. After all integration jobs pass on the default branch, the workflow
+The build job downloads the current `pre-release` branch of dedicated server
+app `380870` through SteamCMD. It records the installed Steam build ID and
+the SHA-256 of `java/projectzomboid.jar`. Each server scenario verifies its
+download against those values and fails if Steam has advanced the branch.
+Start a new run to build and test the newer beta. After all integration jobs
+pass on the default branch, the workflow
 publishes `apocbr-agent.jar` as a GitHub prerelease tagged
 `agent-v0.1.<workflow run number>-pre-release`. The release notes record the
 Steam build and original JAR hash. GitHub's Latest link continues to point to

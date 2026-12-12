@@ -1,5 +1,19 @@
 name: Prepare Project Zomboid integration runtime
 description: Set up Maven and verify the exact original dedicated server build
+inputs:
+  discover-runtime:
+    description: Record the current Steam prerelease build ID and JAR SHA-256 without supplied pins
+    default: 'false'
+outputs:
+  steam-branch:
+    description: Steam branch requested from SteamCMD
+    value: ${{ steps.runtime.outputs.steam-branch }}
+  steam-build-id:
+    description: Installed Steam build ID
+    value: ${{ steps.runtime.outputs.steam-build-id }}
+  jar-sha256:
+    description: SHA-256 of the installed original Linux game JAR
+    value: ${{ steps.runtime.outputs.jar-sha256 }}
 runs:
   using: composite
   steps:
@@ -19,10 +33,18 @@ runs:
         fi
 
     - name: Download and verify the original dedicated server
+      id: runtime
+      env:
+        DISCOVER_RUNTIME: ${{ inputs.discover-runtime }}
       shell: bash
       run: |
         [[ "$STEAM_BRANCH" =~ ^[a-zA-Z0-9._-]+$ ]]
-        [[ "$EXPECTED_JAR_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]
+        if [[ "$DISCOVER_RUNTIME" == true ]]; then
+          [[ "$STEAM_BRANCH" == pre-release && -z "$EXPECTED_STEAM_BUILD_ID" && -z "$EXPECTED_JAR_SHA256" ]]
+        elif [[ ! "$EXPECTED_STEAM_BUILD_ID" =~ ^[0-9]+$ || ! "$EXPECTED_JAR_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
+          echo "::error::The expected Steam build ID and original Linux JAR SHA-256 must be set."
+          exit 1
+        fi
         [[ "$PZ_SERVER_HEAP" =~ ^[1-9][0-9]*[mg]$ ]]
         steamcmd="$(mktemp -d "$RUNNER_TEMP/pz-steamcmd.XXXXXX")"
         pz_home="$(mktemp -d "$RUNNER_TEMP/pz-server.XXXXXX")"
@@ -54,14 +76,18 @@ runs:
         build_id="$(awk -F '"' '$2 == "buildid" { print $4 }' "$manifest")"
         [[ "$build_id" =~ ^[0-9]+$ ]]
         printf 'Steam branch: %s\nSteam build: %s\n' "$STEAM_BRANCH" "$build_id" > target/ci/runtime.txt
-        sha256sum "$pz_jar" | tee -a target/ci/runtime.txt
+        checksum="$(sha256sum "$pz_jar")"
+        jar_sha256="${checksum%% *}"
+        printf '%s\n' "$checksum" >> target/ci/runtime.txt
         if [[ -n "$EXPECTED_STEAM_BUILD_ID" && "$build_id" != "$EXPECTED_STEAM_BUILD_ID" ]]; then
           echo "::error::Steam returned build $build_id instead of the expected $EXPECTED_STEAM_BUILD_ID."
           exit 1
         fi
-        if ! printf '%s  %s\n' "${EXPECTED_JAR_SHA256,,}" "$pz_jar" | sha256sum --check --status; then
+        if [[ -n "$EXPECTED_JAR_SHA256" && "$jar_sha256" != "${EXPECTED_JAR_SHA256,,}" ]]; then
           echo "::error::The original Linux JAR from Steam branch $STEAM_BRANCH does not match the expected SHA-256."
           exit 1
         fi
+        printf 'steam-branch=%s\nsteam-build-id=%s\njar-sha256=%s\n' \
+          "$STEAM_BRANCH" "$build_id" "$jar_sha256" >> "$GITHUB_OUTPUT"
         printf 'PZ_HOME=%s\nPZ_GAME_JAR=%s\nPZ_STEAMCMD=%s\nLD_LIBRARY_PATH=%s\n' \
           "$pz_home" "$pz_jar" "$steamcmd/steamcmd.sh" "$pz_home:$pz_home/linux64:$pz_home/java" >> "$GITHUB_ENV"
