@@ -84,6 +84,9 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.5.4</version>
                 <configuration>
+                    <!-- Game doubles and signed vanilla classes can share package names.
+                         Each test class needs its own JVM for independent package signer checks. -->
+                    <reuseForks>false</reuseForks>
                     <systemPropertyVariables>
                         <pz.game.jar>${pz.game.jar}</pz.game.jar>
                     </systemPropertyVariables>

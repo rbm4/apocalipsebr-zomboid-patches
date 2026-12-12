@@ -23,6 +23,12 @@ patched-runtime test requires both `pz.game.jar` and `pz.game.install`; it is
 intentionally skipped by the original-JAR build task. Record skips explicitly.
 A successful transformation does not establish successful execution in the game.
 
+Surefire starts a fresh JVM for each test class. Some tests load unsigned game
+doubles whose packages are also present in the signed game archive. Reusing a
+JVM makes the result depend on which test first loads a class in those packages
+and can also cause vanilla static initializers to fail. Keep the configured
+original archive on the classpath for transformation and runtime checks.
+
 For each port, verify the intentional contract against vanilla, including call
 order, exception behavior, server/client guards, lifecycle and mutation ownership.
 Use the actual feature implementation in regression tests. For hot paths, bound
