@@ -12,6 +12,7 @@ public final class TraversalWorld {
     private final Set<IsoPlayer> actors = Collections.newSetFromMap(new IdentityHashMap<>());
     public void add(IsoPlayer actor) { actors.add(actor); }
     public void remove(IsoPlayer actor) { actors.remove(actor); }
+    boolean isActor(IsoPlayer actor) { return actors.contains(actor); }
     boolean occupied(IsoPlayer self, IsoGridSquare square) {
         for (IsoPlayer actor : actors) {
             if (actor != self && !actor.isDead() && actor.getZi() == square.z

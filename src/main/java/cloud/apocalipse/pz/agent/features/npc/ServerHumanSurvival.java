@@ -75,7 +75,7 @@ final class ServerHumanSurvival implements SurvivalPort {
         if(human.movement.traversing()||Math.hypot(human.player.getX()-progressX,human.player.getY()-progressY)>=Math.min(.2,Math.max(.01,human.movement.resolved().speed()*.5))){
             progressX=human.player.getX();progressY=human.player.getY();lastProgress=now;return null;
         }
-        if(now-lastProgress<1_500_000_000L)return null;
+        if(now-lastProgress<human.profile.combat().duration(1_500_000_000L,750_000_000L))return null;
         transition("CORNERED","movement_stalled",0);return "movement_stalled";
     }
     public void transition(String phase,String reason,int nearby){

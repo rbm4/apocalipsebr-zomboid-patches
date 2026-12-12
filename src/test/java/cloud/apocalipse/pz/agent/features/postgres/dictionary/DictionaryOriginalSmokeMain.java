@@ -109,7 +109,7 @@ public final class DictionaryOriginalSmokeMain {
         Path run=Path.of(args[0]);Files.createDirectories(run);
         invoke(Core.getInstance(),"setNoSave",new Class<?>[]{boolean.class},false);
         invoke(Core.getInstance(),"setGameMode",new Class<?>[]{String.class},"Multiplayer");
-        field(Core.class,"gameSaveWorld").set(null,"dictionary-fixture");GameServer.server=true;
+        Core.gameSaveWorld("dictionary-fixture");GameServer.server=true;
         ZomboidFileSystem.instance.setCacheDir(run.toString());Files.createDirectories(Path.of(ZomboidFileSystem.instance.getCurrentSaveDir()));
         Object data=nativeData();byte[] before=((byte[])NativeDictionaryAccess.get(data,"serverDataCache")).clone();
         var snapshot=DictionarySnapshot.capture(data);

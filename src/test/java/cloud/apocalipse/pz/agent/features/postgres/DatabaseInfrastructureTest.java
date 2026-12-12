@@ -205,6 +205,26 @@ class DatabaseInfrastructureTest {
     }
 
     @Test
+    void qualifiedChunkReadUsesAutocommitWithoutSessionSql() throws Exception {
+        Jdbc jdbc = new Jdbc();
+        try (var pool = jdbc.pool(); var connection = pool.borrowQualifiedRead()) {
+            assertEquals(List.of("autoCommit:true"), jdbc.setupCalls);
+            assertFalse(jdbc.transactionStarted);
+        }
+        assertEquals(1, jdbc.returned);
+    }
+
+    @Test
+    void qualifiedChunkWriteUsesExplicitTransactionsWithoutSessionSql() throws Exception {
+        Jdbc jdbc = new Jdbc();
+        try (var pool = jdbc.pool(); var connection = pool.borrowQualifiedWrite()) {
+            assertEquals(List.of("autoCommit:false"), jdbc.setupCalls);
+            assertFalse(jdbc.transactionStarted);
+        }
+        assertEquals(1, jdbc.returned);
+    }
+
+    @Test
     void foregroundBorrowWithoutScopeFailsBeforeTakingALease() throws Exception {
         Jdbc jdbc = new Jdbc();
         try (var pool = jdbc.pool()) {

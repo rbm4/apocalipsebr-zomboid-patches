@@ -17,7 +17,6 @@ import java.util.Set;
 import org.lwjgl.util.vector.Matrix4f;
 import zombie.core.TilePropertyAliasMap;
 import zombie.core.properties.IsoPropertyType;
-import zombie.core.random.RandStandard;
 import zombie.core.skinnedmodel.model.SkeletonBone;
 import zombie.core.skinnedmodel.model.SkinningBoneHierarchy;
 import zombie.core.skinnedmodel.model.SkinningData;
@@ -47,7 +46,6 @@ public final class AssetLogOriginalMain {
         }
 
         GameServer.server = true;
-        RandStandard.INSTANCE.init();
         for (var category : List.of(DebugType.General, DebugType.Ragdoll, DebugType.Script, DebugType.WorldGen, DebugType.Sprite)) {
             category.setLogSeverity(LogSeverity.General);
         }

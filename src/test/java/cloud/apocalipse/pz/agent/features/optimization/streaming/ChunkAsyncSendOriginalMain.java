@@ -13,7 +13,6 @@ import java.util.concurrent.TimeUnit;
 import zombie.core.raknet.RakNetPeerInterface;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.raknet.UdpEngine;
-import zombie.core.random.RandStandard;
 import zombie.debug.DebugType;
 import zombie.debug.LogSeverity;
 import zombie.iso.IsoCell;
@@ -21,6 +20,7 @@ import zombie.iso.IsoChunk;
 import zombie.iso.IsoMetaGrid;
 import zombie.network.GameServer;
 import zombie.network.PacketTypes.PacketType;
+import zombie.network.packets.NotRequiredInZipPacket.Result;
 import zombie.network.PlayerDownloadServer;
 import zombie.network.ServerMap;
 
@@ -33,7 +33,6 @@ public final class ChunkAsyncSendOriginalMain {
             check(original.equals(Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath()),
                 "Wrong game class origin: " + type);
         }
-        RandStandard.INSTANCE.init();
         DebugType.Multiplayer.setLogSeverity(LogSeverity.Error);
         GameServer.server = true;
         var cell = new ServerMap.ServerCell();
@@ -51,12 +50,35 @@ public final class ChunkAsyncSendOriginalMain {
 
         if (Boolean.parseBoolean(args[1])) {
             preservesOrderAndIsolation();
+            preservesAllStatusValues();
             boundsStatusBacklog();
             disconnectAndPeerShutdown();
         } else {
             vanillaFallback();
         }
         System.out.println("ORIGINAL_CHUNK_ASYNC_SEND_PASS");
+    }
+
+    private static void preservesAllStatusValues() throws Exception {
+        var peer = new RecordingPeer(-1, -1);
+        var download = connection(peer, 6);
+        var worker = download.workerThread;
+        var send = worker.getClass().getDeclaredMethod("sendNotRequired", int.class, Result.class);
+        send.setAccessible(true);
+        try {
+            check(!ChunkDownloadReplies.begin(worker), "Status lane refused an empty batch");
+            try {
+                for (Result result : Result.values()) send.invoke(worker, result.ordinal(), result);
+            } finally {
+                ChunkDownloadReplies.finish(null);
+            }
+            for (Result result : Result.values()) {
+                var packet = requirePacket(peer, 6, PacketType.NotRequiredInZip, result.ordinal(), worker);
+                check(packet.result == result, "Queued packet changed status " + result);
+            }
+        } finally {
+            download.destroy();
+        }
     }
 
     private static void preservesOrderAndIsolation() throws Exception {
@@ -204,7 +226,7 @@ public final class ChunkAsyncSendOriginalMain {
         download.ccrWaiting.add(batch);
     }
 
-    private static void requirePacket(RecordingPeer peer, long guid, PacketType type, int request, Thread sender)
+    private static Packet requirePacket(RecordingPeer peer, long guid, PacketType type, int request, Thread sender)
             throws Exception {
         Packet packet = peer.sent.poll(5, TimeUnit.SECONDS);
         check(packet != null && packet.guid == guid && packet.type == type && packet.request == request
@@ -212,6 +234,7 @@ public final class ChunkAsyncSendOriginalMain {
         byte ordering = type == PacketType.ChunkNotReady ? type.orderingChannel : 0;
         check(packet.ordering == ordering && packet.priority == type.packetPriority
             && packet.reliability == type.packetReliability, "Vanilla transport parameters changed");
+        return packet;
     }
 
     private static Field field(Class<?> owner, String name) throws Exception {
@@ -228,7 +251,8 @@ public final class ChunkAsyncSendOriginalMain {
         if (!condition) throw new AssertionError(message);
     }
 
-    private record Packet(long guid, PacketType type, int request, int priority, int reliability, byte ordering, Thread sender) {}
+    private record Packet(long guid, PacketType type, int request, int priority, int reliability,
+                          byte ordering, Thread sender, Result result) {}
 
     private static final class RecordingPeer extends RakNetPeerInterface {
         final CountDownLatch blocked = new CountDownLatch(1);
@@ -249,8 +273,10 @@ public final class ChunkAsyncSendOriginalMain {
             PacketType type = PacketType.getById(data.getShort());
             if (type != PacketType.SentChunk) check(data.getInt() == 1, "Malformed control reply");
             int request = data.getInt();
+            Result result = null;
             if (type == PacketType.NotRequiredInZip) {
-                check(data.remaining() == 1 && data.get() == 0, "Wrong duplicate resolution flag");
+                check(data.remaining() == 1, "Wrong chunk status width");
+                result = Result.values()[Byte.toUnsignedInt(data.get())];
             }
             if (guid == pausedGuid && blocked.getCount() != 0) {
                 blocked.countDown();
@@ -260,7 +286,7 @@ public final class ChunkAsyncSendOriginalMain {
                     throw new AssertionError(failure);
                 }
             }
-            sent.add(new Packet(guid, type, request, priority, reliability, ordering, Thread.currentThread()));
+            sent.add(new Packet(guid, type, request, priority, reliability, ordering, Thread.currentThread(), result));
             if (request == failRequest && type == PacketType.ChunkNotReady) {
                 throw new IllegalStateException("Controlled transport failure");
             }

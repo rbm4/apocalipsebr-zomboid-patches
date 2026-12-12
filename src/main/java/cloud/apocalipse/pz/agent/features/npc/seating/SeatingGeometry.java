@@ -7,19 +7,16 @@ import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.*;
 public final class SeatingGeometry {
     private SeatingGeometry() { }
     public static final long TRANSITION_NANOS=1_250_000_000L;
+    public record Offset(float x,float y) { }
+    public record Motion(Offset sit,Offset stand) { }
     public record Plan(Token target,String facing,String side,Position approach,Position entry,Position seat,Position exit) { }
-    public static Plan plan(Candidate candidate,String side,boolean solid){
+    public static Plan plan(Candidate candidate,String side,boolean solid,Motion motion){
         if(!candidate.seat().sides().contains(side))return null;
         var token=candidate.token();var data=candidate.seat();
         double angle=switch(candidate.facing()){case "N"->Math.PI;case "W"->Math.PI/2;case "E"->Math.PI*1.5;default->0;};
         double sideAngle=switch(side){case "Left"->Math.PI/2;case "Right"->-Math.PI/2;default->0;};
-        // Exact Bip01 XY displacement of target .x clips, before SeatingManager's 1.5 scale.
-        // FileTask_LoadAnimation.loadX uses scale=1; MAKE_LEFT_HANDED changes Z, not deferred XY.
-        double sx=-.003,sy=side.equals("Front")?-.263279:.287944;
-        double[] sit=rotate(sx*1.5,sy*1.5,angle+sideAngle);
-        double ex=side.equals("Left")?.287795:side.equals("Right")?-.287795:.003;
-        double ey=side.equals("Left")?-.003150:side.equals("Right")?.003150:.286901;
-        double[] stand=rotate(ex*1.5,ey*1.5,angle);
+        double[] sit=rotate(motion.sit().x()*1.5,motion.sit().y()*1.5,angle+sideAngle);
+        double[] stand=rotate(motion.stand().x()*1.5,motion.stand().y()*1.5,angle);
         float x=token.x()+.5f+data.offsetX(),y=token.y()+.5f+data.offsetY();
         if(!Float.isFinite(x)||!Float.isFinite(y)||x<0||y<0||Math.abs(data.offsetX())>1.5||Math.abs(data.offsetY())>1.5)return null;
         var seat=new Position(x,y,token.z());

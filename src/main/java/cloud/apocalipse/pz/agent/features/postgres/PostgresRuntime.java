@@ -18,7 +18,7 @@ public final class PostgresRuntime {
     private static volatile PostgresSettings settings;
     private static volatile PostgresConnections pool;
     private static AccountConnections accounts;
-    private static boolean closed;
+    private static volatile boolean closed;
     private static boolean closing;
     private static final Set<ClassLoader> TRANSFORMED = Collections.newSetFromMap(new WeakHashMap<>());
     private static final java.util.List<Runnable> BEFORE_SHUTDOWN = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -74,6 +74,34 @@ public final class PostgresRuntime {
         if(closed || settings==null || !settings.enabled()) throw new SQLException("PostgreSQL runtime unavailable","08003");
         if(pool==null)pool=new PostgresConnections(settings);
         return pool.borrowTransaction(transactionIsolation);
+    }
+
+    /** Dedicated NPC ownership session. The store closes it before pool shutdown. */
+    public static Connection openNpcScopeSession() throws SQLException {
+        return sharedPool().openNpcScopeSession();
+    }
+
+    /** Qualified chunk reads share the existing pool without holding the runtime monitor during checkout. */
+    public static Connection borrowChunkRead() throws SQLException {
+        return sharedPool().borrowQualifiedRead();
+    }
+
+    public static Connection borrowChunkWrite() throws SQLException {
+        return sharedPool().borrowQualifiedWrite();
+    }
+
+    private static PostgresConnections sharedPool() throws SQLException {
+        PostgresConnections current = pool;
+        if (current == null || closed) {
+            synchronized (PostgresRuntime.class) {
+                if (closed || settings == null || !settings.enabled()) {
+                    throw new SQLException("PostgreSQL runtime unavailable", "08003");
+                }
+                if (pool == null) pool = new PostgresConnections(settings);
+                current = pool;
+            }
+        }
+        return current;
     }
 
     static String poolMetrics() {

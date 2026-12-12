@@ -3,6 +3,7 @@ package cloud.apocalipse.pz.agent.features.npc;
 import java.util.List;
 import java.util.Objects;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator;
+import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Position;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers;
@@ -10,6 +11,8 @@ import cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers.*;
 import zombie.iso.IsoGridSquare;
 import zombie.pathfind.PolygonalMap2;
 import cloud.apocalipse.pz.agent.features.npc.traversal.*;
+import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
+import java.util.function.Predicate;
 
 /** Per-actor movement engine. Executes supplied routes without choosing a destination. */
 final class ServerHumanMovement implements MovementGrid {
@@ -19,7 +22,7 @@ final class ServerHumanMovement implements MovementGrid {
     static final int MAX_WAYPOINTS = 256;
     enum Gait { IDLE, WALK, RUN, SPRINT }
     /** Gait determines native animation; speed is physical tiles per second. */
-    record Snapshot(float x, float y, int z, float facing, float travelDirection,
+    record Snapshot(float x, float y, float z, float facing, float travelDirection,
                     Gait gait, float speed, int predictionUnits, Animation animation) {
         boolean moving() { return gait != Gait.IDLE; }
     }
@@ -40,9 +43,19 @@ final class ServerHumanMovement implements MovementGrid {
     }}
     float travelDirection(){return guarded()||dragging?travelDirection:human.player.getDirectionAngleRadians();}
     private final ServerHuman human;
+    private final ServerHumanStride stride;
+    private float stepSpeed;
     private final HumanTraversal traversal;
     private MovementGrid policy;
+    private boolean passNpcBodies;
     private boolean moving;
+    private HumanStairFlight stairs;
+    private Point stairEntry;
+    private Predicate<Point> stairScope;
+    private int stairDirection;
+    private float stairProgress;
+    private Position restoredFloorOrigin;
+    private long nextFloorCheck;
     private List<Tile> route = List.of();
     private int waypoint;
     private long lastStep;
@@ -56,8 +69,10 @@ final class ServerHumanMovement implements MovementGrid {
 
     ServerHumanMovement(ServerHuman human, TraversalWorld world) {
         this.human = human;
-        traversal = new HumanTraversal(human.player, human.definition.z(), world,
+        stride = new ServerHumanStride(human.player);
+        traversal = new HumanTraversal(human.player, world,
             (from, to) -> policy != null && (policy == this || policy.walkable(from) && policy.walkable(to) && policy.connected(from, to)),
+            () -> passNpcBodies,
             entering -> {
                 ServerHumanTransport.movement(human);
                 for (var viewer : human.viewers) if (human.isRelevant(viewer)) {
@@ -68,7 +83,13 @@ final class ServerHumanMovement implements MovementGrid {
     private void sendTraversal(zombie.core.raknet.UdpConnection viewer, boolean entering) { traversal.send(viewer, entering); }
     void announceTraversal(zombie.core.raknet.UdpConnection viewer) { traversal.announce(viewer); }
     boolean traversing() { return traversal.active(); }
-    void close() { try { stop(); } finally { traversal.close(); } }
+    void close() {
+        try { stop(); }
+        finally {
+            try { traversal.close(); }
+            finally { stride.close(); }
+        }
+    }
 
     @Override
     public boolean available() { return walkable(new Tile(human.player.getXi(), human.player.getYi())); }
@@ -82,6 +103,10 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     boolean start(List<Tile> requested, MovementGrid policy, Pace pace, long now) {
+        return start(requested, policy, pace, false, now);
+    }
+
+    boolean start(List<Tile> requested, MovementGrid policy, Pace pace, boolean passNpcBodies, long now) {
         if(!human.motionAllowed())return false;
         stop();
         Objects.requireNonNull(requested);
@@ -99,11 +124,12 @@ final class ServerHumanMovement implements MovementGrid {
         if (!available() || !policy.available()) return false;
         lastFailure=null;
         this.route = copy;
+        this.passNpcBodies = passNpcBodies;
         // Preserve ordinary centering/prediction. In an occupied origin, do not first
         // recenter toward an overlapping body before attempting to separate.
         var origin=square(human.player.getXi(),human.player.getYi());
-        waypoint=copy.size()>1&&origin!=null&&(!freeOfBlockingBodies(origin)
-            ||(occupiedGaps||guarded())&&!bodyClear(human.player.getX(),human.player.getY(),origin.x+.5F,origin.y+.5F))
+        waypoint=copy.size()>1&&origin!=null&&(!clearForWalking(origin)
+            ||(occupiedGaps||guarded())&&!bodyClear(human.player.getX(),human.player.getY(),origin.x+.5F,origin.y+.5F,passNpcBodies))
             &&copy.getFirst().equals(new Tile(human.player.getXi(),human.player.getYi()))?1:0;
         this.policy = policy;
         lastStep = now;
@@ -140,24 +166,34 @@ final class ServerHumanMovement implements MovementGrid {
             resolved=new Resolved(Pace.WALK,resolved.speed()*ratio,
                 new Animation(animation.walkInjury(),animation.walkSpeed()*ratio,animation.runSpeed()*ratio,animation.sneaking()),resolved.reason());
         }
+        if (resolved.speed() == 0) {
+            stride.stop();
+            stepSpeed = 0;
+        }
         if (resolved.speed() == 0 && moving) {
             moving = false;
-            human.postX = human.player.getX(); human.postY = human.player.getY();
+            human.rememberPost();
         }
         applyPresentation();
     }
 
     private Gait gait() {
-        if (!moving) return Gait.IDLE;
+        return moving ? travelGait() : Gait.IDLE;
+    }
+
+    private Gait travelGait() {
         return switch (resolved.pace()) { case RUN -> Gait.RUN; case SPRINT -> Gait.SPRINT; default -> Gait.WALK; };
     }
 
     Presentation presentation() {
-        return new Presentation(gait(), moving ? resolved.speed() : 0, moving ? travelDirection() : 0, resolved.animation());
+        return new Presentation(gait(), moving ? stepSpeed : 0, moving ? travelDirection() : 0, resolved.animation());
     }
 
     private void applyPresentation() {
-        Gait gait = gait();
+        applyPresentation(gait());
+    }
+
+    private void applyPresentation(Gait gait) {
         Animation animation = resolved.animation();
         human.player.setRunning(gait == Gait.RUN);
         human.player.setSprinting(gait == Gait.SPRINT);
@@ -173,16 +209,17 @@ final class ServerHumanMovement implements MovementGrid {
 
     /** Resolved gait/speed for native animation flags and prediction. */
     Snapshot snapshot() {
-        return new Snapshot(human.player.getX(), human.player.getY(), human.player.getZi(),
+        return new Snapshot(human.player.getX(), human.player.getY(), human.player.getZ(),
             human.player.getDirectionAngleRadians(), travelDirection(),
-            gait(), moving ? resolved.speed() : 0, predictionDistanceUnits(), resolved.animation());
+            gait(), moving ? stepSpeed : 0, predictionDistanceUnits(), resolved.animation());
     }
 
     HumanActuator.MotionStatus update(long now) {
-        if (route.isEmpty()) return fail("route_missing");
+        if (route.isEmpty() && stairDirection==0) return fail("route_missing");
         double elapsed = Math.max(0, Math.min(0.15, (now - lastStep) / 1_000_000_000.0));
         lastStep = Math.max(lastStep, now);
         refresh(now);
+        if (stairDirection!=0) return stepStairs(elapsed);
         if (!available() || !policy.available()) return fail("scope_or_origin_unavailable");
         if (traversal.active()) {
             if (resolved.speed() == 0) return fail("traversal_immobile");
@@ -192,7 +229,7 @@ final class ServerHumanMovement implements MovementGrid {
             return HumanActuator.MotionStatus.RUNNING;
         }
         if (resolved.speed() == 0) return HumanActuator.MotionStatus.RUNNING;
-        double remaining = resolved.speed() * elapsed;
+        double remaining = distanceBudget((float) elapsed);
         // Consume the full distance budget, including across tile centers. Previously
         // each reached waypoint cost an extra update and discarded leftover time.
         for (int steps = 0; steps <= MAX_WAYPOINTS; steps++) {
@@ -207,13 +244,15 @@ final class ServerHumanMovement implements MovementGrid {
             boolean centering = false;
             if (!source.equals(target)) {
                 TraversalEdge edge = traversal.inspect(source, target);
-                if (dragging&&edge.kind()!=TraversalEdge.Kind.WALK&&edge.kind()!=TraversalEdge.Kind.DOOR)return fail("drag_traversal_unsupported");
+                if (dragging&&!edge.kind().allowsCorpseDrag())return fail("drag_traversal_unsupported");
                 if (!edge.usable() || !edgeAllowed(source, target)) return fail("edge_blocked");
                 if (edge.kind() != TraversalEdge.Kind.WALK) {
                     float cx = source.x()+.5F, cy = source.y()+.5F;
                     if (Math.hypot(cx-x, cy-y) > .001) { tx = cx; ty = cy; centering = true; }
                     else {
-                        moving = false; applyPresentation();
+                        moving = false;
+                        stride.stop();
+                        applyPresentation();
                         ServerHumanTransport.aim(human,false);
                         traversal.start(edge, now);
                         if (traversal.update(now) == TraversalExecution.Result.FAILED) return fail("traversal_"+traversal.reason());
@@ -231,7 +270,7 @@ final class ServerHumanMovement implements MovementGrid {
             if (!allowed(target) || !allowed(new Tile((int)Math.floor(nx), (int)Math.floor(ny)))) return fail("scope_rejected");
             if(destination==null)return fail("square_unloaded");
             if(!destination.isFree(false))return fail("static_obstacle");
-            if(!occupancyAllows(x,y,nx,ny))return fail("body_occupied",new Tile((int)Math.floor(nx),(int)Math.floor(ny)));
+            if(!occupancyAllows(x,y,nx,ny,passNpcBodies))return fail("body_occupied",new Tile((int)Math.floor(nx),(int)Math.floor(ny)));
             Tile current = new Tile((int)Math.floor(x), (int)Math.floor(y));
             Tile next = new Tile((int)Math.floor(nx), (int)Math.floor(ny));
             if(!current.equals(next)&&!edgeAllowed(current,next))return fail("edge_changed");
@@ -240,6 +279,7 @@ final class ServerHumanMovement implements MovementGrid {
             human.player.setY(ny);
             human.player.realx = nx;
             human.player.realy = ny;
+            human.player.setCurrentSquare(destination);
             travelDirection=(float)Math.atan2(dy,dx);
             if(guarded())faceTarget();else human.player.setDirectionAngle((float)Math.toDegrees(travelDirection+(dragging?Math.PI:0)));
             moving = true;
@@ -250,9 +290,28 @@ final class ServerHumanMovement implements MovementGrid {
         return fail("step_budget");
     }
 
+    private double distanceBudget(float elapsed) {
+        if (elapsed <= 0) return 0;
+        double distance;
+        if (guarded() || dragging || human.player.isAiming()) {
+            stride.stop();
+            distance = resolved.speed() * elapsed;
+        } else {
+            Gait gait = travelGait();
+            applyPresentation(gait);
+            distance = stride.distance(switch (gait) {
+                case RUN -> "run";
+                case SPRINT -> "sprint";
+                default -> "movement";
+            }, elapsed, resolved.speed());
+        }
+        stepSpeed = (float) (distance / elapsed);
+        return distance;
+    }
+
     /** Native prediction distance is quantized in eighths of a tile. */
     int predictionDistanceUnits() {
-        if (traversal.active() || !moving || waypoint >= route.size()) return 0;
+        if (stairs!=null || traversal.active() || !moving || stepSpeed <= 0 || waypoint >= route.size()) return 0;
         Tile target = route.get(waypoint);
         float x = human.player.getX(), y = human.player.getY();
         double dx = target.x() + 0.5 - x, dy = target.y() + 0.5 - y;
@@ -266,7 +325,7 @@ final class ServerHumanMovement implements MovementGrid {
         double headingX = dx / distance, headingY = dy / distance;
         // Tile centers on a straight run are not stopping points. Look ahead only
         // through connected, collinear route edges; never predict through a turn.
-        for (int i = waypoint + 1; i < route.size() && distance < resolved.speed() * PREDICTION_SECONDS + 0.15; i++) {
+        for (int i = waypoint + 1; i < route.size() && distance < stepSpeed * PREDICTION_SECONDS + 0.15; i++) {
             Tile next = route.get(i);
             int edgeX = next.x() - target.x(), edgeY = next.y() - target.y();
             if (edgeX * headingX + edgeY * headingY < 0.999 || !walkingConnected(target, next)) break;
@@ -274,12 +333,12 @@ final class ServerHumanMovement implements MovementGrid {
             target = next;
         }
         // Leave headroom for the native client's final frame of extrapolation.
-        int units = Math.min(Byte.MAX_VALUE, (int)Math.floor(Math.min(distance - 0.15, resolved.speed() * PREDICTION_SECONDS) * 8));
+        int units = Math.min(Byte.MAX_VALUE, (int)Math.floor(Math.min(distance - 0.15, stepSpeed * PREDICTION_SECONDS) * 8));
         if (units <= 0) return 0;
         double projected = units / 8.0;
         float nx = (float)(x + headingX * projected), ny = (float)(y + headingY * projected);
         IsoGridSquare destination = square((int)Math.floor(nx), (int)Math.floor(ny));
-        if (destination == null || !freeOfBlockingBodies(destination)
+        if (destination == null || !clearForWalking(destination)
             || !allowed(new Tile((int)Math.floor(nx), (int)Math.floor(ny)))
             || blocked(x, y, nx, ny)) return 0;
         return units;
@@ -287,34 +346,60 @@ final class ServerHumanMovement implements MovementGrid {
 
     void stop() {
         traversal.cancel();
+        stride.stop();
+        stepSpeed = 0;
+        stairDirection=0;
+        stairScope=null;
         route = List.of();
         policy = null;
+        passNpcBodies = false;
         waypoint = 0;
         moving = false;
         requestedPace = Pace.WALK;
         refresh(lastResolution);
         // Greeting recovery restores this last stopping point, not the spawn tile.
-        human.postX = human.player.getX();
-        human.postY = human.player.getY();
+        human.rememberPost();
+    }
+
+    boolean alignCorpsePickup(CorpseDragAnimation.Transform pose, String slot) {
+        var actor = human.player;
+        int x = (int)Math.floor(pose.x()), y = (int)Math.floor(pose.y());
+        var square = square(x, y);
+        if (stairs != null || square == null || !human.walking.permitted(new Point(x, y, actor.getZi()), slot)
+            || !occupancyAllows(actor.getX(), actor.getY(), pose.x(), pose.y(), true)
+            || blocked(actor.getX(), actor.getY(), pose.x(), pose.y())) return false;
+        actor.setX(pose.x());
+        actor.setY(pose.y());
+        actor.realx = pose.x();
+        actor.realy = pose.y();
+        actor.setCurrentSquare(square);
+        actor.setDirectionAngle((float)Math.toDegrees(pose.angle()));
+        human.rememberPost();
+        return true;
     }
 
     private boolean dragging;
     void dragging(boolean value){dragging=value;if(lastResolution!=Long.MIN_VALUE)refresh(lastResolution);}
+    boolean dragging(){return dragging;}
     private boolean blocksMovement(zombie.iso.IsoMovingObject body){
         return BodyOccupancy.blocks(body,human.player);
     }
     boolean freeOfBlockingBodies(IsoGridSquare square){return BodyOccupancy.free(square,human.player);}
-    boolean occupancyAllows(float x,float y,float nx,float ny) {
+    private boolean clearForWalking(IsoGridSquare square) {
+        return !passNpcBodies && (occupiedGaps || guarded()) ? freeOfBlockingBodies(square)
+            : traversal.clearForTravel(square);
+    }
+    private boolean occupancyAllows(float x,float y,float nx,float ny,boolean passNpcBodies) {
         var destination=square((int)Math.floor(nx),(int)Math.floor(ny));
         if(destination==null)return false;
-        if(occupiedGaps||guarded())return (destination.isFree(true)||!destination.getMovingObjects().isEmpty())&&bodyClear(x,y,nx,ny);
-        if(freeOfBlockingBodies(destination))return true;
-        // Permit separation from existing overlap, never entering another occupied tile.
+        if(occupiedGaps||guarded())return (destination.isFree(true)||!destination.getMovingObjects().isEmpty())&&bodyClear(x,y,nx,ny,passNpcBodies);
+        if(traversal.clearForTravel(destination))return true;
+        // Permit separation from bodies that still block travel.
         if((int)Math.floor(x)!=destination.x||(int)Math.floor(y)!=destination.y)return false;
         var bodies=destination.getMovingObjects();
         if(bodies.isEmpty()||bodies.size()>64)return false;
         for(var body:bodies){
-            if(!blocksMovement(body))continue;
+            if(!traversal.blocksTravel(body))continue;
             if(!(body instanceof zombie.characters.IsoGameCharacter character))return false;
             double before=Math.hypot(x-character.getX(),y-character.getY());
             double after=Math.hypot(nx-character.getX(),ny-character.getY());
@@ -331,6 +416,9 @@ final class ServerHumanMovement implements MovementGrid {
     }
     /** Continuous local body clearance for elevated-exposure routes; static geometry remains mandatory elsewhere. */
     boolean bodyClear(float x,float y,float nx,float ny){
+        return bodyClear(x,y,nx,ny,false);
+    }
+    private boolean bodyClear(float x,float y,float nx,float ny,boolean passNpcBodies){
         int inspected=0;
         var seen=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<zombie.iso.IsoMovingObject,Boolean>());
         int left=(int)Math.floor(Math.min(x,nx))-1,right=(int)Math.floor(Math.max(x,nx))+1;
@@ -340,6 +428,7 @@ final class ServerHumanMovement implements MovementGrid {
             var square=square(tx,ty);if(square==null)continue;
             for(var body:square.getMovingObjects()){
                 if(!seen.add(body)||body==human.player)continue;
+                if(passNpcBodies&&!traversal.blocksTravel(body))continue;
                 if(++inspected>64)return false;
                 if(!blocksMovement(body))continue;
                 if(!(body instanceof zombie.characters.IsoGameCharacter c))return false;
@@ -357,14 +446,18 @@ final class ServerHumanMovement implements MovementGrid {
         return fail(reason,null);
     }
     private HumanActuator.MotionStatus fail(String reason,Tile occupancyTile) {
+        Tile to = nextTile();
+        Tile inspected = occupancyTile == null ? to : occupancyTile;
+        return fail(reason, to, occupancyTile, square(inspected.x(), inspected.y()));
+    }
+    private HumanActuator.MotionStatus fail(String reason, Tile to, Tile occupancyTile, IsoGridSquare square) {
         Tile from=new Tile(human.player.getXi(),human.player.getYi());
-        Tile to=waypoint<route.size()?route.get(waypoint):from;
         lastFailure=new Failure(reason,from,to,human.player.getX(),human.player.getY());
         var failure=lastFailure;
-        var tile=occupancyTile==null?square(to.x(),to.y()):square(occupancyTile.x(),occupancyTile.y());int occupants=tile==null?-1:tile.getMovingObjects().size();
+        int occupants=square==null?-1:square.getMovingObjects().size();
         HumanLog.log(HumanLog.Level.DEBUG,()->"movement failed key="+human.definition.key()+"; reason="+failure.reason()
             +"; from="+failure.from()+"; to="+failure.to()+"; x="+failure.x()+"; y="+failure.y()
-            +"; waypoint="+waypoint+"; routeSize="+route.size()+"; occupancyTile="+occupancyTile+"; occupants="+occupants+"; bodies="+occupantDetails(tile));
+            +"; waypoint="+waypoint+"; routeSize="+route.size()+"; occupancyTile="+occupancyTile+"; occupancyFloor="+(square==null?"unloaded":square.z)+"; occupants="+occupants+"; bodies="+occupantDetails(square));
         stop();
         return HumanActuator.MotionStatus.FAILED;
     }
@@ -390,6 +483,7 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     @Override public int traversalCost(Tile from, Tile to) { return traversal.inspect(from, to).kind().cost(); }
+    int routeTraversalCost(Tile from, Tile to) { return traversal.inspect(from, to).kind().routeCost(dragging); }
     private boolean walkingConnected(Tile from, Tile to) {
         return traversal.inspect(from, to).kind() == TraversalEdge.Kind.WALK && edgeAllowed(from, to);
     }
@@ -403,10 +497,116 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     private boolean blocked(float x, float y, float nx, float ny) {
-        return PolygonalMap2.instance.lineClearCollide(x, y, nx, ny, human.definition.z(), null, false, true);
+        return PolygonalMap2.instance.lineClearCollide(x, y, nx, ny, human.player.getZi(), null, false, true);
     }
 
     IsoGridSquare square(int x, int y) {
-        return human.player.getCell().getGridSquare(x, y, human.definition.z());
+        return human.player.getCell().getGridSquare(x, y, human.player.getZi());
+    }
+
+    void checkRestoredFloor() {
+        restoredFloorOrigin=new Position(human.player.getX(),human.player.getY(),human.player.getZi());
+    }
+
+    /** Repair an unsupported saved floor when the square immediately below can support the actor. */
+    void recoverRestoredFloor(long now) {
+        var origin=restoredFloorOrigin;
+        if(origin==null||now<nextFloorCheck)return;
+        nextFloorCheck=now+1_000_000_000L;
+        var body=human.player;
+        int x=body.getXi(),y=body.getYi(),z=body.getZi();
+        if(body.getX()!=origin.x()||body.getY()!=origin.y()||body.getZ()!=origin.z()
+            ||moving||stairs!=null||traversal.active()||human.state.snapshot().dead()||z<=-32){
+            restoredFloorOrigin=null;
+            return;
+        }
+        var upper=body.getCell().getGridSquare(x,y,z);
+        if(upper!=null&&(upper.TreatAsSolidFloor()||upper.HasStairs())){
+            restoredFloorOrigin=null;
+            return;
+        }
+        var lower=body.getCell().getGridSquare(x,y,z-1);
+        if(lower==null||!human.walking.permitted(new Point(x,y,z-1))||!freeOfBlockingBodies(lower))return;
+        restoredFloorOrigin=null;
+        body.setZ(z-1);
+        body.realz=z-1;
+        body.setCurrentSquare(lower);
+        human.rememberPost();
+        ServerHumanTransport.movement(human);
+    }
+
+    HumanStairFlight heldStairs() { return stairs; }
+    int stairDestinationFloor() {
+        return stairDirection == 0 ? human.player.getZi() : stairs.lower().z() + (stairDirection > 0 ? 1 : 0);
+    }
+    Point stairCheckpoint() { return stairEntry; }
+
+    boolean startStairs(HumanStairFlight flight, boolean ascending, Predicate<Point> scope, boolean passNpcBodies, long now) {
+        if (!human.motionAllowed() || stairs!=null && !stairs.equals(flight)) return false;
+        int entry=ascending?0:4;
+        if (stairs==null) {
+            Point point=flight.point(entry);
+            if (human.player.getZi()!=point.z() || Math.abs(human.player.getX()-point.x()-.5f)>.01f
+                || Math.abs(human.player.getY()-point.y()-.5f)>.01f) return false;
+            stairEntry=point;
+            stairProgress=entry;
+            stairs=flight;
+        }
+        stairDirection=ascending?1:-1;
+        stairScope=scope;
+        this.passNpcBodies=passNpcBodies;
+        lastStep=rhythmOrigin=now;
+        requestedPace=Pace.WALK;
+        return true;
+    }
+
+    private HumanActuator.MotionStatus stepStairs(double elapsed) {
+        if (resolved.speed()==0) return HumanActuator.MotionStatus.RUNNING;
+        var body=human.player;
+        // Keep each validation within one boundary, including after a delayed server tick.
+        float step=(float)Math.min(.25,resolved.speed()*elapsed);
+        stepSpeed=elapsed>0?(float)(step/elapsed):0;
+        float next=Math.clamp(stairProgress+stairDirection*step,0,4);
+        int from=Math.round(stairProgress), to=Math.round(next);
+        var a=stairs.square(body.getCell(),from);
+        var b=stairs.square(body.getCell(),to);
+        String failure = null;
+        if (a == null || b == null) failure = "stairs_invalid_square";
+        else if (!stairScope.test(stairs.point(to))) failure = "stairs_out_of_scope";
+        else if (!traversal.clearForTravel(b)) failure = "stairs_destination_blocked";
+        else if (from != to && a.testCollideAdjacentAdvanced(b.x-a.x,b.y-a.y,b.z-a.z,false))
+            failure = "stairs_edge_blocked";
+        if (failure != null) {
+            var target = stairs.point(to);
+            if (stairProgress==0 || stairProgress==4) { stairs=null; stairEntry=null; }
+            var tile = new Tile(target.x(), target.y());
+            return fail(failure, tile, tile, b);
+        }
+        float x=stairs.lower().x()+.5f+stairs.dx()*next;
+        float y=stairs.lower().y()+.5f+stairs.dy()*next;
+        // An exact tile boundary belongs to the square in the direction of the current sample.
+        x=Math.clamp(x,(float)b.x,Math.nextDown(b.x+1f));
+        y=Math.clamp(y,(float)b.y,Math.nextDown(b.y+1f));
+        float z=b.getApparentZ(x-b.x,y-b.y);
+        body.setX(x);
+        body.setY(y);
+        body.setZ(z);
+        body.setCurrentSquare(b);
+        body.realx=x;
+        body.realy=y;
+        body.realz=z;
+        stairProgress=next;
+        travelDirection=(float)Math.atan2(stairs.dy()*stairDirection,stairs.dx()*stairDirection);
+        body.setDirectionAngle((float)Math.toDegrees(travelDirection+(dragging?Math.PI:0)));
+        if (next==0 || next==4) {
+            stairs=null;
+            stairEntry=null;
+            stop();
+            ServerHumanTransport.movement(human);
+            return HumanActuator.MotionStatus.SUCCEEDED;
+        }
+        moving=true;
+        applyPresentation();
+        return HumanActuator.MotionStatus.RUNNING;
     }
 }

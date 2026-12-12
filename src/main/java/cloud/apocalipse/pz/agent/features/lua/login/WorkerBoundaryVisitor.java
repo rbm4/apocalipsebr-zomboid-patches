@@ -18,6 +18,10 @@ public final class WorkerBoundaryVisitor extends AsmVisitorWrapper.AbstractBase 
             @Override public MethodVisitor visitMethod(int access,String name,String descriptor,String signature,String[] exceptions) {
                 return new MethodVisitor(Opcodes.ASM9,super.visitMethod(access,name,descriptor,signature,exceptions)) {
                     @Override public void visitMethodInsn(int opcode,String owner,String method,String desc,boolean itf) {
+                        if(opcode==Opcodes.INVOKESTATIC && owner.equals("zombie/core/Core") && method.equals("gameSaveWorld")
+                                && desc.equals("()Ljava/lang/String;")) {
+                            super.visitMethodInsn(opcode,VIEW,"world",desc,false);return;
+                        }
                         if(opcode==Opcodes.INVOKESTATIC && owner.equals("zombie/characters/Roles")
                                 && java.util.Set.of("getRoleById","getDefaultForBanned","getDefaultForUser","getDefaultForNewUser").contains(method)) {
                             super.visitMethodInsn(opcode,VIEW,method,desc,false);return;
@@ -42,9 +46,6 @@ public final class WorkerBoundaryVisitor extends AsmVisitorWrapper.AbstractBase 
                         super.visitMethodInsn(opcode,owner,method,desc,itf);
                     }
                     @Override public void visitFieldInsn(int opcode,String owner,String name,String desc) {
-                        if(opcode==Opcodes.GETSTATIC && owner.equals("zombie/core/Core") && name.equals("gameSaveWorld")) {
-                            super.visitMethodInsn(Opcodes.INVOKESTATIC,VIEW,"world","()Ljava/lang/String;",false);return;
-                        }
                         if(opcode==Opcodes.GETFIELD && owner.equals("zombie/network/ServerWorldDatabase") && name.equals("commandLineAdminUsername")) {
                             super.visitMethodInsn(Opcodes.INVOKESTATIC,VIEW,"admin","(Ljava/lang/Object;)Ljava/lang/String;",false);return;
                         }

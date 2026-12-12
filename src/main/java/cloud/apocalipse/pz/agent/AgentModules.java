@@ -2,7 +2,9 @@ package cloud.apocalipse.pz.agent;
 
 import cloud.apocalipse.pz.agent.experimental.chunks.PostgresChunksModule;
 import cloud.apocalipse.pz.agent.experimental.chunks.ChunkObjectMutationsModule;
+import cloud.apocalipse.pz.agent.experimental.chunks.ChunkSquareMutationsModule;
 import cloud.apocalipse.pz.agent.experimental.luapreparation.AsyncLuaPreparationModule;
+import cloud.apocalipse.pz.agent.features.beyondmastery.BeyondMasteryModule;
 import cloud.apocalipse.pz.agent.features.postgres.PostgresModule;
 import cloud.apocalipse.pz.agent.features.postgres.ServerShutdownModule;
 import cloud.apocalipse.pz.agent.features.hotfixes.OptionalAnimationFoldersModule;
@@ -19,6 +21,7 @@ import cloud.apocalipse.pz.agent.features.optimization.entity.EntityRemovalModul
 import cloud.apocalipse.pz.agent.features.optimization.entity.EntitySimulationModule;
 import cloud.apocalipse.pz.agent.features.optimization.los.ServerLosModule;
 import cloud.apocalipse.pz.agent.features.optimization.streaming.CellBorderModule;
+import cloud.apocalipse.pz.agent.features.optimization.streaming.CellPerimeterModule;
 import cloud.apocalipse.pz.agent.features.optimization.streaming.CellRelevanceModule;
 import cloud.apocalipse.pz.agent.features.optimization.streaming.RegionCellLookupModule;
 import cloud.apocalipse.pz.agent.features.optimization.streaming.ChunkAdjacencyModule;
@@ -35,8 +38,10 @@ import cloud.apocalipse.pz.agent.features.optimization.player.thermal.ThermalClo
 import cloud.apocalipse.pz.agent.features.optimization.zombie.culling.ZombieCullingModule;
 import cloud.apocalipse.pz.agent.features.optimization.zombie.packet.ZombiePacketPreparationModule;
 import cloud.apocalipse.pz.agent.features.optimization.zombie.transmission.ZombieAsyncSendModule;
+import cloud.apocalipse.pz.agent.features.optimization.zombie.transmission.ZombieWorldRemovalModule;
 import cloud.apocalipse.pz.agent.features.pathfinding.JavaPathfindingModule;
 import cloud.apocalipse.pz.agent.features.telemetry.TelemetryModule;
+import cloud.apocalipse.pz.agent.features.telemetry.ClientFrameTelemetryModule;
 import cloud.apocalipse.pz.agent.features.telemetry.LuaCallbackTelemetryModule;
 import cloud.apocalipse.pz.agent.features.telemetry.ServerPhaseTelemetryModule;
 import cloud.apocalipse.pz.agent.features.telemetry.MovingObjectTelemetryModule;
@@ -54,17 +59,17 @@ public final class AgentModules {
         new AssetLogModule(),
         new XmlCaseModule(), new WorkshopModule(), new TelemetryModule(), new PostgresModule(), new cloud.apocalipse.pz.agent.features.postgres.dictionary.DictionaryModule(), new cloud.apocalipse.pz.agent.features.postgres.dictionary.DictionaryDecodeModule(), new NpcModule(), new cloud.apocalipse.pz.agent.features.lua.LuaModule(), new cloud.apocalipse.pz.agent.features.postgres.player.PlayerModule(), new cloud.apocalipse.pz.agent.features.lua.login.AsyncAccountsModule(),
         new ServerShutdownModule(), new AsyncWorkshopModule(), new ClientMenuModule(), new SteamPeerModule(),
-        new JavaEventsModule(), new LuaCallbackTelemetryModule(),
+        new JavaEventsModule(), new LuaCallbackTelemetryModule(), new ClientFrameTelemetryModule(),
         new ServerPhaseTelemetryModule(), new MovingObjectTelemetryModule(), new JavaPathfindingModule(),
         new ZombieCullingModule(), new LuaDispatchModule(), new PlayerNearVehicleModule(),
         new ZombiePacketPreparationModule(), new ThermalClothingModule(), new CharacterStatsModule(),
         new ActorUpdateAllocationModule(), new AnimalGrowthGeneModule(), new AnimalPerceptionModule(), new BlendDirectionsModule(),
-        new EntityRemovalModule(), new EntitySimulationModule(), new ServerLosModule(), new ZombieAsyncSendModule(),
-        new CellBorderModule(), new CellRelevanceModule(), new RegionCellLookupModule(), new ParkedVehicleModule(), new ChunkContainerModule(),
+        new EntityRemovalModule(), new EntitySimulationModule(), new ServerLosModule(), new ZombieAsyncSendModule(), new ZombieWorldRemovalModule(),
+        new CellBorderModule(), new CellPerimeterModule(), new CellRelevanceModule(), new RegionCellLookupModule(), new ParkedVehicleModule(), new ChunkContainerModule(),
         new ChunkAdjacencyModule(), new ChunkAsyncSendModule(), new ClientChunkMapModule(), new BuildingReconciliationModule(),
         new RoomIdValidationModule(), new ScopedRoomCommitModule(),
-        new NetworkDiagnosticsModule(), new PostgresChunksModule(), new ChunkObjectMutationsModule(),
-        new AsyncLuaPreparationModule());
+        new NetworkDiagnosticsModule(), new PostgresChunksModule(), new ChunkObjectMutationsModule(), new ChunkSquareMutationsModule(),
+        new AsyncLuaPreparationModule(), new BeyondMasteryModule());
 
     private AgentModules() { }
 

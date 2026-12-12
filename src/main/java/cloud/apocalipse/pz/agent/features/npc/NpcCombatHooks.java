@@ -15,7 +15,7 @@ import zombie.network.packets.hit.*;
 public final class NpcCombatHooks {
     private static final Map<Object,Claim> CLAIMS=Collections.synchronizedMap(new WeakHashMap<>());
     private static final class Claim {
-        int start,targetStart;boolean npc,accepted,processed,relay,running;byte[] fingerprint;float health;
+        int start,targetStart;boolean npc,accepted,processed,relay,running;byte[] fingerprint;float health,legInjury;
     }
     public static void parsing(Object packet,Object input){
         CLAIMS.remove(packet);if(!ServerHumanFactory.ready())return;
@@ -61,12 +61,14 @@ public final class NpcCombatHooks {
         if(!claim.accepted||claim.processed)return true;
         claim.processed=true;var packet=(PlayerHitPlayerPacket)object;var victim=packet.target.getPlayer();
         if(!ServerHumanPlayerAttacks.isNpc(victim)||victim.isDead()||victim.isGodMod())return true;
-        claim.health=ServerHumanPlayerDamage.health(victim);claim.running=true;return false;
+        claim.health=ServerHumanPlayerDamage.health(victim);
+        claim.legInjury=ServerHumanPlayerDamage.legInjury(victim);
+        claim.running=true;return false;
     }
     public static void afterProcess(Object object){
         var claim=CLAIMS.get(object);if(claim==null||!claim.running)return;claim.running=false;
         var packet=(PlayerHitPlayerPacket)object;var victim=packet.target.getPlayer();
-        ServerHumanPlayerDamage.importLoss(packet.getPlayer(),victim,packet.getHandWeapon(),claim.health);
+        ServerHumanPlayerDamage.importLoss(packet.getPlayer(),victim,packet.getHandWeapon(),claim.health,claim.legInjury);
         packet.target.set(victim);((Fall)NpcNativeAccess.get(packet,"fall")).set(0,0,(byte)0,0);
         claim.relay=ServerHumanPlayerAttacks.isNpc(victim);
     }

@@ -12,7 +12,9 @@ import org.postgresql.ds.PGSimpleDataSource;
 
 /** Owns the version history for the agent-managed schema. Existing application schemas are independent. */
 public final class PostgresMigrations {
-    private static final List<String> MIGRATIONS = List.of("V1__map_chunks.sql", "V2__chunk_object_mutations.sql");
+    private static final List<String> MIGRATIONS = List.of("V1__map_chunks.sql", "V2__chunk_object_mutations.sql",
+        "V3__chunk_square_mutations.sql", "V4__chunk_square_baselines.sql", "V5__chunk_download_order.sql",
+        "V6__chunk_datasets.sql", "V7__chunk_dataset_per_server.sql");
 
     private PostgresMigrations() {
     }
@@ -47,16 +49,27 @@ public final class PostgresMigrations {
     }
 
     public static void verifyChunkObjectSchema() {
+        verifyProjectionSchema("apocbr_world.chunk_object_mutations");
+    }
+
+    public static void verifyChunkSquareSchema() {
+        verifyProjectionSchema("apocbr_world.chunk_square_mutations");
+        verifyProjectionSchema("apocbr_world.chunk_square_baselines");
+        verifyProjectionSchema("apocbr_world.chunk_square_base_records");
+    }
+
+    private static void verifyProjectionSchema(String table) {
         try (Connection engine = PostgresRuntime.borrowBackground();
-             var query = engine.createStatement();
-             var rows = query.executeQuery("""
-                 SELECT has_table_privilege(current_user, 'apocbr_world.chunk_object_mutations', 'SELECT')
-                    AND has_table_privilege(current_user, 'apocbr_world.chunk_object_mutations', 'INSERT')
-                    AND has_table_privilege(current_user, 'apocbr_world.chunk_object_mutations', 'UPDATE')
+             var query = engine.prepareStatement("""
+                 SELECT bool_and(has_table_privilege(current_user, ?, privilege))
+                 FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE']) AS permissions(privilege)
                  """)) {
-            if (!rows.next() || !rows.getBoolean(1)) throw new SQLException("Missing chunk object grants", "42501");
+            query.setString(1, table);
+            try (var rows = query.executeQuery()) {
+                if (!rows.next() || !rows.getBoolean(1)) throw new SQLException("Missing chunk projection grants", "42501");
+            }
         } catch (SQLException failure) {
-            throw new IllegalStateException(PostgresErrors.sanitized("chunk object schema verification", failure).getMessage());
+            throw new IllegalStateException(PostgresErrors.sanitized("chunk projection schema verification for " + table, failure).getMessage());
         }
     }
 

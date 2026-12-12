@@ -3,7 +3,8 @@ param(
     [string]$GameJar = 'Z:/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid.jar',
     [string]$GameHome = '',
     [string]$Jdk = (Join-Path $PSScriptRoot '../jdk'),
-    [switch]$LegacyHotspots
+    [switch]$LegacyHotspots,
+    [switch]$ZombieRelayOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,17 +60,23 @@ function Invoke-OptimizationFixture([string]$State, [bool]$CheckHotspots = $fals
         }
     }
 
+    $fixture = if ($ZombieRelayOnly) { 'zombie-relay' } else { $CheckHotspots.ToString().ToLowerInvariant() }
     $arguments = @(
         '--enable-native-access=ALL-UNNAMED',
         '-Dapocbr.postgres.enabled=false',
-        '-Dapocbr.npc.enabled=false',
+        ('-Dapocbr.npc.enabled=' + $ZombieRelayOnly.ToString().ToLowerInvariant()),
         '-Dapocbr.restart.enabled=false',
-        '-Dapocbr.telemetry.apiKey=',
+        '-Dapocbr.apiKey=',
         ('-javaagent:' + $agent),
         ('-javaagent:' + $probe + '=' + $evidence),
         '-cp', ($classpath + [IO.Path]::PathSeparator + $classes), $smokeMain,
-        $original, $State, $cache, $evidence, $CheckHotspots.ToString().ToLowerInvariant()
+        $original, $(if ($State -eq 'sync') { 'true' } else { $State }), $cache, $evidence, $fixture
     )
+    if ($ZombieRelayOnly) { $arguments = @('-Dapocbr.npc.logLevel=DEBUG','-Dapocbr.npc.zombieHandoffTrace=true') + $arguments }
+    if ($State -eq 'sync') {
+        $arguments[-1] = 'zombie-relay-sync'
+        $arguments = @('-Dapocbr.optimization.zombieAsyncSend.enabled=false') + $arguments
+    }
     if ($State -eq 'false') {
         $switches = @('zombieCulling', 'luaDispatch', 'playerNearVehicle', 'zombiePacket', 'thermalClothing', 'characterStats', 'actorUpdateAllocation', 'animalPerception', 'regionCellLookup', 'animalGrowthGene', 'blendDirections', 'perceptionBuckets',
             'serverLos', 'entityRemoval', 'entitySimulation', 'zombieAsyncSend', 'parkedVehicle', 'chunkContainers', 'chunkAdjacency') |
@@ -92,14 +99,32 @@ function Invoke-OptimizationFixture([string]$State, [bool]$CheckHotspots = $fals
         }
         $output = $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()
         [IO.File]::WriteAllText($log, $output)
-        if ($child.ExitCode -ne 0 -or -not $output.Contains("ORIGINAL_OPTIMIZATION_SMOKE_PASS enabled=$State")) {
+        $expectedState = if ($State -eq 'sync') { 'true' } else { $State }
+        if ($child.ExitCode -ne 0 -or -not $output.Contains("ORIGINAL_OPTIMIZATION_SMOKE_PASS enabled=$expectedState")) {
             throw "Optimization fixture failed ($State). See $log"
+        }
+        if ($ZombieRelayOnly) {
+            $phases = @('revocation_submitted', 'vanilla_owner_assigned', 'authorization_submitted',
+                'authorization_received', 'revocation_received', 'became_remote',
+                'became_local', 'first_owner_update_encoded', 'first_owner_update_accepted')
+            foreach ($phase in $phases) {
+                if (-not $output.Contains("phase=$phase")) { throw "Missing handoff trace $phase. See $log" }
+            }
+            $removal = 'zombie world removal id=708;[^\r\n]*phase=delete_queued;[^\r\n]*caller=[^\r\n]*\.sendsWorldRemoval\([^\r\n]*clientOwnerPresent=false; lastAccepted=predicted=\(8\.5,9\.25,1\),actual=\(1\.5,2\.25,0\),predictionType=2,squarePresentAfterApply=false'
+            if ($output -notmatch $removal) { throw "Missing accepted movement and caller in removal trace. See $log" }
         }
         return [regex]::Matches($output, '(?m)^OPTIMIZATION_PACKET_(?:true|false)=[0-9a-f]+') |
             ForEach-Object Value
     } finally {
         $child.Dispose()
     }
+}
+
+if ($ZombieRelayOnly) {
+    Invoke-OptimizationFixture 'true' | Out-Null
+    Invoke-OptimizationFixture 'sync' | Out-Null
+    Write-Output 'Original-JAR zombie handoff, world removal and async retry fixture passed.'
+    return
 }
 
 $vanillaPackets = @(Invoke-OptimizationFixture 'false' $LegacyHotspots.IsPresent)

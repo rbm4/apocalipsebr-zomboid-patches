@@ -1,6 +1,13 @@
 package cloud.apocalipse.pz.agent.integration;
 
 import cloud.apocalipse.pz.agent.integration.probe.HookProbe;
+import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcSeatingProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcZombieSimulationProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcStairsProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcHumanStrideProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcIndoorRoutineProbe;
+import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
 
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
 import cloud.apocalipse.pz.agent.integration.probe.MovingObjectLoad;
@@ -83,12 +90,17 @@ public final class ServerTestContext implements AutoCloseable {
         Files.createDirectories(directory.resolve("evidence"));
         Path cache = Files.createDirectories(directory.resolve("cache"));
         ChunkMigrationFixture.seed(directory, settings);
-        String mods = SteamPeerWorkshopFixture.stage(settings, cache);
+        var mods = java.util.stream.Stream.of(SteamPeerWorkshopFixture.stage(settings, cache),
+            NpcSeatingModFixture.stage(settings, cache), NpcSeatingModFixture.stageLifestyleGetUp(settings, cache),
+            NpcZombieAnimationFixture.stage(settings, cache))
+            .filter(value -> !value.isBlank()).collect(java.util.stream.Collectors.joining(";"));
         Path config = Files.createDirectories(cache.resolve("Server"));
         int port = availablePort();
         int udpPort;
         do { udpPort = availablePort(); } while (Math.abs(udpPort - port) < 2);
         String streamingSeed = Boolean.parseBoolean(settings.getProperty("pz.it.streaming")) ? "ApocBRStreamingFixture42" : "";
+        boolean playerAllocation = Boolean.parseBoolean(settings.getProperty(PlayerCaptureProbe.ALLOCATION_PROPERTY));
+        String worldSeed = playerAllocation ? "ApocBRPlayerAllocationFixture42" : streamingSeed;
         Files.writeString(config.resolve("agent-integration.ini"), """
             Public=false
             UPnP=false
@@ -101,11 +113,19 @@ public final class ServerTestContext implements AutoCloseable {
             RCONPassword=
             Map=Muldraugh, KY
             MaxPlayers=2
-            """.formatted(mods) + "DefaultPort=" + port + "\nUDPPort=" + udpPort + "\nSeed=" + streamingSeed + "\n");
+            """.formatted(mods) + "DefaultPort=" + port + "\nUDPPort=" + udpPort + "\nSeed=" + worldSeed + "\n");
 
         if (!streamingSeed.isEmpty() && StreamingWorkload.from(settings).vehicleStress()) {
             Files.writeString(config.resolve("agent-integration_SandboxVars.lua"),
                 "SandboxVars = { VERSION = 6, EnableVehicles = true, CarSpawnRate = 5 }\n");
+        }
+        if (Boolean.parseBoolean(settings.getProperty(NpcSeatingProbe.PROPERTY))
+                || Boolean.parseBoolean(settings.getProperty(NpcStairsProbe.PROPERTY))
+                || Boolean.parseBoolean(settings.getProperty(NpcHumanStrideProbe.PROPERTY))
+                || Boolean.parseBoolean(settings.getProperty(NpcIndoorRoutineProbe.PROPERTY))
+                || Boolean.parseBoolean(settings.getProperty(NpcZombieSimulationProbe.PROPERTY))) {
+            Files.writeString(config.resolve("agent-integration_SandboxVars.lua"),
+                "SandboxVars = { VERSION = 6, Zombies = 6, ZombieConfig = { PopulationMultiplier = 0 } }\n");
         }
 
         receiver = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -155,6 +175,12 @@ public final class ServerTestContext implements AutoCloseable {
                     + directory.resolve("moving-object-load.jfr").toAbsolutePath());
             }
         }
+        if (childSettings.containsKey(cloud.apocalipse.pz.agent.integration.probe.ChunkAllocationProbe.PROPERTY)) {
+            command.add("-XX:+UseG1GC");
+            command.add("-XX:StartFlightRecording=settings=profile,dumponexit=true,maxsize=128m,"
+                + "jdk.ObjectCountAfterGC#enabled=true,filename="
+                + directory.resolve("chunk-allocation.jfr").toAbsolutePath());
+        }
         command.addAll(List.of(
             "-javaagent:" + agent, "-javaagent:" + probe + "=" + directory.resolve("evidence"),
             "-cp", jarClasspath(probe), PROBE,
@@ -171,6 +197,12 @@ public final class ServerTestContext implements AutoCloseable {
         manifest.setProperty("server.port", Integer.toString(port));
         manifest.setProperty("server.udpPort", Integer.toString(udpPort));
         manifest.setProperty(HookProbe.VERIFY_STARTUP_HOOKS, childSettings.get(HookProbe.VERIFY_STARTUP_HOOKS));
+        if (playerAllocation) {
+            manifest.setProperty(PlayerCaptureProbe.ALLOCATION_PROPERTY, "true");
+            manifest.setProperty("playerAllocation.heapInitial", "256m");
+            manifest.setProperty("playerAllocation.heapMax", settings.getProperty("pz.it.heap", "2g"));
+            manifest.setProperty("playerAllocation.seed", worldSeed);
+        }
         if (movingLoad) manifest.setProperty(MovingObjectLoad.JFR_PROPERTY,
             settings.getProperty(MovingObjectLoad.JFR_PROPERTY, "false"));
         if (movingLoad && youngHeap != null) manifest.setProperty(MovingObjectLoad.YOUNG_HEAP_PROPERTY, youngHeap);
@@ -181,6 +213,8 @@ public final class ServerTestContext implements AutoCloseable {
             manifest.setProperty("streaming.cells", Integer.toString(workload.cells().size()));
             manifest.setProperty("streaming.heap", settings.getProperty("pz.it.heap", "2g"));
             manifest.setProperty("streaming.seed", streamingSeed);
+            String perimeterSeed = settings.getProperty(PerimeterComparisonProbe.SEED_PROPERTY);
+            if (perimeterSeed != null) manifest.setProperty("streaming.perimeterSeed", Path.of(perimeterSeed).toRealPath().toString());
             if (workload.vehicleStress()) {
                 manifest.setProperty("streaming.vehicleSeed", workload.vehicleSeed().toString());
                 manifest.setProperty("streaming.carSpawnRate", "5");
@@ -239,18 +273,33 @@ public final class ServerTestContext implements AutoCloseable {
         manifest.getMainAttributes().putValue("Premain-Class", PROBE);
         Path jar = directory.resolve("hook-probe.jar");
         try (var out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
+            boolean allocation = Boolean.parseBoolean(settings.getProperty(PlayerCaptureProbe.ALLOCATION_PROPERTY));
+            if (Boolean.parseBoolean(settings.getProperty(PlayerCaptureProbe.PROPERTY)) || allocation) {
+                Path playerTestClasses = testClasses.resolve("cloud/apocalipse/pz/agent/features/postgres/player");
+                try (var files = Files.list(playerTestClasses)) {
+                    for (Path file : files.filter(path -> path.getFileName().toString()
+                            .matches("(PlayerCapture(Measurement|ItemDelta)" + (allocation ? "|PlayerCaptureAllocation|PlayerDirectCondition" : "")
+                                + ")(\\$[^.]+)?\\.class")).toList()) {
+                        addProbeClass(out, testClasses, file);
+                    }
+                }
+            }
             for (Path directory : packages) {
                 try (var files = Files.walk(directory)) {
                     for (Path file : files.filter(path -> path.toString().endsWith(".class")
                             && !path.getFileName().toString().endsWith("Assertion.class")).toList()) {
-                        out.putNextEntry(new JarEntry(testClasses.relativize(file).toString().replace('\\', '/')));
-                        Files.copy(file, out);
-                        out.closeEntry();
+                        addProbeClass(out, testClasses, file);
                     }
                 }
             }
         }
         return jar;
+    }
+
+    private static void addProbeClass(JarOutputStream out, Path testClasses, Path file) throws IOException {
+        out.putNextEntry(new JarEntry(testClasses.relativize(file).toString().replace('\\', '/')));
+        Files.copy(file, out);
+        out.closeEntry();
     }
 
     /** No destructive cleanup: cache/world/logs stay under target for diagnosis. */

@@ -22,7 +22,7 @@ public final class CorpseCleanupExecution {
     public CorpseCleanupExecution(Point source,Point destination,int radius,boolean followActor){
         this.followActor=followActor;
         this.source=java.util.Objects.requireNonNull(source);this.destination=java.util.Objects.requireNonNull(destination);this.radius=radius;
-        if(radius<0||radius>2||source.z()!=destination.z())throw new IllegalArgumentException("Invalid corpse cleanup area");
+        if(radius<0||radius>2)throw new IllegalArgumentException("Invalid corpse cleanup area");
     }
     public String reason(){return reason;}
     public boolean ready(long now){return now>=retryAt;}
@@ -59,13 +59,27 @@ public final class CorpseCleanupExecution {
             interrupt(actuator);reason="cleanup_waiting_scope";retryAt=now+RETRY_NANOS;return null;
         }
         if(returning)return returnToSource(now,actuator);
+        if(pickingUp){
+            // The converted body resolves at the actor's current tile. Native
+            // alignment can move that tile before the lift animation finishes.
+            var status=port.updateDrag(body.token(),here,now);
+            if(status!=HumanCorpsePort.DragStatus.PICKING_UP&&status!=HumanCorpsePort.DragStatus.DRAGGING)
+                return retryBody("cleanup_grab_lost",now,actuator);
+            var aligned=port.resolve(body.token());
+            if(aligned==null)return retryBody("cleanup_grab_lost",now,actuator);
+            body=aligned;
+            if(status==HumanCorpsePort.DragStatus.DRAGGING){
+                pickingUp=false;hauling=true;goal=null;reason="cleanup_hauling";
+            }
+            return null;
+        }
         var current=port.resolve(body.token());
         if(current==null||!current.position().equals(body.position())){clear(actuator);return null;}
         if(!claimed){
             if(!port.claim(body.token()))return retryBody("cleanup_claim_busy",now,actuator);
             claimed=true;
         }
-        if(!moving&&!pickingUp){
+        if(!moving){
             if(hauling)goal=destination;
             else {
                 var approaches=port.approaches(body.token());
@@ -74,7 +88,7 @@ public final class CorpseCleanupExecution {
             }
         }
         reason=hauling?"cleanup_hauling":"cleanup_approaching";
-        if(here.equals(goal)){
+        if(here.equals(goal)&&(!moving&&!hauling||actuator.taskWorld().positionSettled())){
             if(moving)actuator.stopMoving();moving=false;
             if(!hauling){
                 var grab=port.beginDrag(body.token(),here,now);
@@ -91,7 +105,7 @@ public final class CorpseCleanupExecution {
             port.release(body.token());body=null;hauling=false;claimed=false;attempts=0;reason="cleanup_searching";return null;
         }
         if(!moving){
-            if(!port.permitted(goal)||!actuator.startMovement(new MovementRequest.To(goal,port.movementSlot()),now))return retryBody("cleanup_route_rejected",now,actuator);
+            if(!port.permitted(goal)||!actuator.startMovement(MovementRequest.To.corpseCleanup(goal,port.movementSlot()),now))return retryBody("cleanup_route_rejected",now,actuator);
             moving=true;deadline=now+120_000_000_000L;
         }
         if(now>=deadline)return retryBody("cleanup_route_timeout",now,actuator);
@@ -124,9 +138,9 @@ public final class CorpseCleanupExecution {
     }
     private String returnToSource(long now,HumanActuator actuator){
         reason="cleanup_returning";
-        if(source.equals(actuator.taskWorld().position()))return idle(now,actuator);
+        if(source.equals(actuator.taskWorld().position())&&actuator.taskWorld().positionSettled())return idle(now,actuator);
         if(!moving){
-            if(!actuator.startMovement(new MovementRequest.To(source,actuator.corpses().movementSlot()),now))return retryReturn("cleanup_return_rejected",now,actuator);
+            if(!actuator.startMovement(MovementRequest.To.corpseCleanup(source,actuator.corpses().movementSlot()),now))return retryReturn("cleanup_return_rejected",now,actuator);
             moving=true;deadline=now+120_000_000_000L;
         }
         if(now>=deadline)return retryReturn("cleanup_return_timeout",now,actuator);

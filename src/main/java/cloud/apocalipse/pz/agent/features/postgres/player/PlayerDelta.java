@@ -1,9 +1,5 @@
 package cloud.apocalipse.pz.agent.features.postgres.player;
 
-import cloud.apocalipse.pz.agent.config.AgentConfiguration;
-import cloud.apocalipse.pz.agent.features.postgres.PlayerJournal;
-import cloud.apocalipse.pz.agent.features.postgres.dictionary.*;
-
 import java.sql.*;
 import java.util.*;
 
@@ -40,23 +36,25 @@ final class PlayerDelta {
     }
     private static void add(Map<String,List<String>> keys,String columns,String tables){for(String table:tables.split(" "))keys.put(table,List.of(columns.split(",")));}
     record Key(String table,List<Object> values) {Key {values=Collections.unmodifiableList(new ArrayList<>(values));}}
-    record Change(Key key,Map<String,Object> before,Map<String,Object> after,List<String> columns,boolean replace) {}
+    record Change(Key key,PlayerCapture.Row before,PlayerCapture.Row after,List<String> columns,boolean replace) {}
     static Key key(String table,Map<String,Object> row){return new Key(table,KEYS.get(table).stream().map(row::get).toList());}
-    static Map<Key,Map<String,Object>> index(List<PlayerCapture.Row> rows) {
-        Map<Key,Map<String,Object>> result=new LinkedHashMap<>();
-        for(var row:rows)if(result.put(key(row.table(),row.values()),row.values())!=null)throw new IllegalStateException("Duplicate mutation row");
+    private static Key key(PlayerCapture.Row row) {
+        return new Key(row.table(), KEYS.get(row.table()).stream().map(row::get).toList());
+    }
+    static Map<Key,PlayerCapture.Row> index(List<PlayerCapture.Row> rows) {
+        Map<Key,PlayerCapture.Row> result=new LinkedHashMap<>();
+        for(var row:rows)if(result.put(key(row),row)!=null)throw new IllegalStateException("Duplicate mutation row");
         return result;
     }
-    static Map<Key,Map<String,Object>> retainInventory(Map<Key,Map<String,Object>> baseline,List<PlayerCapture.Row> rows) {
+    static Map<Key,PlayerCapture.Row> retainInventory(Map<Key,PlayerCapture.Row> baseline,List<PlayerCapture.Row> rows) {
         var captured=index(rows.stream().filter(row -> independent(row.table())).toList());
-        Map<Key,Map<String,Object>> result=new LinkedHashMap<>(baseline);
+        Map<Key,PlayerCapture.Row> result=new LinkedHashMap<>(baseline);
         result.keySet().removeIf(key -> independent(key.table()));
         for(var entry:captured.entrySet()) {
             Key key=entry.getKey();
-            Map<String,Object> row=entry.getValue();
+            PlayerCapture.Row row=entry.getValue();
             if(key.table().equals("character_state")&&baseline.containsKey(key)){
-                row=new LinkedHashMap<>(row);
-                row.put("inventory_container_id",baseline.get(key).get("inventory_container_id"));
+                row=row.with("inventory_container_id",baseline.get(key).get("inventory_container_id"));
             }
             result.put(key,row);
         }
@@ -66,22 +64,28 @@ final class PlayerDelta {
         return KEYS.get(table).getFirst().equals("character_id")
             && !Set.of("equipment","human_visual","visual_body_value").contains(table);
     }
-    static long retainedBytes(Map<Key,Map<String,Object>> rows) {
+    static long retainedBytes(Map<Key,PlayerCapture.Row> rows) {
         long bytes=0;
         for(var row:rows.values()) {
             bytes+=512;
-            for(Object value:row.values())bytes+=valueBytes(value);
+            for(int index=0;index<row.columns().size();index++)bytes+=valueBytes(row.get(index));
         }
         return bytes;
     }
     private static long valueBytes(Object value) {
         return 64+(value instanceof String text?text.length()*2L:value instanceof byte[] bytes?bytes.length:0);
     }
-    static List<Change> diff(Map<Key,Map<String,Object>> before,Map<Key,Map<String,Object>> after) {
+    static List<Change> diff(Map<Key,PlayerCapture.Row> before,Map<Key,PlayerCapture.Row> after) {
         List<Change> changes=new ArrayList<>();Set<Key> keys=new LinkedHashSet<>(before.keySet());keys.addAll(after.keySet());
         for(Key key:keys) {
             var old=before.get(key);var row=after.get(key);List<String> columns=new ArrayList<>();
-            if(old!=null&&row!=null)for(String column:row.keySet())if(!column.equals("snapshot_id")&&!Objects.deepEquals(old.get(column),row.get(column)))columns.add(column);
+            if(old!=null&&row!=null) {
+                var schema=row.columns();
+                for(int index=0;index<schema.size();index++) {
+                    String column=schema.get(index).name();
+                    if(!column.equals("snapshot_id")&&!Objects.deepEquals(old.get(index),row.get(index)))columns.add(column);
+                }
+            }
             if(old==null||row==null||!columns.isEmpty()) {
                 // Delete changing unique-index entries before inserting any destinations (e.g. bag swaps).
                 boolean replace=switch(key.table) {
@@ -97,20 +101,22 @@ final class PlayerDelta {
         }
         return changes;
     }
-    static Map<Key,Map<String,Object>> load(Connection connection,UUID snapshot,long deadline)throws SQLException {
-        Map<Key,Map<String,Object>> result=new LinkedHashMap<>();long bytes=0;
+    static Map<Key,PlayerCapture.Row> load(Connection connection,UUID snapshot,long deadline)throws SQLException {
+        Map<Key,PlayerCapture.Row> result=new LinkedHashMap<>();long bytes=0;
         for(String table:KEYS.keySet()) {
-            var columns=PlayerSchema.TABLES.get(table);
+            var layout=PlayerSchema.layout(table);
+            var columns=layout.columns();
             try(PreparedStatement query=connection.prepareStatement("SELECT "+String.join(",",columns.stream().map(PlayerSchema.Column::name).toList())+" FROM player_rel."+table+" WHERE snapshot_id=?")) {
                 query.setQueryTimeout(PlayerLimits.IMPORT_QUERY_SECONDS);query.setObject(1,snapshot);
                 try(ResultSet rows=query.executeQuery()) {while(rows.next()) {
-                    Map<String,Object> row=new LinkedHashMap<>();bytes+=512;
+                    var values=new Object[columns.size()];bytes+=512;
                     for(int i=0;i<columns.size();i++) {
                         var column=columns.get(i);Object value=rows.getObject(i+1);
                         if(value instanceof Number n)value=switch(column.type()){case "real"->n.floatValue();case "double precision"->n.doubleValue();case "integer"->n.intValue();case "bigint"->n.longValue();default->value;};
-                        row.put(column.name(),value);bytes+=valueBytes(value);
+                        values[i]=value;bytes+=valueBytes(value);
                     }
-                    if(result.put(key(table,row),Collections.unmodifiableMap(row))!=null)throw new SQLException("Duplicate mutation baseline","21000");
+                    var row=PlayerCapture.Row.takeOwnership(layout,values);
+                    if(result.put(key(row),row)!=null)throw new SQLException("Duplicate mutation baseline","21000");
                     if(bytes>PlayerLimits.GRAPH_BYTES||result.size()>PlayerLimits.ROWS)throw new SQLException("Mutation baseline size budget","54000");
                     checkTime(deadline);
                 }}

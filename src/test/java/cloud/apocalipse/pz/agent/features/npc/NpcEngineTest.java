@@ -139,7 +139,7 @@ class NpcEngineTest {
         } finally { planner.stop(); }
     }
 
-    @Test void copiedEngagementSelectsZombiesAndRetainsPlayerSafety() {
+    @Test void engagementSelectsVisibleZombiesOutsidePatrolAndIgnoresPlayers() {
         var planner = new NpcDecisionPlanner(false); planner.bindOwner();
         try {
             var zombie = new HumanSenses.Identity(
@@ -155,13 +155,20 @@ class NpcEngineTest {
                 new HumanSenses.Work(1,1,1,1,1));
             var observation = new HumanObservation(10,List.of(),true,
                 HumanState.INITIAL,senses,
-                new HumanTerritory(true,true,Set.of(zombie,player)));
-            var slot = planner.open();
-            long ticket = slot.submit(new NpcDecisionPlanner.Select(observation,null,
-                HumanEngagement.Settings.DEFAULT),10);
-            var selection = ((NpcDecisionPlanner.Selected)slot.take(ticket).answer()).selection();
-            assertEquals(zombie,selection.target().identity());
-            assertEquals(HumanEngagement.Choice.ENGAGE,selection.choice());
+                new HumanTerritory(true,false,Set.of(player)));
+            try (var planning = new ServerHumanPlanning(planner)) {
+                var settings = HumanEngagement.Settings.DEFAULT;
+                var selection = planning.preview(observation,null,settings);
+                assertEquals(zombie,selection.target().identity());
+                assertEquals(HumanEngagement.Choice.ENGAGE,selection.choice());
+
+                var hidden = new HumanSenses.Contact(zombie,1,1,0,4,0,10,false);
+                var nextSenses = new HumanSenses.Frame(true,11,List.of(hidden,contacts.getLast()),
+                    senses.players(),senses.zombies(),false,senses.work());
+                var next = new HumanObservation(11,List.of(),true,HumanState.INITIAL,nextSenses,observation.territory());
+                assertEquals(HumanEngagement.Choice.WATCH,planning.preview(next,selection.target(),settings).choice());
+                assertEquals(HumanEngagement.Selection.NONE,planning.preview(next,null,settings));
+            }
         } finally { planner.stop(); }
     }
 }

@@ -2,19 +2,20 @@
 
 ## Runtime target
 
-The migration baseline is the original 42.22.2 game JAR. Confirm the installed
-build and record its SHA-256 for each port; a Steam installation path can change
-content after updates. Use `42.22.2/decompiled/` for baseline behavior and
-`42.22.2/src/` to identify legacy intent, not as active implementation directories.
+The Maven upgrade target is the original 42.23.0-RC1 game JAR. The Windows
+archive used for compilation and fixture checks has SHA-256
+`08bcbefe2c0e1b6ef7993571593d8a8c389a0f9db0765f9d1e3a61df9bf49ee9`.
+Use `mvn generate-sources` to get the vanilla reference for the archive selected
+by `pz.game.jar`. VS Code imports the root Maven classpath and keeps the generated
+snapshot outside the Java project. Use **Agent: resolve Maven classpath** to
+inspect Maven's resolved dependencies after an update.
 
-The new global VS Code task in
-`C:\Users\ricar\AppData\Roaming\Code\User\tasks.json` is:
-
-`Start PZ Dedicated Server - original JAR servertest JDWP`
-
-It depends on `Build ApocBR agent for original PZ JAR`, which runs Maven clean
+The global VS Code task `Start PZ Dedicated Server - original JAR servertest JDWP`
+is defined in `C:\Users\ricar\AppData\Roaming\Code\User\tasks.json`. It
+depends on `Build ApocBR agent for original PZ JAR`, which runs Maven clean
 package with `pz.game.jar` pointing to the original JAR and without
-`pz.game.install`. The launch uses:
+`pz.game.install`. The regular task, the shorter `servertest JDWP` alias and
+the skip-tests task all launch the same original archive that Maven uses:
 
 ```text
 -javaagent:Z:/git/Github/apocalipsebr-zomboid-patches/target/apocbr-agent.jar

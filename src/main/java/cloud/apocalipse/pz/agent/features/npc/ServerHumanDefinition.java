@@ -11,8 +11,12 @@ public record ServerHumanDefinition(
     String key, String username, String displayName, float x, float y, int z,
     IsoDirections facing, boolean female, String outfit, String profileId,
     cloud.apocalipse.pz.agent.features.npc.death.HumanDeathPolicy deathPolicy,
-    cloud.apocalipse.pz.agent.features.npc.groups.HumanGroupMembership group
+    cloud.apocalipse.pz.agent.features.npc.groups.HumanGroupMembership group,
+    String combatSquadId
 ) {
+    public ServerHumanDefinition(String key,String username,String displayName,float x,float y,int z,IsoDirections facing,boolean female,String outfit,String profileId,cloud.apocalipse.pz.agent.features.npc.death.HumanDeathPolicy deathPolicy,cloud.apocalipse.pz.agent.features.npc.groups.HumanGroupMembership group){
+        this(key,username,displayName,x,y,z,facing,female,outfit,profileId,deathPolicy,group,"");
+    }
     public ServerHumanDefinition(String key,String username,String displayName,float x,float y,int z,IsoDirections facing,boolean female,String outfit,String profileId,cloud.apocalipse.pz.agent.features.npc.death.HumanDeathPolicy deathPolicy){
         this(key,username,displayName,x,y,z,facing,female,outfit,profileId,deathPolicy,cloud.apocalipse.pz.agent.features.npc.groups.HumanGroupMembership.NONE);
     }
@@ -33,6 +37,7 @@ public record ServerHumanDefinition(
         Objects.requireNonNull(facing, "facing");
         Objects.requireNonNull(deathPolicy,"deathPolicy");
         Objects.requireNonNull(group,"group");
+        if(!combatSquadId.isEmpty())cloud.apocalipse.pz.agent.features.npc.profiles.HumanProfile.identifier(combatSquadId);
         if (!Float.isFinite(x) || !Float.isFinite(y) || x < 0 || y < 0
             || x >= Integer.MAX_VALUE || y >= Integer.MAX_VALUE || z < -32 || z > 31) {
             throw new IllegalArgumentException("Invalid human world coordinates");

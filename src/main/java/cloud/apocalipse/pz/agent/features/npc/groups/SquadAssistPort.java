@@ -6,6 +6,8 @@ import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator.MotionStatus;
 public interface SquadAssistPort {
     record Order(long sampledAt,SquadCombatCoordinator.Report report) { }
     Order observe();
+    default boolean readyToRespond(){return true;}
+    default boolean readyToEngage(){return true;}
     boolean approach(Order order,long now);
     MotionStatus updateApproach(long now);
     void stopApproach();

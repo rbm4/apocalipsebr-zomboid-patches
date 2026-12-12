@@ -69,9 +69,4 @@ final class ServerZombiePath implements cloud.apocalipse.pz.agent.features.npc.p
         }
         pending=false;points=List.of();nativeTraversal=false;
     }
-    /** Dedicated server does not run IngameState's path-result pump. */
-    static void update(){
-        if(PathfindNative.useNativeCode)PathfindNative.instance.updateMain();
-        else PolygonalMap2.instance.updateMain();
-    }
 }

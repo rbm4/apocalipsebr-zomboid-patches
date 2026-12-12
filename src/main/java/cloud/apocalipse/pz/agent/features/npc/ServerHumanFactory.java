@@ -172,6 +172,7 @@ public final class ServerHumanFactory {
             if(!ASYNC)DebugLog.log("[ApocBR][NPC] simulation=sync; targetHz=10; thread="+owner.getName());
         }
         requireOwner();
+        HumanFloorPath.updateResultsIfPending();
         ServerHumanDialogue.install();
         ServerHumanSeatingCommands.install();
         if(planner.failure()!=null){planningFailed(planner.failure(),now);return;}
@@ -180,7 +181,7 @@ public final class ServerHumanFactory {
             if(cloud.apocalipse.pz.agent.features.npc.persistence.ApocBRNpcStore.enabled()) {
                 if(store==null)try {
                     store=cloud.apocalipse.pz.agent.features.npc.persistence.ApocBRNpcStore.start(AgentConfiguration.systemProperty(AgentConfiguration.NPC_ARG_APOCBR_NPC_SERVERKEY,GameServer.serverName),
-                        zombie.core.Core.gameSaveWorld,ServerHumanDefinition.configuredGuide());
+                        zombie.core.Core.gameSaveWorld(),ServerHumanDefinition.configuredGuide());
                 } catch(RuntimeException failure) {
                     configurationRejected=true;
                     DebugLog.log("[ApocBR][ServerHumans] NPC persistence configuration rejected: "+failure.getClass().getSimpleName());return;
@@ -257,6 +258,8 @@ public final class ServerHumanFactory {
             ServerHumanMovement.Presentation previousMotion = human.movement.presentation();
             if(human.player.isDead())human.state.dispatch(new HumanMutation.Kill());
             human.physiology.update(now);
+            human.biteReaction.expire(human.player,human.state.snapshot().dead(),now);
+            human.movement.recoverRestoredFloor(now);
             if(human.seating!=null)human.seating.tick(now);
             var inputs=human.movement.inputs();
             human.movement.derivedConditions(HumanConditionCalculator.movement(human.state.snapshot(),inputs.context(),inputs.effects(),human.healing!=null&&human.healing.recovering()));
@@ -344,10 +347,16 @@ public final class ServerHumanFactory {
             try{human.attachPlanning(planner);}catch(RuntimeException failure){human.dispose();throw failure;}
             try{groups.register(human);}catch(RuntimeException failure){human.dispose();throw failure;}
             var restored=checkpoints.get(key);
-            if(restored!=null&&!respawn){human.player.setX(restored.x());human.player.setY(restored.y());human.player.setZ(restored.z());human.player.realx=restored.x();human.player.realy=restored.y();human.player.realz=(byte)restored.z();human.postX=restored.x();human.postY=restored.y();}
+            if(restored!=null&&!respawn){
+                human.player.setX(restored.x());human.player.setY(restored.y());human.player.setZ(restored.z());
+                human.player.realx=restored.x();human.player.realy=restored.y();human.player.realz=restored.z();
+                human.rememberPost();
+                human.movement.checkRestoredFloor();
+            }
             try{
                 if(furniture==null)furniture=new ServerHumanFurniture();
                 human.attachFurniture(furniture);
+                if(restored!=null&&!respawn)human.restoreSeatingPosition();
             }catch(RuntimeException failure){groups.remove(human);human.dispose();throw failure;}
             humans.put(key,human); byId.put(id,human); instance.active(human.profile.revision());
             checkpoint(key,false);
@@ -413,6 +422,10 @@ public final class ServerHumanFactory {
         float x=human!=null?human.player.getX():old!=null?old.x():d.x();
         float y=human!=null?human.player.getY():old!=null?old.y():d.y();
         int z=human!=null?human.player.getZi():old!=null?old.z():d.z();
+        if (human!=null && !logical.physiology().snapshot().dead()) {
+            var safe=human.movement.stairCheckpoint();
+            if (safe!=null) { x=safe.x()+.5f; y=safe.y()+.5f; z=safe.z(); }
+        }
         if(human!=null&&human.seating!=null&&!logical.physiology().snapshot().dead()){
             var safe=human.seating.checkpoint();if(safe!=null){x=safe.x();y=safe.y();z=safe.z();}
         }

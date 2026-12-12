@@ -17,6 +17,37 @@ final class EntityDatabase {
     private EntityDatabase() {}
     private static final String WALLET = "ApocWallet.Couriers.v2";
     private static final String MARKET = "ApocWallet.MarketCatalog.v1.";
+    private static final String MARKET_LOCALIZED = "ApocWallet.MarketCatalog.v2.";
+    private static final int MARKET_SEARCH_TYPES = 512;
+    private static final int MARKET_SEARCH_TYPE_LENGTH = 96;
+    private static final int MARKET_SEARCH_TYPE_BYTES = 24_000;
+    private static final java.util.regex.Pattern ITEM_TYPE =
+            java.util.regex.Pattern.compile("[A-Za-z0-9_]+\\.[A-Za-z0-9_%-]+");
+    private static final String LOCALIZED_MARKET_SQL = """
+            WITH request AS (
+                SELECT ?::text AS mode, ?::text AS steam, ?::text AS query,
+                       ?::integer AS page, string_to_array(?::text, ',') AS types,
+                       (extract(epoch FROM statement_timestamp())*1000)::bigint AS now_ms
+            ), matching AS (
+                SELECT c.id,c.full_type,c.name,c.price,c.expires_at,c.available
+                FROM mod_data.wallet_market_catalog c CROSS JOIN request r
+                WHERE (
+                    r.mode='market' AND c.state='open' AND (c.expires_at=0 OR c.expires_at>r.now_ms)
+                    OR r.mode='expired' AND c.steam_id=r.steam
+                        AND (c.state='expired' OR c.expires_at>0 AND c.expires_at<=r.now_ms)
+                ) AND (c.full_type=ANY(r.types) OR strpos(lower(c.name COLLATE "C"),lower(r.query COLLATE "C"))>0)
+            ), total AS (
+                SELECT greatest(1,(count(*)+5)/6) AS pages FROM matching
+            ), requested AS (
+                SELECT least(total.pages,greatest(r.page,1)::bigint) AS page,total.pages
+                FROM total CROSS JOIN request r
+            )
+            SELECT entry.id,entry.full_type,entry.name,entry.price,entry.expires_at,entry.available,
+                   requested.page,requested.pages
+            FROM requested LEFT JOIN LATERAL (
+                SELECT * FROM matching ORDER BY matching.id LIMIT 6 OFFSET (requested.page-1)*6
+            ) entry ON true ORDER BY entry.id
+            """;
     private static final String LISTING_PREFIX = "ApocWallet.MarketListing.";
     private static final String LISTING_SCOPE = """
         document_id='ApocWallet.Couriers.v2' AND collection='market.listings'
@@ -28,7 +59,11 @@ final class EntityDatabase {
     }
 
     static boolean isMarketPage(String document) {
-        return document.startsWith(MARKET);
+        return document.startsWith(MARKET) || document.startsWith(MARKET_LOCALIZED);
+    }
+
+    static int marketPageDocumentLimit(String document) {
+        return document.startsWith(MARKET_LOCALIZED) ? 160 + MARKET_SEARCH_TYPE_BYTES : 160;
     }
 
     /** Runs on the entity worker after releasing its document connection. */
@@ -224,7 +259,7 @@ final class EntityDatabase {
             String payload)
             throws SQLException {
         if (payload == null) {
-            if (isMarketPage(document)) return marketCatalog(connection, document.substring(MARKET.length()));
+            if (isMarketPage(document)) return marketCatalog(connection, parseMarketQuery(document));
             if (document.startsWith(LISTING_PREFIX))
                 return marketListing(connection, server, world, document.substring(LISTING_PREFIX.length()));
             return loadDocument(connection, server, world, document);
@@ -270,21 +305,44 @@ final class EntityDatabase {
         return versions;
     }
 
-    private static Map<String, Object> marketCatalog(Connection connection, String request) throws SQLException {
-        String[] fields = request.split(":", 4);
-        if (fields.length != 4 || !fields[0].matches("market|expired") || !fields[1].matches("[0-9]{17}")
-                || !fields[2].matches("[0-9]{1,6}") || fields[3].length() > 100
-                || fields[3].chars().anyMatch(Character::isISOControl))
+    record MarketQuery(String mode, String steam, int page, String query, String types) {}
+
+    static MarketQuery parseMarketQuery(String document) {
+        if (!isMarketPage(document)) throw new IllegalArgumentException("Invalid Wallet catalog request");
+        boolean localized = document.startsWith(MARKET_LOCALIZED);
+        String[] fields = localized ? document.substring(MARKET_LOCALIZED.length()).split(":", 5)
+                : document.substring(MARKET.length()).split(":", 4);
+        if (fields.length != (localized ? 5 : 4) || !fields[0].matches("market|expired")
+                || !fields[1].matches("[0-9]{17}") || !fields[2].matches("[0-9]{1,6}"))
             throw new IllegalArgumentException("Invalid Wallet catalog request");
-        int page = Math.clamp(Integer.parseInt(fields[2]), 1, 100000);
-        String sql = "SELECT * FROM mod_data.wallet_market_page(?,?,?,?)";
+        String query = fields[localized ? 4 : 3];
+        if (query.length() > 100 || query.chars().anyMatch(Character::isISOControl))
+            throw new IllegalArgumentException("Invalid Wallet search");
+        String types = localized ? fields[3] : null;
+        if (localized) {
+            if (query.isEmpty() || types.length() > MARKET_SEARCH_TYPE_BYTES)
+                throw new IllegalArgumentException("Invalid Wallet search types");
+            String[] entries = types.split(",", -1);
+            if (entries.length > MARKET_SEARCH_TYPES)
+                throw new IllegalArgumentException("Too many Wallet search types");
+            for (String entry : entries) {
+                if (entry.length() > MARKET_SEARCH_TYPE_LENGTH || !ITEM_TYPE.matcher(entry).matches())
+                    throw new IllegalArgumentException("Invalid Wallet search type");
+            }
+        }
+        return new MarketQuery(fields[0], fields[1], Math.clamp(Integer.parseInt(fields[2]), 1, 100000), query, types);
+    }
+
+    private static Map<String, Object> marketCatalog(Connection connection, MarketQuery request) throws SQLException {
+        String sql = request.types() == null ? "SELECT * FROM mod_data.wallet_market_page(?,?,?,?)" : LOCALIZED_MARKET_SQL;
         var listings = new ArrayList<Map<String,Object>>();
         long actual = 1, pages = 1;
         try (var statement = prepare(connection, sql)) {
-            statement.setString(1, fields[0]);
-            statement.setString(2, fields[1]);
-            statement.setString(3, fields[3]);
-            statement.setInt(4, page);
+            statement.setString(1, request.mode());
+            statement.setString(2, request.steam());
+            statement.setString(3, request.query());
+            statement.setInt(4, request.page());
+            if (request.types() != null) statement.setString(5, request.types());
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     actual = rows.getLong(7);
@@ -351,7 +409,7 @@ final class EntityDatabase {
             statement.setString(2, world);
             statement.setString(3, document);
             try (ResultSet rows = statement.executeQuery()) {
-                if (!rows.next()) return Map.of("status", "NOT_FOUND", "sharedMarket", WALLET.equals(document));
+                if (!rows.next()) return Map.of("status", "NOT_FOUND", "sharedMarket", WALLET.equals(document), "localizedMarketSearch", WALLET.equals(document));
                 String revision = Long.toString(rows.getLong(1));
                 List<Object> records = new ArrayList<>();
                 long characters = 0;
@@ -368,7 +426,7 @@ final class EntityDatabase {
                             : Map.of("collection", collection, "key", key, "payload", payload, "checksum", checksum));
                 } while (rows.next());
                 return Map.of("status", "OK", "revision", revision, "records", List.copyOf(records),
-                        "sharedMarket", WALLET.equals(document));
+                        "sharedMarket", WALLET.equals(document), "localizedMarketSearch", WALLET.equals(document));
             }
         }
     }

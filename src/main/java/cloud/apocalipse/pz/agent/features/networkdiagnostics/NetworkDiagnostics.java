@@ -37,11 +37,12 @@ public final class NetworkDiagnostics {
 
     private NetworkDiagnostics() { }
 
-    public static void receive(PacketType packet, ByteBufferReader buffer, UdpConnection connection) throws Exception {
+    public static void receive(PacketType packet, ByteBufferReader buffer, UdpConnection connection,
+                               long arrivalTimeMs) throws Exception {
         PacketType previous = RECEIVING.get();
         RECEIVING.set(packet);
         try {
-            packet.onServerPacket(buffer, connection);
+            packet.onServerPacket(buffer, connection, arrivalTimeMs);
         } finally {
             if (previous == null) RECEIVING.remove();
             else RECEIVING.set(previous);
@@ -76,7 +77,7 @@ public final class NetworkDiagnostics {
             + " total=" + emission.total() + " sinceLast=" + emission.sinceLast()
             + " suppressed=" + (emission.sinceLast() - 1) + " detail=" + detail.get();
         if (event == Event.INVALID_SLOT) DebugType.Multiplayer.error("%s", message);
-        else DebugType.Multiplayer.warn("%s", message);
+        else DebugType.Packet.warn("%s", message);
     }
 
     // The explicit monotonic timestamp also allows deterministic cadence tests.

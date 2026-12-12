@@ -489,7 +489,7 @@ public final class ApocBRModEntities {
     private KahluaTable documentRequest(
             String document, String revision, String mutation, KahluaTable operations) {
         boolean marketPage = operations == null && EntityDatabase.isMarketPage(document);
-        if (marketPage ? document.length() > 160 : !document.matches("[A-Za-z0-9_.:-]{1,128}"))
+        if (marketPage ? document.length() > EntityDatabase.marketPageDocumentLimit(document) : !document.matches("[A-Za-z0-9_.:-]{1,128}"))
             throw new IllegalArgumentException("Invalid document ID");
         long server = serverId();
         String world = world();

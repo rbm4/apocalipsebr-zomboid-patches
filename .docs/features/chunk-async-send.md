@@ -54,3 +54,64 @@ paths at JVM startup.
   `3C4A7C5F149D784758C6FB5F8FA85F3A21D572E38BC081400E89035F8120D287`.
 - Live client streaming, RakNet behavior under congestion and impact on
   the production spike require live validation.
+
+
+## Input ownership for loaded-chunk encoding
+
+A download owns its output buffer. The dedicated-server simulation still owns
+the loaded chunk, square membership, and gameplay state reachable through
+each square. A single download worker serializes one command at a time for
+its connection. Other workers can concurrently receive requests for the same
+chunk.
+
+- **Chunk lifetime and shape.** `IsoChunk.setSquare` can grow the Z range
+  and replace the array of levels. `ServerMap.Unload` removes the chunk from
+  the world before handing it to the save task. The task holds it until it
+  releases it for recycling. That ownership handoff explains why native
+  unload-time encoding can run off-thread. A reference retained by the
+  download queue has no equivalent lifetime guarantee.
+- **Square and object structure.** Lua gets live object, special-object,
+  dropped-item, and corpse lists through the square getters. Lua can mutate
+  exposed Java collections directly. Vanilla's shared `ISClearAshes` does
+  this through `getObjects():remove(...)`. A square's flags and object
+  record must describe the same object. Nested object saves can also read
+  attached sprites, containers, corpse state, and entity components.
+- **Lua tables and packet updates.** Square, object, and inventory-item
+  `getModData` returns the live table. In the original JAR, ordinary Lua
+  table assignments reach Kahlua `rawset`, and the default table wraps a
+  `LinkedHashMap`. The byte-buffer save visits the table twice for the
+  count and entries, then recurses into serializable nested tables.
+  Square, object, and item mod-data packets also load directly into their
+  targets. Hooking placement and removals, transmission, or
+  `flagForHotSave` alone misses direct and nested edits. The vanilla
+  `IsoChunk.revision` field does not track those mutations.
+- **Native encoder state.** The square serializer can mark
+  `GameEntityManager.needSave` when it sees a MetaTag component. Preserve
+  that notification on the world owner when moving encoding. String
+  encoding and identical-item compression already use thread-local
+  scratch, and bit headers use concurrent pools. The inventory encoder
+  already fills in its record count after writing and still retains live
+  inventory item references in its temporary groups.
+
+The locally installed ApocalipseBR mod fixes exercise these boundaries.
+BasementDig can create negative-Z squares, attach marker modData and place
+objects. Minidoracat can update a nested `builderOverlays` table on a live
+object while editing attached sprites, and writes stair flags straight into
+square modData. These paths are examples of applicable writes. Attribution
+of a production stall still requires a measurement of the affected chunk.
+
+Safe worker input can be detached records, previously encoded bytes with
+verified freshness, or exclusively owned world data after a lifetime
+handoff. An on-demand native encoding pass on the owner preserves custom
+codec behavior but still pays the nested serialization cost there. A
+detached model that moves that work off-thread needs coverage for concrete
+object and component serializers. A revision-based cache needs verified
+mutation coverage, including nested modData and direct list edits. A budget
+checked between squares can spread native work over ticks, with a separate
+cost bound needed for an expensive individual square.
+
+The [download burst baseline](../validation/server-integration.md#chunk-download-format-and-burst-baseline)
+provides a wire-format oracle for stable loaded chunks. Extend it with a
+controlled second connection and a worker barrier for topology changes,
+nested modData writes, inventory edits, cancellation, and unload or reuse
+before claiming an offload is safe under those conditions.

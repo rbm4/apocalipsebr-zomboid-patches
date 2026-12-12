@@ -1,5 +1,7 @@
 package cloud.apocalipse.pz.agent.features.postgres;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.agent.experimental.chunks.ChunkPersistenceMetrics;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.sql.*;
@@ -16,6 +18,8 @@ public final class PlayerJournal {
     private static final ThreadLocal<UUID> OPERATION = new ThreadLocal<>();
     private static final long REPORT_INTERVAL_NANOS = 30_000_000_000L;
     private static volatile PlayerJournal instance;
+    // Used only by the square writer when player persistence is disabled.
+    private static long lastChunkReport;
     private final PersistenceJournal journal;
     private final Thread worker;
     private final Supplier<String> databaseMetrics;
@@ -118,13 +122,29 @@ public final class PlayerJournal {
     }
 
     private void report(String state, PersistenceJournal.Entry entry, String issue, boolean force) {
+        boolean verbose = AgentConfiguration.postgresVerboseDiagnostics();
+        if (!verbose && !force && !"REPLAY_PENDING".equals(state)) return;
         long now = System.nanoTime();
         if (!force && now - lastReport < REPORT_INTERVAL_NANOS) return;
         lastReport = now;
         String operation = entry == null ? "" : "; operation=" + entry.id() + "; kind=" + entry.operation().kind();
         log("state=" + state + "; playerReadsReady=" + reachable + "; issue=" + issue + operation
             + "; replayed=" + replayed + "; quarantined=" + quarantined + "; failedAttempts=" + failedAttempts
-            + backlog(journal.status()) + connectionMetrics());
+            + backlog(journal.status()) + (verbose ? connectionMetrics() + ChunkPersistenceMetrics.journalFields() : ""));
+    }
+
+    public static void reportChunksWithoutPlayerJournal() {
+        if (!AgentConfiguration.postgresVerboseDiagnostics()) return;
+        long now = System.nanoTime();
+        if (lastChunkReport == 0) {
+            lastChunkReport = now;
+            return;
+        }
+        if (now - lastChunkReport < REPORT_INTERVAL_NANOS) return;
+        lastChunkReport = now;
+        if (!AgentConfiguration.playerEnabled()) {
+            log("state=CHUNK_WORKERS" + PostgresRuntime.poolMetrics() + ChunkPersistenceMetrics.journalFields());
+        }
     }
 
     private String connectionMetrics() {

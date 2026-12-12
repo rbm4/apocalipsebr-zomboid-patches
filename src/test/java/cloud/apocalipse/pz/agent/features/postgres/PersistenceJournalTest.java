@@ -16,59 +16,10 @@ class PersistenceJournalTest {
 
     @Test
     void actualLegacyJournalAccountRecordReopensWithoutChangingOperationIdentity() throws Exception {
-        Path classes = temporary.resolve("legacy-classes");
-        Files.createDirectories(classes);
-        Path dto = temporary.resolve("ApocBRPersistenceOperations.java");
-        Files.writeString(dto, """
-            package zombie.savefile;
-            import java.util.*;
-            final class ApocBRPersistenceOperations {
-                record Sql(String sql, List<Object> parameters) implements java.io.Serializable {}
-                record Account(List<Sql> statements) implements ApocBRPersistenceJournal.Operation {
-                    public String kind() { return "account-write-v1"; }
-                    public long estimatedBytes() { return 1024; }
-                }
-                record Unknown(String value) implements ApocBRPersistenceJournal.Operation {
-                    public String kind() { return "unmigrated-operation"; }
-                    public long estimatedBytes() { return 128; }
-                }
-            }
-            """);
-        Path writer = temporary.resolve("JournalCompatibilityWriter.java");
-        Files.writeString(writer, """
-            package zombie.savefile;
-            import java.nio.file.Path;
-            import java.util.*;
-            public final class JournalCompatibilityWriter {
-                public static void writeUnknown(Path directory) throws Exception {
-                    try (var journal = new ApocBRPersistenceJournal(directory,4096,message -> {})) {
-                        journal.submit(new ApocBRPersistenceOperations.Unknown("fixture"));
-                        journal.flush();
-                    }
-                }
-                public static String write(Path directory) throws Exception {
-                    try (var journal = new ApocBRPersistenceJournal(directory,4096,message -> {})) {
-                        UUID id = journal.submit(new ApocBRPersistenceOperations.Account(List.of(
-                            new ApocBRPersistenceOperations.Sql("UPDATE whitelist SET role=? WHERE username=?",List.of(2,"fixture-user")))));
-                        journal.flush();
-                        return id.toString();
-                    }
-                }
-            }
-            """);
-        int compiled = ToolProvider.getSystemJavaCompiler().run(null, null, null,
-            "-encoding", "UTF-8", "-proc:none", "-d", classes.toString(),
-            "42.22.2/src/zombie/savefile/ApocBRPersistenceJournal.java", dto.toString(), writer.toString());
-        assertEquals(0, compiled);
         Path directory = temporary.resolve("journal");
-        UUID originalId;
+        UUID originalId = LegacyJournalFixture.restore("account", directory).entry();
         Path unknownDirectory = temporary.resolve("unknown-journal");
-        try (var loader = new URLClassLoader(new java.net.URL[]{classes.toUri().toURL()}, ClassLoader.getPlatformClassLoader())) {
-            originalId = UUID.fromString((String) loader.loadClass("zombie.savefile.JournalCompatibilityWriter")
-                .getMethod("write", Path.class).invoke(null, directory));
-            loader.loadClass("zombie.savefile.JournalCompatibilityWriter")
-                .getMethod("writeUnknown", Path.class).invoke(null, unknownDirectory);
-        }
+        Path unknownLog = LegacyJournalFixture.restore("unknown", unknownDirectory).segment();
         try (var journal = new PersistenceJournal(directory,4096,message -> {})) {
             var entry = journal.head();
             assertNotNull(entry);
@@ -82,10 +33,6 @@ class PersistenceJournalTest {
             assertTrue(reopened.empty());
         }
         byte[] checkpoint = Files.readAllBytes(unknownDirectory.resolve("checkpoint"));
-        Path unknownLog;
-        try (var paths = Files.list(unknownDirectory)) {
-            unknownLog = paths.filter(p -> p.toString().endsWith(".log")).findFirst().orElseThrow();
-        }
         byte[] bytes = Files.readAllBytes(unknownLog);
         assertThrows(java.io.IOException.class, () -> new PersistenceJournal(unknownDirectory,4096,message -> {}));
         assertArrayEquals(checkpoint, Files.readAllBytes(unknownDirectory.resolve("checkpoint")));

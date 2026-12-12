@@ -106,8 +106,9 @@ public final class TickDiagnostics {
         if (nanos < CALLBACK_THRESHOLD_NANOS) return;
 
         var prototype = closure.prototype;
-        String filename = prototype.filename;
-        if (filename == null || filename.isBlank()) filename = prototype.file;
+        var origin = prototype.origin;
+        String filename = origin == null ? null : origin.filename();
+        if (origin != null && (filename == null || filename.isBlank())) filename = origin.file();
         Source source = resolveSource(filename);
         String function = closure.debugName == null ? prototype.name : closure.debugName;
         int line = prototype.lines == null || prototype.lines.length == 0 ? 0 : prototype.lines[0];

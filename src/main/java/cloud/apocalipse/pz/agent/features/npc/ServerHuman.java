@@ -5,6 +5,7 @@ import java.util.IdentityHashMap;
 import java.util.Set;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActivityController;
 import cloud.apocalipse.pz.agent.features.npc.profiles.HumanProfile;
+import zombie.characters.CheatType;
 import zombie.characters.IsoPlayer;
 import zombie.characters.SurvivorDesc;
 import zombie.core.raknet.UdpConnection;
@@ -20,7 +21,8 @@ final class ServerHuman {
     final String incarnation = java.util.UUID.randomUUID().toString();
     final IsoPlayer player;
     final Set<UdpConnection> viewers = Collections.newSetFromMap(new IdentityHashMap<>());
-    final java.util.Map<UdpConnection, cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers.Animation> movementPresentation = new IdentityHashMap<>();
+    final java.util.Map<UdpConnection, ServerHumanTransport.MovementPresentation> movementPresentation = new IdentityHashMap<>();
+    final ServerHumanMovementVariables movementVariables = new ServerHumanMovementVariables();
     final HumanActivityController activity;
     final HumanProfile profile;
     final ServerHumanActuator actuator;
@@ -39,6 +41,10 @@ final class ServerHuman {
         requireAuthority();if(furnitureOwner==null)return cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating.UNSUPPORTED;
         if(seating==null)seating=new ServerHumanSeating(this,furnitureOwner);return seating;
     }
+    void restoreSeatingPosition(){
+        seatingPort();
+        seating.restorePosition();
+    }
     boolean motionAllowed(){requireAuthority();return seating==null||seating.readyForMotion();}
     void attachFurniture(ServerHumanFurniture service){
         requireAuthority();if(furnitureOwner!=null)throw new IllegalStateException("Furniture already bound");
@@ -56,6 +62,8 @@ final class ServerHuman {
         }
     }
     boolean aiming;
+    final ZombieBiteGuard biteGuard=new ZombieBiteGuard();
+    final ServerHumanBiteReaction biteReaction=new ServerHumanBiteReaction();
     final ServerHumanAttackReplay playerAttackReplay = new ServerHumanAttackReplay();
     long nextPlayerHitTrace;
     int playerHitTraceLines;
@@ -64,7 +72,12 @@ final class ServerHuman {
     final ServerHumanPhysiology physiology;
     final ServerHumanHealing healing;
     ServerHumanSquadAssist squadAssist;
-    float postX, postY;
+    float postX, postY, postZ;
+    void rememberPost() {
+        postX = player.getX();
+        postY = player.getY();
+        postZ = player.getZ();
+    }
     String emote;
     private boolean disposed;
     private boolean activitiesStopped;
@@ -107,11 +120,12 @@ final class ServerHuman {
         // The factory reserves this presentation name for the lifetime of the process.
         this.player.setUsername(definition.displayName());
         this.player.setDisplayName(definition.displayName());
-        this.player.setGodMod(profile.cheats().godMode(), true);
+        // The server initializes this actor's flags without a player's self-toggle permissions.
+        if (!this.player.isDead()) this.player.getCheats().set(CheatType.GOD_MODE, profile.cheats().godMode());
         // Native ghost mode aliases invisibility in 42.22.2 and would hide the
         // actor from ordinary clients. Zombie immunity is owned independently
         // by ServerHumanZombieVictims using the profile's ghostMode flag.
-        this.player.setInvisible(profile.cheats().invisible(), true);
+        this.player.getCheats().set(CheatType.INVISIBLE, profile.cheats().invisible());
         this.player.setX(definition.x());
         this.player.setY(definition.y());
         this.player.setZ(definition.z());
@@ -120,8 +134,7 @@ final class ServerHuman {
         this.player.realz = (byte)definition.z();
         this.player.setForwardIsoDirection(definition.facing());
         this.player.setVariable("IdleSpeed", 1.0F);
-        this.postX = definition.x();
-        this.postY = definition.y();
+        rememberPost();
         this.movement = new ServerHumanMovement(this, traversalWorld);
         this.walking = new ServerHumanWalking(this);
         this.territory = new ServerHumanTerritory(this);

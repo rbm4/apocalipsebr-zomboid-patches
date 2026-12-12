@@ -199,7 +199,7 @@ public final class ServerHumanTrading {
         try {
             session.human.activity.recordingSale(System.nanoTime(),session.human.actuator);
             if (!moneyIds.isEmpty()) {
-                var sale=new ApocBRHumanSales.Sale(saleId,Integer.parseInt(AgentConfiguration.systemProperty(AgentConfiguration.APOCBR_POSTGRES_SERVER_ID_PROPERTY,"1")),Core.gameSaveWorld,
+                var sale=new ApocBRHumanSales.Sale(saleId,Integer.parseInt(AgentConfiguration.systemProperty(AgentConfiguration.APOCBR_POSTGRES_SERVER_ID_PROPERTY,"1")),Core.gameSaveWorld(),
                     session.visitor.getUsername(),SteamUtils.isSteamModeEnabled() ? Long.toUnsignedString(session.visitor.getSteamID()) : null,
                     session.connection.getPlayerIndex(session.visitor),session.human.definition.key(),System.currentTimeMillis(),moneyIds,bundleIds);
                 ApocBRHumanSales.enqueue(sale);

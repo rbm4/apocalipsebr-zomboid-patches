@@ -34,9 +34,7 @@ final class ServerHumanCorpses implements HumanCorpsePort {
     ServerHumanCorpses(ServerHuman human){this.human=human;}
     public String movementSlot(){return human.profile.walkingPatterns().stream().anyMatch(p->p.slot().equals("corpse-cleanup"))?"corpse-cleanup":"background";}
     public boolean permitted(Point p){
-        if(p==null||p.z()!=human.player.getZi())return false;
-        var scope=human.walking.scope(movementSlot());
-        return scope!=null&&scope.walkable(new Tile(p.x(),p.y()));
+        return p!=null&&human.walking.permitted(p,movementSlot());
     }
     private boolean valid(IsoDeadBody body){
         return body!=null&&!body.isAnimal()&&!body.isFakeDead()&&body.getSquare()!=null
@@ -105,10 +103,10 @@ final class ServerHumanCorpses implements HumanCorpsePort {
         if(drag!=null)return drag.status(now);
         if(resolve(id)==null||claims.get(observed)!=this||!actor.equals(new Point(human.player.getXi(),human.player.getYi(),human.player.getZi())))return DragStatus.FAILED;
         var from=position(observed);
-        if(!from.equals(actor)&&(Math.abs((long)from.x()-actor.x())+Math.abs((long)from.y()-actor.y())!=1
+        if(from.z()!=actor.z()||!from.equals(actor)&&(Math.abs((long)from.x()-actor.x())+Math.abs((long)from.y()-actor.y())!=1
             ||human.movement.traversalCost(new Tile(from.x(),from.y()),new Tile(actor.x(),actor.y()))!=cloud.apocalipse.pz.agent.features.npc.traversal.TraversalEdge.Kind.WALK.cost()))return DragStatus.FAILED;
         var original=observed;
-        drag=new ServerHumanCorpseDrag(human,corpse->{
+        drag=new ServerHumanCorpseDrag(human,movementSlot(),corpse->{
             boolean owned=claims.remove(original)==this;
             deferred.remove(original);observed=corpse;
             if(owned)claims.put(corpse,this);
@@ -132,12 +130,12 @@ final class ServerHumanCorpses implements HumanCorpsePort {
     }
     public boolean move(long id,Point point){
         if(drag!=null||resolve(id)==null||claims.get(observed)!=this||!permitted(point)
-            ||point.x()!=human.player.getXi()||point.y()!=human.player.getYi())return false;
+            ||point.x()!=human.player.getXi()||point.y()!=human.player.getYi()||point.z()!=human.player.getZi())return false;
         var from=observed.getSquare();var to=human.player.getCell().getGridSquare(point.x(),point.y(),point.z());
         if(to==null)return false;
         if(position(observed).equals(point))return true;
         // The executor calls this after every physical route step; never cross more than one tile.
-        if(Math.abs((long)point.x()-observed.getXi())+Math.abs((long)point.y()-observed.getYi())!=1
+        if(point.z()!=observed.getZi()||Math.abs((long)point.x()-observed.getXi())+Math.abs((long)point.y()-observed.getYi())!=1
             ||human.movement.traversalCost(new Tile(observed.getXi(),observed.getYi()),new Tile(point.x(),point.y()))
                 !=cloud.apocalipse.pz.agent.features.npc.traversal.TraversalEdge.Kind.WALK.cost())return false;
         from.removeCorpse(observed,false);
@@ -153,6 +151,9 @@ final class ServerHumanCorpses implements HumanCorpsePort {
     public java.util.List<Point> approaches(long id){
         if(resolve(id)==null)return java.util.List.of();
         var point=position(observed);double angle=observed.getAngle(),cx=Math.cos(angle),cy=Math.sin(angle);
+        // A stopped flight leaves the body at the NPC's last checked position.
+        if(human.movement.heldStairs()!=null&&observed.getSquare()==human.player.getCurrentSquare()
+            &&point.equals(human.actuator.taskWorld().position()))return java.util.List.of(point);
         int dx=Math.abs(cx)>=Math.abs(cy)?(cx>=0?1:-1):0,dy=dx==0?(cy>=0?1:-1):0;
         var result=new java.util.ArrayList<Point>();
         for(int[] offset:new int[][]{{dx,dy},{-dx,-dy},{-dy,dx},{dy,-dx},{0,0}}){

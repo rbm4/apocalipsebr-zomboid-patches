@@ -32,7 +32,7 @@ public final class ClientMenuModule implements AgentModule {
         String runtime = ClientMenuRuntime.class.getName();
         return List.of(
             new HookCheck("steam-ready", STEAM, "init", runtime, "steamInitialized", false),
-            new HookCheck("steam-callback-pump", STEAM, "runLoop", "cloud.apocalipse.pz.agent.features.clientmenu.SteamWebApiTicketProbe", "afterSteamLoop", false),
+            new HookCheck("steam-callback-pump", STEAM, "runLoop", runtime, "afterSteamLoop", false),
             new HookCheck("steam-shutdown", STEAM, "shutdown", runtime, "shutdown", false),
             new HookCheck("client-lua-api", LUA, "init", runtime, "luaInitialized", false),
             new HookCheck("startup-logo-skip", GAME_STATE_MACHINE, "update", runtime, "skipStartupLogos", false),
@@ -88,7 +88,7 @@ public final class ClientMenuModule implements AgentModule {
         @Advice.OnMethodExit(onThrowable = Throwable.class)
         public static void exit(@Advice.Thrown Throwable failure) {
             if (failure == null) {
-                try { SteamWebApiTicketProbe.afterSteamLoop(); }
+                try { ClientMenuRuntime.afterSteamLoop(); }
                 catch (RuntimeException | LinkageError ignored) { }
             }
         }

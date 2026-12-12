@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.integration.probe;
 
 import java.nio.ByteBuffer;
+import java.util.concurrent.TimeUnit;
 import zombie.GameTime;
 import zombie.characters.IsoPlayer;
 import zombie.core.network.ByteBufferReader;
@@ -56,7 +57,7 @@ final class MovingVehicleLoad {
         input.write(writer);
         bytes.flip();
         long started = System.nanoTime();
-        PacketType.VehiclePhysicsUnreliable.onServerPacket(reader, sender);
+        PacketType.VehiclePhysicsUnreliable.onServerPacket(reader, sender, TimeUnit.NANOSECONDS.toMillis(started));
         long elapsed = System.nanoTime() - started;
         if (vehicle.networkUpdateTime != timestamp) {
             throw new IllegalStateException("The original server rejected the fixture's vehicle physics packet");

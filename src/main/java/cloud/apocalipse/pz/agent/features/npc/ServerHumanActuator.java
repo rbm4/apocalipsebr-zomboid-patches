@@ -8,6 +8,10 @@ import zombie.network.GameServer;
 
 /** All live-world reads and writes stay on the factory's simulation thread. */
 final class ServerHumanActuator implements HumanActuator {
+    @Override public boolean nightShift() {
+        human.requireAuthority();
+        return cloud.apocalipse.pz.agent.features.npc.rest.NightRestModule.isNightShift(zombie.GameTime.getInstance().getTimeOfDay());
+    }
     @Override public boolean seated(){human.requireAuthority();return human.seating!=null&&human.seating.ownsPose();}
     @Override public void stopSeating(){human.requireAuthority();if(human.seating!=null)human.seating.finish();}
     @Override public cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating seating(){return human.seatingPort();}
@@ -108,10 +112,10 @@ final class ServerHumanActuator implements HumanActuator {
         // End the greeting at its last stopping point, without teleporting to spawn.
         human.player.setX(human.postX);
         human.player.setY(human.postY);
-        human.player.setZ(human.definition.z());
+        human.player.setZ(human.postZ);
         human.player.realx = human.postX;
         human.player.realy = human.postY;
-        human.player.realz = (byte)human.definition.z();
+        human.player.realz = human.postZ;
         human.player.setForwardIsoDirection(human.definition.facing());
         return true;
     }

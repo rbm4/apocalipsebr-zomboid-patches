@@ -3,7 +3,14 @@ package cloud.apocalipse.pz.agent.integration;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.experimental.worldsimulation.WorldSimulation;
 import cloud.apocalipse.pz.agent.integration.probe.RoomRegistrationProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcSeatingProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcZombieSimulationProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcStairsProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcHumanStrideProbe;
+import cloud.apocalipse.pz.agent.integration.probe.NpcIndoorRoutineProbe;
+import cloud.apocalipse.pz.agent.integration.probe.PlayerCaptureProbe;
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
+import cloud.apocalipse.pz.agent.integration.probe.ChunkDownloadBurst;
 import cloud.apocalipse.pz.agent.integration.probe.HookProbe;
 import cloud.apocalipse.pz.agent.integration.probe.MovingObjectLoad;
 import cloud.apocalipse.pz.agent.integration.probe.EntityAllocations;
@@ -11,9 +18,17 @@ import cloud.apocalipse.pz.agent.integration.probe.UnloadBreakdownProbe;
 import cloud.apocalipse.pz.agent.integration.probe.UnloadSamplingProbe;
 import cloud.apocalipse.pz.agent.integration.probe.BucketUnloadProbe;
 import cloud.apocalipse.pz.agent.integration.probe.ChunkLifecycleProbe;
+import cloud.apocalipse.pz.agent.integration.probe.CellIntegrationProbe;
+import cloud.apocalipse.pz.agent.integration.probe.IntegrationWorkProbe;
+import cloud.apocalipse.pz.agent.integration.probe.PerimeterComparisonProbe;
+import cloud.apocalipse.pz.agent.integration.probe.GeneratorCoverageProbe;
+import cloud.apocalipse.pz.agent.integration.probe.ObjectRegistrationComparisonProbe;
+import cloud.apocalipse.pz.agent.integration.probe.TraversalDetailProbe;
+import cloud.apocalipse.pz.agent.integration.probe.ChunkAllocationProbe;
 import cloud.apocalipse.pz.agent.integration.probe.VehicleCadenceProbe;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
@@ -28,6 +43,14 @@ final class IntegrationLaunchSettings {
         settings.put(HookProbe.VERIFY_STARTUP_HOOKS, Boolean.toString(HookProbe.verifiesStartupHooks(runner)));
         boolean streaming = Boolean.parseBoolean(runner.getProperty("pz.it.streaming", "false"));
         boolean moving = Boolean.parseBoolean(runner.getProperty("pz.it.movingObjects", "false"));
+        if (Boolean.parseBoolean(runner.getProperty(ChunkDownloadBurst.PROPERTY))) {
+            if (!streaming || !"players30".equals(runner.getProperty(StreamingWorkload.PROFILE)) || moving
+                    || Boolean.parseBoolean(runner.getProperty(MovingObjectLoad.PROPERTY))
+                    || runner.getProperty("pz.it.streamingBaseline") != null) {
+                throw new IllegalArgumentException("Chunk download burst requires its own players30 streaming run");
+            }
+            settings.put(ChunkDownloadBurst.PROPERTY, "true");
+        }
         if (Boolean.parseBoolean(runner.getProperty(MovingObjectLoad.PROPERTY))) {
             if (!streaming || !"players30".equals(runner.getProperty(StreamingWorkload.PROFILE)) || moving
                     || runner.getProperty("pz.it.streamingBaseline") != null) {
@@ -79,6 +102,56 @@ final class IntegrationLaunchSettings {
             throw new IllegalArgumentException("The moving-object scenario requires -Dpz.it.streaming=true");
         }
         boolean configured = Boolean.parseBoolean(runner.getProperty(TASK_CONFIGURATION, "false"));
+        boolean npcStairs=Boolean.parseBoolean(runner.getProperty(NpcStairsProbe.PROPERTY));
+        boolean humanStride=Boolean.parseBoolean(runner.getProperty(NpcHumanStrideProbe.PROPERTY));
+        boolean indoorRoutine=Boolean.parseBoolean(runner.getProperty(NpcIndoorRoutineProbe.PROPERTY));
+        if (npcStairs || indoorRoutine || humanStride) {
+            if (configured || streaming) throw new IllegalArgumentException("NPC movement scenarios require an isolated server");
+            if (npcStairs) settings.put(NpcStairsProbe.PROPERTY,"true");
+            if (humanStride) settings.put(NpcHumanStrideProbe.PROPERTY,"true");
+            if (indoorRoutine) settings.put(NpcIndoorRoutineProbe.PROPERTY,"true");
+            settings.put(AgentConfiguration.NPC_ENABLED_PROPERTY,"true");
+            settings.put(AgentConfiguration.NPC_ACTORS_ENABLED_PROPERTY,"true");
+            settings.put(AgentConfiguration.NPC_ARG_APOCBR_NPC_PERSISTENCE_ENABLED,"false");
+            settings.put(AgentConfiguration.NPC_ARG_APOCBR_NPC_LOGLEVEL,runner.getProperty(AgentConfiguration.NPC_ARG_APOCBR_NPC_LOGLEVEL,"ERROR"));
+        }
+        if (Boolean.parseBoolean(runner.getProperty(NpcZombieSimulationProbe.PROPERTY))) {
+            if (configured || streaming) throw new IllegalArgumentException("NPC zombie simulation requires an isolated server");
+            settings.put(NpcZombieSimulationProbe.PROPERTY, "true");
+            settings.put(NpcZombieSimulationProbe.SPRINT, runner.getProperty(NpcZombieSimulationProbe.SPRINT,"false"));
+            settings.put(AgentConfiguration.NPC_ENABLED_PROPERTY, "true");
+            settings.put(AgentConfiguration.NPC_ACTORS_ENABLED_PROPERTY, "true");
+            settings.put(AgentConfiguration.NPC_NATIVE_ZOMBIE_SIMULATION, "true");
+            settings.put(AgentConfiguration.NPC_ARG_APOCBR_NPC_LOGLEVEL, runner.getProperty(AgentConfiguration.NPC_ARG_APOCBR_NPC_LOGLEVEL,"ERROR"));
+            settings.put(AgentConfiguration.NPC_ARG_APOCBR_NPC_PERSISTENCE_ENABLED, "false");
+        }
+        boolean lifestyleGetUp = runner.getProperty(NpcSeatingProbe.LIFESTYLE_MOD_PROPERTY) != null;
+        if ((lifestyleGetUp || runner.getProperty(NpcSeatingProbe.SIMON_MOD_PROPERTY) != null)
+            && !Boolean.parseBoolean(runner.getProperty(NpcSeatingProbe.PROPERTY))) {
+            throw new IllegalArgumentException("NPC seating mods require -D" + NpcSeatingProbe.PROPERTY + "=true");
+        }
+        if (Boolean.parseBoolean(runner.getProperty(NpcSeatingProbe.PROPERTY))) {
+            if (configured || streaming) throw new IllegalArgumentException("NPC seating requires an isolated server without a competing streaming workload");
+            settings.put(NpcSeatingProbe.PROPERTY, "true");
+            if (lifestyleGetUp) settings.put(NpcSeatingProbe.LIFESTYLE_PROBE_PROPERTY, "true");
+            settings.put(AgentConfiguration.NPC_ENABLED_PROPERTY, "true");
+            settings.put(AgentConfiguration.NPC_ACTORS_ENABLED_PROPERTY, "true");
+            settings.put(AgentConfiguration.NPC_ARG_APOCBR_NPC_PERSISTENCE_ENABLED, "false");
+            String seatingDebug = runner.getProperty(AgentConfiguration.NPC_SEATING_DEBUG_PROPERTY);
+            if (seatingDebug != null) settings.put(AgentConfiguration.NPC_SEATING_DEBUG_PROPERTY, seatingDebug);
+        }
+        if (Boolean.parseBoolean(runner.getProperty(PlayerCaptureProbe.PROPERTY))) {
+            if (configured) throw new IllegalArgumentException("Player capture measurement requires the isolated server fixture");
+            settings.put(PlayerCaptureProbe.PROPERTY, "true");
+        }
+        if (Boolean.parseBoolean(runner.getProperty(PlayerCaptureProbe.ALLOCATION_PROPERTY))) {
+            if (configured || streaming || settings.containsKey(PlayerCaptureProbe.PROPERTY)
+                    || Boolean.parseBoolean(runner.getProperty(RoomRegistrationProbe.PROPERTY))
+                    || runner.getProperty("pz.it.steamPeerWorkshop") != null) {
+                throw new IllegalArgumentException("Player allocation requires a dedicated isolated run");
+            }
+            settings.put(PlayerCaptureProbe.ALLOCATION_PROPERTY, "true");
+        }
         if (Boolean.parseBoolean(runner.getProperty(RoomRegistrationProbe.PROPERTY))) {
             if (configured || streaming) throw new IllegalArgumentException("Room registration requires its own isolated run");
             settings.put(RoomRegistrationProbe.PROPERTY, "true");
@@ -98,11 +171,85 @@ final class IntegrationLaunchSettings {
                 .forEach(key -> settings.put(key, runner.getProperty(key)));
         } else {
             settings.put(AgentConfiguration.TELEMETRY_ENDPOINT_PROPERTY, localEndpoint + "/api/v1/telemetry");
-            settings.put(AgentConfiguration.TELEMETRY_API_KEY_PROPERTY, "integration-only");
+            settings.put(AgentConfiguration.API_KEY_PROPERTY, "integration-only");
+            settings.put(AgentConfiguration.APOCBR_BRIDGE_API_ENABLED_PROPERTY, "false");
             settings.put(AgentConfiguration.RESTART_URL_PROPERTY, localEndpoint + "/restart");
         }
         if (streaming) {
             var workload = StreamingWorkload.from(runner);
+            boolean chunkAllocation = Boolean.parseBoolean(runner.getProperty(ChunkAllocationProbe.PROPERTY));
+            if (chunkAllocation) {
+                settings.put(ChunkAllocationProbe.PROPERTY, "true");
+                settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
+            }
+            String perimeterMode = runner.getProperty(PerimeterComparisonProbe.PROPERTY);
+            if (perimeterMode != null) {
+                var mode = PerimeterComparisonProbe.mode(perimeterMode);
+                if (mode != PerimeterComparisonProbe.Mode.VANILLA
+                        && (runner.getProperty(PerimeterComparisonProbe.SEED_PROPERTY) == null
+                        || runner.getProperty("pz.it.streamingBaseline") == null)) {
+                    throw new IllegalArgumentException("Perimeter candidates need a shared seed and the VANILLA baseline");
+                }
+                settings.put(PerimeterComparisonProbe.PROPERTY, mode.name());
+                settings.put(AgentConfiguration.CELL_PERIMETER_OPTIMIZATION,
+                    Boolean.toString(mode == PerimeterComparisonProbe.Mode.PRODUCTION));
+            }
+            var generatorMode = GeneratorCoverageProbe.mode(runner.getProperty(GeneratorCoverageProbe.PROPERTY));
+            if (generatorMode != null) {
+                if (moving || perimeterMode != null || !"smoke".equals(runner.getProperty(StreamingWorkload.PROFILE, "smoke"))) {
+                    throw new IllegalArgumentException("Generator comparison uses the smoke workload and default perimeter");
+                }
+                if (generatorMode == GeneratorCoverageProbe.Mode.LAZY && runner.getProperty("pz.it.streamingBaseline") == null) {
+                    throw new IllegalArgumentException("LAZY generator coverage needs a matched VANILLA baseline");
+                }
+                settings.put(GeneratorCoverageProbe.PROPERTY, generatorMode.name());
+            }
+            var registrationMode = ObjectRegistrationComparisonProbe.mode(
+                runner.getProperty(ObjectRegistrationComparisonProbe.PROPERTY));
+            if (registrationMode != null) {
+                if (moving || perimeterMode != null || generatorMode != null
+                        || !"smoke".equals(runner.getProperty(StreamingWorkload.PROFILE, "smoke"))
+                        || runner.getProperty(PerimeterComparisonProbe.SEED_PROPERTY) == null) {
+                    throw new IllegalArgumentException("Registration comparison needs the seeded smoke workload");
+                }
+                if (registrationMode != ObjectRegistrationComparisonProbe.Mode.VANILLA
+                        && runner.getProperty("pz.it.streamingBaseline") == null) {
+                    throw new IllegalArgumentException("Registration candidates need the matched VANILLA baseline");
+                }
+                settings.put(ObjectRegistrationComparisonProbe.PROPERTY, registrationMode.name());
+                settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
+                settings.put(ChunkLifecycleProbe.PROFILE_PROPERTY, "true");
+                if (Boolean.parseBoolean(runner.getProperty(ObjectRegistrationComparisonProbe.DETAIL_PROPERTY))
+                        || Boolean.parseBoolean(runner.getProperty(IntegrationWorkProbe.PROPERTY))) {
+                    settings.put(ObjectRegistrationComparisonProbe.DETAIL_PROPERTY, "true");
+                    settings.put(IntegrationWorkProbe.PROPERTY, "true");
+                }
+            }
+            if ((chunkAllocation || generatorMode != null || perimeterMode != null || registrationMode != null)
+                    && runner.getProperty(PerimeterComparisonProbe.SEED_PROPERTY) != null) {
+                settings.put(PerimeterComparisonProbe.SEED_PROPERTY, "true");
+            }
+            if (generatorMode != null || perimeterMode != null
+                    || Boolean.parseBoolean(runner.getProperty(IntegrationWorkProbe.PROPERTY))) {
+                settings.put(IntegrationWorkProbe.PROPERTY, "true");
+                settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
+                settings.put(ChunkLifecycleProbe.PROFILE_PROPERTY, "true");
+            }
+            for (String key : List.of(AgentConfiguration.CELL_PERIMETER_OPTIMIZATION,
+                    AgentConfiguration.CELL_PERIMETER_PAIR_REUSE)) {
+                String value = runner.getProperty(key);
+                if (value != null) settings.putIfAbsent(key, value);
+            }
+            boolean skipTraversalLua = Boolean.parseBoolean(runner.getProperty(TraversalDetailProbe.SKIP_LUA_PROPERTY));
+            if (skipTraversalLua) settings.put(TraversalDetailProbe.SKIP_LUA_PROPERTY, "true");
+            if (skipTraversalLua || Boolean.parseBoolean(runner.getProperty(TraversalDetailProbe.PROPERTY))) {
+                settings.put(TraversalDetailProbe.PROPERTY, "true");
+                settings.put(CellIntegrationProbe.PROFILE_PROPERTY, "true");
+                settings.put(ChunkLifecycleProbe.PROFILE_PROPERTY, "true");
+            }
+            for (String property : new String[] {CellIntegrationProbe.PROFILE_PROPERTY, CellIntegrationProbe.CHECK_PROPERTY}) {
+                if (Boolean.parseBoolean(runner.getProperty(property))) settings.put(property, "true");
+            }
             if (workload.chunkComparison()) {
                 if (Boolean.parseBoolean(runner.getProperty(VehicleCadenceProbe.COMPARE_PROPERTY))
                         || runner.getProperty("pz.it.streamingBaseline") != null
@@ -160,9 +307,8 @@ final class IntegrationLaunchSettings {
         });
         if (Boolean.parseBoolean(properties.getProperty(TASK_CONFIGURATION, "false"))) {
             for (String key : java.util.List.of(AgentConfiguration.POSTGRES_URL_ENVIRONMENT,
-                    AgentConfiguration.TELEMETRY_ENDPOINT_ENVIRONMENT, AgentConfiguration.TELEMETRY_API_KEY_ENVIRONMENT,
-                    AgentConfiguration.RESTART_API_KEY_ENVIRONMENT, AgentConfiguration.RESTART_URL_ENVIRONMENT,
-                    "APOCBR_BRIDGE_API_KEY")) {
+                    AgentConfiguration.TELEMETRY_ENDPOINT_ENVIRONMENT, AgentConfiguration.RESTART_URL_ENVIRONMENT,
+                    AgentConfiguration.BRIDGE_ENDPOINT_ENVIRONMENT)) {
                 if (runner.containsKey(key)) child.put(key, runner.get(key));
             }
         }

@@ -10,6 +10,8 @@ public record TraversalEdge(Tile from, Tile to, int z, Kind kind, Object obstacl
         Kind(int cost) { this.cost = cost; }
         public int cost() { return cost; }
         public boolean climbs() { return this == WINDOW || this == FENCE; }
+        public boolean allowsCorpseDrag() { return this == WALK || this == DOOR; }
+        public int routeCost(boolean dragging) { return !dragging || allowsCorpseDrag() ? cost : 0; }
     }
     public boolean usable() { return kind != Kind.BLOCKED; }
     public boolean sameOpening(TraversalEdge other) {

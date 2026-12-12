@@ -8,6 +8,20 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 public record AgentConfiguration(String profile, URI telemetryEndpoint, URI restartEndpoint, boolean restartEnabled) {
+    /** BeyondMastery server bridge and carry experiment. Disable with {@code -Dapocbr.beyondMastery.enabled=false}. */
+    public static final String BEYOND_MASTERY_ENABLED = "apocbr.beyondMastery.enabled";
+
+    public static boolean beyondMasteryEnabled() {
+        return Boolean.parseBoolean(systemProperty(BEYOND_MASTERY_ENABLED, "true"));
+    }
+
+    /** PostgreSQL persistence diagnostics. Enable with {@code -Dapocbr.postgres.verboseDiagnostics=true}. */
+    public static final String POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY = "apocbr.postgres.verboseDiagnostics";
+    private static final boolean POSTGRES_VERBOSE_DIAGNOSTICS =
+        Boolean.parseBoolean(systemProperty(POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY, "false"));
+
+    public static boolean postgresVerboseDiagnostics() { return POSTGRES_VERBOSE_DIAGNOSTICS; }
+
     /** Per-kind scheduler callback timing. Enable with {@code -Dapocbr.telemetry.movingObjects.enabled=true}. */
     public static final String MOVING_OBJECT_TELEMETRY_PROPERTY = "apocbr.telemetry.movingObjects.enabled";
 
@@ -60,6 +74,20 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     /** Chunk detachment adjacency cleanup defaults on. Disable with {@code -Dapocbr.optimization.chunkAdjacency.enabled=false}. */
     public static final String CHUNK_ADJACENCY_OPTIMIZATION = "apocbr.optimization.chunkAdjacency.enabled";
 
+    /** Opt-in local client frame telemetry. Enable with {@code -Dapocbr.clientTelemetry.enabled=true}. */
+    public static final String CLIENT_TELEMETRY_ENABLED = "apocbr.clientTelemetry.enabled";
+
+    /** Local frame summary destination. Set with {@code -Dapocbr.clientTelemetry.path=<file>}. */
+    public static final String CLIENT_TELEMETRY_PATH = "apocbr.clientTelemetry.path";
+
+    public static boolean clientTelemetryEnabled() {
+        return Boolean.parseBoolean(systemProperty(CLIENT_TELEMETRY_ENABLED, "false"));
+    }
+
+    public static String clientTelemetryPath() {
+        return systemProperty(CLIENT_TELEMETRY_PATH, "");
+    }
+
     /** Opt-in client chunk-map cap. Enable with {@code -Dapocbr.optimization.clientChunkMap.enabled=true}. */
     public static final String CLIENT_CHUNK_MAP_OPTIMIZATION = "apocbr.optimization.clientChunkMap.enabled";
 
@@ -101,6 +129,15 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Opt-in same-cell perimeter lookups. Enable with {@code -Dapocbr.optimization.cellBorder.enabled=true}. */
     public static final String CELL_BORDER_OPTIMIZATION = "apocbr.optimization.cellBorder.enabled";
+    /** Server cell perimeter reuse and final pointer rebuild, controlled by {@code -Dapocbr.optimization.cellPerimeter.enabled=false}. */
+    public static final String CELL_PERIMETER_OPTIMIZATION = "apocbr.optimization.cellPerimeter.enabled";
+
+    /** Directed perimeter matrix reuse defaults on. Disable with {@code -Dapocbr.optimization.cellPerimeter.pairReuse=false}. */
+    public static final String CELL_PERIMETER_PAIR_REUSE = "apocbr.optimization.cellPerimeter.pairReuse";
+
+    public static boolean cellPerimeterPairReuseEnabled() {
+        return Boolean.parseBoolean(systemProperty(CELL_PERIMETER_PAIR_REUSE, "true"));
+    }
 
     public static boolean cellRelevanceOptimizationEnabled() {
         return Boolean.parseBoolean(systemProperty(CELL_RELEVANCE_OPTIMIZATION, "false"));
@@ -108,6 +145,10 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     public static boolean cellBorderOptimizationEnabled() {
         return Boolean.parseBoolean(systemProperty(CELL_BORDER_OPTIMIZATION, "false"));
+    }
+
+    public static boolean cellPerimeterOptimizationEnabled() {
+        return Boolean.parseBoolean(systemProperty(CELL_PERIMETER_OPTIMIZATION, "true"));
     }
 
     /** Engine entity removal index defaults on. Disable with {@code -Dapocbr.optimization.entityRemoval.enabled=false}. */
@@ -191,16 +232,30 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     public static final String NPC_ARG_APOCBR_NPC_LANGUAGE = "apocbr.npc.language";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.logLevel=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_LOGLEVEL = "apocbr.npc.logLevel";
+    /** NPC seating: `-Dapocbr.npc.seatingDebug=true` enables chair discovery and seating diagnostics. Defaults to false. */
+    public static final String NPC_SEATING_DEBUG_PROPERTY = "apocbr.npc.seatingDebug";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.persistence.checkpointMs=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_PERSISTENCE_CHECKPOINTMS = "apocbr.npc.persistence.checkpointMs";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.persistence.enabled=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_PERSISTENCE_ENABLED = "apocbr.npc.persistence.enabled";
+    /** NPC kill quests: supported JVM argument {@code -Dapocbr.npc.quests.enabled=true}; requires NPC and PostgreSQL persistence. */
+    public static final String NPC_ARG_APOCBR_NPC_QUESTS_ENABLED = "apocbr.npc.quests.enabled";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.playerHitTrace=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_PLAYERHITTRACE = "apocbr.npc.playerHitTrace";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.serverKey=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_SERVERKEY = "apocbr.npc.serverKey";
     /** NPC engine: supported JVM argument {@code -Dapocbr.npc.zombieControl=...}; legacy-compatible setting. */
     public static final String NPC_ARG_APOCBR_NPC_ZOMBIECONTROL = "apocbr.npc.zombieControl";
+    /** NPC encounters: {@code -Dapocbr.npc.zombieControl.nativeSimulation=false} selects the previous movement driver. */
+    public static final String NPC_NATIVE_ZOMBIE_SIMULATION = "apocbr.npc.zombieControl.nativeSimulation";
+    /** NPC zombie authority: {@code -Dapocbr.npc.zombieHandoffTrace=true} traces the transfer on servers and agent-equipped clients. */
+    public static final String NPC_ZOMBIE_HANDOFF_TRACE = "apocbr.npc.zombieHandoffTrace";
+
+    public static boolean npcZombieHandoffTrace() {
+        return Boolean.parseBoolean(systemProperty(NPC_ZOMBIE_HANDOFF_TRACE, "false"));
+    }
+    /** Human NPC locomotion: {@code -Dapocbr.npc.nativeHumanStride=false} selects fixed-speed route movement. */
+    public static final String NPC_NATIVE_HUMAN_STRIDE = "apocbr.npc.nativeHumanStride";
     public static boolean booleanProperty(String name) { return Boolean.parseBoolean(systemProperty(name, "true")); }
 
     public record NpcSettings(boolean enabled, boolean asynchronous) { }
@@ -212,10 +267,11 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** JVM argument {@code -Dapocbr.profile}; selects the YAML profile loaded by the agent. */
     public static final String PROFILE_PROPERTY = "apocbr.profile";
+    /** JVM argument {@code -Dapocbr.apiKey=...}; shared credential for telemetry, Workshop restart,
+     * server Lua API requests, radio delivery, and Steam login redemption. */
+    public static final String API_KEY_PROPERTY = "apocbr.apiKey";
     /** JVM argument {@code -Dapocbr.telemetry.endpoint}; overrides the telemetry endpoint. */
     public static final String TELEMETRY_ENDPOINT_PROPERTY = "apocbr.telemetry.endpoint";
-    /** JVM argument {@code -Dapocbr.telemetry.apiKey}; supplies the telemetry API credential. */
-    public static final String TELEMETRY_API_KEY_PROPERTY = "apocbr.telemetry.apiKey";
     /** JVM argument {@code -Dapocbr.telemetry.gameVersion}; overrides the telemetry game-version label. */
     public static final String TELEMETRY_GAME_VERSION_PROPERTY = "apocbr.telemetry.gameVersion";
     /** Callback telemetry: JVM argument {@code -Dapocbr.telemetry.lua.enabled=false} disables Kahlua attribution. */
@@ -224,12 +280,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     public static final String WORKSHOP_ASYNC_CHECK_PROPERTY = "apocbr.workshop.asyncCheck.enabled";
     /** JVM argument {@code -Dapocbr.restart.enabled}; overrides the YAML restart-notifier setting. */
     public static final String RESTART_ENABLED_PROPERTY = "apocbr.restart.enabled";
-    /** JVM argument {@code -Dapocbr.restart.apiKey}; supplies the restart API credential. */
-    public static final String RESTART_API_KEY_PROPERTY = "apocbr.restart.apiKey";
     /** JVM argument {@code -Dapocbr.restart.url}; overrides the restart endpoint. */
     public static final String RESTART_URL_PROPERTY = "apocbr.restart.url";
-    /** JVM argument {@code -Dapocbr.bridge.serverKey}; shared fallback credential for agent APIs. */
-    public static final String BRIDGE_SERVER_KEY_PROPERTY = "apocbr.bridge.serverKey";
 
     /** PostgreSQL feature: JVM argument {@code -Dapocbr.postgres.enabled=true}. */
     public static final String POSTGRES_ENABLED_PROPERTY = "apocbr.postgres.enabled";
@@ -250,10 +302,6 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Experimental map chunk persistence switch: -Dapocbr.experimental.postgresChunks.enabled=true. */
     public static final String POSTGRES_CHUNKS_ENABLED_PROPERTY = "apocbr.experimental.postgresChunks.enabled";
-    /** Direct capture of ordinary map-object changes: -Dapocbr.experimental.chunkObjectMutations.enabled=true. */
-    public static final String CHUNK_OBJECT_MUTATIONS_PROPERTY = "apocbr.experimental.chunkObjectMutations.enabled";
-    /** Experimental map save identity: -Dapocbr.experimental.postgresChunks.dataset=<unique-save-id>. */
-    public static final String POSTGRES_CHUNK_DATASET_PROPERTY = "apocbr.experimental.postgresChunks.dataset";
     /** Agent schema owner connection: -Dapocbr.postgres.migrationUrl=<jdbc-url>. */
     public static final String POSTGRES_MIGRATION_URL_PROPERTY = "apocbr.postgres.migrationUrl";
     /** Agent schema owner connection environment override. */
@@ -263,12 +311,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
         return Boolean.parseBoolean(systemProperty(POSTGRES_CHUNKS_ENABLED_PROPERTY, "false"));
     }
 
-    public static boolean chunkObjectMutationsEnabled() {
-        return Boolean.parseBoolean(systemProperty(CHUNK_OBJECT_MUTATIONS_PROPERTY, "false"));
-    }
-
-    public static String postgresChunkDataset() {
-        return systemProperty(POSTGRES_CHUNK_DATASET_PROPERTY, "").strip();
+    public static int postgresServerId() {
+        return integerProperty(System.getProperties(), APOCBR_POSTGRES_SERVER_ID_PROPERTY, 0);
     }
 
     public static String postgresMigrationUrl() {
@@ -420,10 +464,6 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Telemetry endpoint environment override; takes precedence over its corresponding JVM property. */
     public static final String TELEMETRY_ENDPOINT_ENVIRONMENT = "APOCBR_TELEMETRY_ENDPOINT";
-    /** Telemetry API credential environment override; takes precedence over its corresponding JVM property. */
-    public static final String TELEMETRY_API_KEY_ENVIRONMENT = "APOCBR_TELEMETRY_API_KEY";
-    /** Restart API credential environment override, used before the shared bridge credential. */
-    public static final String RESTART_API_KEY_ENVIRONMENT = "PZMANAGER_MOD_UPDATE_TOKEN";
     /** Restart endpoint environment fallback, overridden by the corresponding JVM property. */
     public static final String RESTART_URL_ENVIRONMENT = "PZMANAGER_RESTART_URL";
 
@@ -455,8 +495,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     /** Server Lua feature: JVM argument {@code -Dapocbr.bridge.endpoint=...}; startup setting. */
     public static final String APOCBR_BRIDGE_ENDPOINT_PROPERTY = "apocbr.bridge.endpoint";
 
-    /** Server Lua feature: JVM argument {@code -Dapocbr.bridge.apiKey=...}; startup setting. */
-    public static final String APOCBR_BRIDGE_API_KEY_PROPERTY = "apocbr.bridge.apiKey";
+    /** Radio HTTP feature: JVM argument {@code -Dapocbr.bridge.radioServerKey=...}; public event scope. */
+    public static final String RADIO_SERVER_KEY_PROPERTY = "apocbr.bridge.radioServerKey";
 
     /** Server Lua feature: JVM argument {@code -Dapocbr.bridge.connectTimeoutMs=...}; startup setting. */
     public static final String APOCBR_BRIDGE_CONNECT_TIMEOUT_MS_PROPERTY = "apocbr.bridge.connectTimeoutMs";
@@ -472,22 +512,17 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Radio HTTP feature: endpoint environment override. */
     public static final String BRIDGE_ENDPOINT_ENVIRONMENT = "APOCBR_BRIDGE_ENDPOINT";
-    /** Radio HTTP feature: credential environment override. */
-    public static final String BRIDGE_API_KEY_ENVIRONMENT = "APOCBR_BRIDGE_API_KEY";
 
     /** Server Steam login redemption endpoint. Override with {@code -Dapocbr.steamLogin.redeemUrl=...}. */
     public static final String STEAM_LOGIN_REDEEM_URL_PROPERTY = "apocbr.steamLogin.redeemUrl";
-
-    /** Server-scoped backend integration credential. Set with {@code -Dapocbr.steamLogin.apiKey=...}. */
-    public static final String STEAM_LOGIN_API_KEY_PROPERTY = "apocbr.steamLogin.apiKey";
 
     public static String steamLoginRedeemUrl() {
         return systemProperty(STEAM_LOGIN_REDEEM_URL_PROPERTY,
             "https://plataforma.apocalipse.cloud/api/v1/client-menu/auth/redeem");
     }
 
-    public static String steamLoginApiKey() {
-        return systemProperty(STEAM_LOGIN_API_KEY_PROPERTY, "");
+    public static String apiKey() {
+        return systemProperty(API_KEY_PROPERTY, "");
     }
     /** Server Lua subsystem master switch; JVM argument {@code -Dapocbr.lua.enabled=false}. */
     public static final String LUA_ENABLED_PROPERTY = "apocbr.lua.enabled";
@@ -496,6 +531,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Client menu API bridge; JVM argument {@code -Dapocbr.clientMenu.enabled=false} disables it. Defaults enabled. */
     public static final String CLIENT_MENU_ENABLED_PROPERTY = "apocbr.clientMenu.enabled";
+    /** Local client menu testing via {@code -Dapocbr.development=true}. Defaults to false. */
+    public static final String DEVELOPMENT_MODE_PROPERTY = "apocbr.development";
     /** Client menu quality-of-life: JVM argument {@code -Dapocbr.clientMenu.skipLogos=false} keeps the startup logos. Defaults enabled. */
     public static final String CLIENT_MENU_SKIP_LOGOS_PROPERTY = "apocbr.clientMenu.skipLogos";
     /** Client menu startup: JVM argument {@code -Dapocbr.clientMenu.skipPhotosensitivityWarning=false} restores the warning. Defaults to true. */
@@ -527,6 +564,10 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     public static boolean clientMenuEnabled() {
         return Boolean.parseBoolean(systemProperty(CLIENT_MENU_ENABLED_PROPERTY, "true"));
+    }
+
+    public static boolean developmentMode() {
+        return Boolean.parseBoolean(systemProperty(DEVELOPMENT_MODE_PROPERTY, "false"));
     }
 
     public static boolean clientMenuSkipLogos() {

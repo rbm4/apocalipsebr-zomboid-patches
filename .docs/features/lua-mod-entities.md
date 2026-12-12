@@ -73,3 +73,18 @@ the agent binding directly. Full dedicated-server startup with the installed mod
 set, native player login, and Wallet gameplay remain live acceptance checks.
 Original archive SHA-256 is
 `3C4A7C5F149D784758C6FB5F8FA85F3A21D572E38BC081400E89035F8120D287`.
+
+## Wallet localized catalog search
+
+The Wallet document-load response advertises `localizedMarketSearch`.
+The read-only `ApocWallet.MarketCatalog.v2` request carries a literal query
+and a bounded CSV of exact item types that match the client's displayed names.
+The bridge validates both independently and binds them against the V60
+catalog projection. It applies the same owner, expiry, ordering, and page
+rules as the original request. The v1 path remains available for clients
+and servers without localized matches. No database migration is required.
+
+`mvn -q -o -Dtest=WalletMarketSearchTest test` covers legacy parsing, v2
+literal queries, and payload limits. The query also passed an isolated
+PostgreSQL smoke test for stored-name matches, type matches, pagination,
+expiration and seller isolation.
