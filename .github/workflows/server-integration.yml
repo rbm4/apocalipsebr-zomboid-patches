@@ -17,6 +17,20 @@ on:
         description: Maximum server heap (for example 6g or 8g)
         default: 6g
         type: string
+  workflow_call:
+    inputs:
+      prerelease:
+        required: true
+        type: boolean
+      expected_steam_build_id:
+        required: true
+        type: string
+      expected_jar_sha256:
+        required: true
+        type: string
+      server_heap:
+        default: 6g
+        type: string
 
 permissions:
   contents: read
@@ -30,8 +44,11 @@ jobs:
       revision: ${{ steps.version.outputs.revision }}
       release-version: ${{ steps.version.outputs.release-version }}
       artifact-id: ${{ steps.build-artifact.outputs.artifact-id }}
+      steam-branch: ${{ steps.runtime.outputs.steam-branch }}
+      steam-build-id: ${{ steps.runtime.outputs.steam-build-id }}
+      jar-sha256: ${{ steps.runtime.outputs.jar-sha256 }}
     env:
-      STEAM_BRANCH: ${{ inputs.steam_branch || 'public' }}
+      STEAM_BRANCH: ${{ inputs.prerelease && 'pre-release' || inputs.steam_branch || 'public' }}
       PZ_SERVER_HEAP: ${{ inputs.server_heap || '6g' }}
       EXPECTED_JAR_SHA256: ${{ vars.PZ_LINUX_JAR_SHA256 || '3c4a7c5f149d784758c6fb5f8fa85f3a21d572e38bc081400e89035f8120d287' }}
       EXPECTED_STEAM_BUILD_ID: ${{ vars.PZ_STEAM_BUILD_ID || '26486687' }}
@@ -44,18 +61,43 @@ jobs:
       - name: Set Maven revision
         id: version
         env:
-          PUBLISH: ${{ github.ref_name == github.event.repository.default_branch && (github.event_name == 'push' || inputs.publish_release) }}
+          PUBLISH: ${{ github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch && (github.event_name == 'push' || inputs.publish_release || inputs.prerelease) }}
+          PRERELEASE: ${{ inputs.prerelease || false }}
         shell: bash
         run: |
           revision=0.1.0-SNAPSHOT
           if [[ "$PUBLISH" == true ]]; then
             revision="0.1.$GITHUB_RUN_NUMBER"
+            if [[ "$PRERELEASE" == true ]]; then
+              revision="$revision-pre-release"
+            fi
             printf 'release-version=%s\n' "$revision" >> "$GITHUB_OUTPUT"
           fi
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
           printf 'MAVEN_ARGS=-Drevision=%s\n' "$revision" >> "$GITHUB_ENV"
 
+      - name: Select prerelease build pins
+        if: inputs.prerelease
+        env:
+          PRERELEASE_STEAM_BUILD_ID: ${{ inputs.expected_steam_build_id }}
+          PRERELEASE_JAR_SHA256: ${{ inputs.expected_jar_sha256 }}
+        shell: bash
+        run: |
+          if [[ ! "$PRERELEASE_STEAM_BUILD_ID" =~ ^[0-9]+$ || ! "$PRERELEASE_JAR_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
+            echo "::error::Supply a numeric Steam build ID and the 64-digit SHA-256 of the original Linux game JAR."
+            exit 1
+          fi
+          printf 'EXPECTED_STEAM_BUILD_ID=%s\nEXPECTED_JAR_SHA256=%s\n' \
+            "$PRERELEASE_STEAM_BUILD_ID" "$PRERELEASE_JAR_SHA256" >> "$GITHUB_ENV"
+
       - uses: ./.github/actions/setup-pz-integration
+
+      - name: Record verified game runtime
+        id: runtime
+        shell: bash
+        run: |
+          printf 'steam-branch=%s\nsteam-build-id=%s\njar-sha256=%s\n' \
+            "$STEAM_BRANCH" "$EXPECTED_STEAM_BUILD_ID" "${EXPECTED_JAR_SHA256,,}" >> "$GITHUB_OUTPUT"
 
       - name: Package integration build
         id: suite
@@ -99,7 +141,9 @@ jobs:
     uses: ./.github/workflows/server-integration-scenario.yml
     with:
       scenario: players30-baseline
-      steam-branch: ${{ inputs.steam_branch || 'public' }}
+      steam-branch: ${{ needs.build.outputs.steam-branch }}
+      steam-build-id: ${{ needs.build.outputs.steam-build-id }}
+      jar-sha256: ${{ needs.build.outputs.jar-sha256 }}
       server-heap: ${{ inputs.server_heap || '6g' }}
       revision: ${{ needs.build.outputs.revision }}
       build-artifact-id: ${{ needs.build.outputs.artifact-id }}
@@ -114,7 +158,9 @@ jobs:
     uses: ./.github/workflows/server-integration-scenario.yml
     with:
       scenario: ${{ matrix.scenario }}
-      steam-branch: ${{ inputs.steam_branch || 'public' }}
+      steam-branch: ${{ needs.build.outputs.steam-branch }}
+      steam-build-id: ${{ needs.build.outputs.steam-build-id }}
+      jar-sha256: ${{ needs.build.outputs.jar-sha256 }}
       server-heap: ${{ inputs.server_heap || '6g' }}
       revision: ${{ needs.build.outputs.revision }}
       build-artifact-id: ${{ needs.build.outputs.artifact-id }}
@@ -129,7 +175,9 @@ jobs:
     uses: ./.github/workflows/server-integration-scenario.yml
     with:
       scenario: ${{ matrix.scenario }}
-      steam-branch: ${{ inputs.steam_branch || 'public' }}
+      steam-branch: ${{ needs.build.outputs.steam-branch }}
+      steam-build-id: ${{ needs.build.outputs.steam-build-id }}
+      jar-sha256: ${{ needs.build.outputs.jar-sha256 }}
       server-heap: ${{ inputs.server_heap || '6g' }}
       revision: ${{ needs.build.outputs.revision }}
       build-artifact-id: ${{ needs.build.outputs.artifact-id }}
@@ -142,27 +190,38 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: apocbr-agent-release
+      group: ${{ inputs.prerelease && 'apocbr-agent-prerelease' || 'apocbr-agent-release' }}
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
 
-      - name: Publish latest GitHub release
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.build.outputs.release-version }}
+          PRERELEASE: ${{ inputs.prerelease || false }}
+          STEAM_BUILD_ID: ${{ needs.build.outputs.steam-build-id }}
+          JAR_SHA256: ${{ needs.build.outputs.jar-sha256 }}
         shell: bash
         run: |
           sha256sum --check apocbr-agent.jar.sha256
           tag="agent-v$RELEASE_VERSION"
-          published_run="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            jq -s '[.[][] | select(.draft == false and .prerelease == false) | .tag_name |
-              capture("^agent-v[0-9]+\\.[0-9]+\\.(?<run>[0-9]+)$").run | tonumber] | max // 0')"
-          if (( published_run >= GITHUB_RUN_NUMBER )); then
-            echo "Agent release run $published_run has already been published."
-            exit 0
+          notes="Validated by [integration run $GITHUB_RUN_NUMBER]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+          release_flags=(--latest)
+          if [[ "$PRERELEASE" == true ]]; then
+            release_flags=(--prerelease --latest=false)
+            printf -v notes 'Steam branch: `pre-release`\nSteam build: `%s`\nOriginal Linux game JAR SHA-256: `%s`\n\n%s' \
+              "$STEAM_BUILD_ID" "$JAR_SHA256" "$notes"
+          else
+            published_run="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+              jq -s '[.[][] | select(.draft == false and .prerelease == false) | .tag_name |
+                capture("^agent-v[0-9]+\\.[0-9]+\\.(?<run>[0-9]+)$").run | tonumber] | max // 0')"
+            if (( published_run >= GITHUB_RUN_NUMBER )); then
+              echo "Agent release run $published_run has already been published."
+              exit 0
+            fi
           fi
           existing_tag="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" |
             jq -r --arg ref "refs/tags/$tag" '.[] | select(.ref == $ref) | .object.sha')"
@@ -170,6 +229,12 @@ jobs:
             echo "::error::Tag $tag already points to a different commit."
             exit 1
           fi
+          if [[ "$PRERELEASE" == true && -n "$existing_tag" ]] &&
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft,assets \
+              --jq 'select(.isPrerelease and (.isDraft | not)) | .assets[].name' |
+              grep -Fx apocbr-agent.jar > /dev/null; then
+            echo "Agent prerelease $tag has already been published."
+            exit 0
+          fi
           gh release create "$tag" apocbr-agent.jar --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "ApocalipseBR Agent $RELEASE_VERSION" --latest \
-            --notes "Validated by [integration run $GITHUB_RUN_NUMBER]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            --target "$GITHUB_SHA" --title "ApocalipseBR Agent $RELEASE_VERSION" "${release_flags[@]}" --notes "$notes"

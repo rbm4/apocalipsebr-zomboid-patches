@@ -327,6 +327,35 @@ The publish job downloads the same build artifact verified by the scenario
 jobs and checks its checksum again before attaching `apocbr-agent.jar`.
 The release asset and local build output use the same filename.
 
+#### Manual Steam prerelease
+
+From the repository's **Actions** tab, open [**Release agent for Steam
+pre-release**](../../.github/workflows/steam-prerelease-release.yml) and select
+**Run workflow** on the default branch. Enter the Steam build ID and the
+SHA-256 of `java/projectzomboid.jar` from an original Linux installation of
+dedicated server app `380870` on Steam's `pre-release` branch. The build ID
+is the `buildid` field in `steamapps/appmanifest_380870.acf`. Use
+`sha256sum java/projectzomboid.jar` from the installation root to get the digest.
+
+To obtain both inputs from a fresh Linux download, point SteamCMD at an empty
+directory.
+
+```sh
+steamcmd +force_install_dir /absolute/path/to/pz-beta +login anonymous \
+  +app_update 380870 -beta pre-release validate +quit
+cd /absolute/path/to/pz-beta
+awk -F '"' '$2 == "buildid" { print $4 }' steamapps/appmanifest_380870.acf
+sha256sum java/projectzomboid.jar
+```
+
+The workflow downloads the beta through SteamCMD. The build and every server
+scenario verify the supplied pins and stop if Steam serves a different build
+or JAR. After all integration jobs pass on the default branch, the workflow
+publishes `apocbr-agent.jar` as a GitHub prerelease tagged
+`agent-v0.1.<workflow run number>-pre-release`. The release notes record the
+Steam build and original JAR hash. GitHub's Latest link continues to point to
+the regular release.
+
 ### VS Code configured-services task
 
 The global file `C:\Users\ricar\AppData\Roaming\Code\User\tasks.json` contains

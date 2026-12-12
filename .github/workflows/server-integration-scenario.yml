@@ -9,6 +9,12 @@ on:
       steam-branch:
         required: true
         type: string
+      steam-build-id:
+        required: true
+        type: string
+      jar-sha256:
+        required: true
+        type: string
       server-heap:
         required: true
         type: string
@@ -50,8 +56,8 @@ jobs:
     env:
       STEAM_BRANCH: ${{ inputs.steam-branch }}
       PZ_SERVER_HEAP: ${{ inputs.server-heap }}
-      EXPECTED_JAR_SHA256: ${{ vars.PZ_LINUX_JAR_SHA256 || '3c4a7c5f149d784758c6fb5f8fa85f3a21d572e38bc081400e89035f8120d287' }}
-      EXPECTED_STEAM_BUILD_ID: ${{ vars.PZ_STEAM_BUILD_ID || '26486687' }}
+      EXPECTED_JAR_SHA256: ${{ inputs.jar-sha256 }}
+      EXPECTED_STEAM_BUILD_ID: ${{ inputs.steam-build-id }}
       SCENARIO: ${{ inputs.scenario }}
       MAVEN_ARGS: -Drevision=${{ inputs.revision }}
 
