@@ -7,6 +7,7 @@ import cloud.apocalipse.pz.agent.features.npc.brain.HumanSenses.Identity;
 public final class SquadCombatCoordinator {
     public static final long MEMORY_NANOS=8_000_000_000L;
     public static final double ASSIST_RANGE=20;
+    public static final int MAX_ASSIST_FLOORS=8;
     public static final int DISTRESS_RANGE=256;
     public record Threat(Identity identity,float x,float y,int z,long observedAt) { }
     public record Report(String ally,String incarnation,Threat threat,boolean distress) {
@@ -29,9 +30,9 @@ public final class SquadCombatCoordinator {
         }
         var orders=new HashMap<String,Report>();
         for(var m:members)if(m.helper()){
-            reports.values().stream().filter(r->!r.ally().equals(m.key())&&r.threat().z()==m.z()
+            reports.values().stream().filter(r->!r.ally().equals(m.key())&&Math.abs(r.threat().z()-m.z())<=MAX_ASSIST_FLOORS
                 &&distance(m,r)<=(r.distress()?DISTRESS_RANGE*(double)DISTRESS_RANGE:ASSIST_RANGE*ASSIST_RANGE))
-                .min(Comparator.comparing((Report r)->!r.distress()).thenComparingDouble(r->distance(m,r)).thenComparing(Report::ally))
+                .min(Comparator.comparing((Report r)->!r.distress()).thenComparingInt(r->Math.abs(r.threat().z()-m.z())).thenComparingDouble(r->distance(m,r)).thenComparing(Report::ally))
                 .ifPresent(r->orders.put(m.key(),r));
         }
         return Map.copyOf(orders);

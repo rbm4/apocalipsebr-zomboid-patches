@@ -13,6 +13,9 @@ final class ServerHumanDeaths {
     private ServerHumanDeaths(){ }
     static HumanReputationPort reputation=event->HumanLog.log(HumanLog.Level.INFO,()->"NPC kill reputation hook; npc="+event.npc()+"; death="+event.deathId());
     static void died(ServerHuman human,HumanLifecycle logical){
+        HumanLog.log(HumanLog.Level.DEBUG, () -> "npc combat authority phase=server_death; key="
+            + human.definition.key() + "; playerId=" + human.player.getOnlineID()
+            + "; npcHealth=" + human.player.getHealth() + "; dragDown=" + human.player.isDeathDragDown());
         human.stopActivities();
         var killer=human.deathKiller;
         if(killer==null&&human.profile.encounter().enabled()&&human.player.getAttackedBy() instanceof IsoPlayer player

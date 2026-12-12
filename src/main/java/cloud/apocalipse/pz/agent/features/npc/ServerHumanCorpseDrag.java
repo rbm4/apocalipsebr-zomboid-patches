@@ -1,9 +1,16 @@
 package cloud.apocalipse.pz.agent.features.npc;
 
 import java.util.function.Consumer;
+import cloud.apocalipse.pz.agent.features.npc.CorpseDragAnimation.Transform;
+import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile;
 import cloud.apocalipse.pz.agent.features.npc.tasks.HumanCorpsePort.DragStatus;
+import cloud.apocalipse.pz.agent.features.npc.traversal.TraversalEdge;
+import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
 import cloud.apocalipse.pz.agent.features.npc.zombies.ServerCorpseDragAuthority;
 import zombie.characters.IsoZombie;
+import zombie.core.math.PZMath;
+import zombie.iso.Vector2;
+import zombie.iso.Vector3;
 import zombie.iso.objects.IsoDeadBody;
 import zombie.core.raknet.UdpConnection;
 import zombie.network.PacketTypes;
@@ -12,23 +19,44 @@ import zombie.popman.NetworkZombieManager;
 
 /** One conversion session. No input simulation, fake client owner or server animation loop. */
 final class ServerHumanCorpseDrag {
-    static final long PICKUP_NANOS=1_500_000_000L,DROP_NANOS=1_200_000_000L;
     private final ServerHuman human;
     private final Consumer<IsoDeadBody> onDrop;
+    private final String movementSlot;
     private IsoZombie target;
     private int instance;private short online;
     private boolean released,dropping,failed;
-    private long readyAt,dropAt;
+    private long pickupStarted, readyAt, dropAt, originalBodyId;
+    private CorpseDragAnimation animation;
+    private Transform pickupStart, pickupEnd;
+    private boolean aligned, lifted, carrying;
     private boolean stateChanged=true;
-    private String type="BwdDrag",dragType;
-    private float bearing,bodyOffset=.3F;
-    private boolean reverseBody;
-    ServerHumanCorpseDrag(ServerHuman human,Consumer<IsoDeadBody> onDrop){this.human=human;this.onDrop=onDrop;}
+    private final DragPresentationRefresh presentationRefresh = new DragPresentationRefresh();
+    private String type = "BwdDrag";
+    private float bearing;
+
+    ServerHumanCorpseDrag(ServerHuman human, String movementSlot, Consumer<IsoDeadBody> onDrop) {
+        this.human = human;
+        this.movementSlot = movementSlot;
+        this.onDrop = onDrop;
+    }
     boolean start(IsoDeadBody body,long now){
         if(human.player.isGrappling()||human.player.isBeingGrappled()||!ServerCorpseDragAuthority.available())return false;
         double dx=human.player.getX()-body.getX(),dy=human.player.getY()-body.getY();
         if(Math.hypot(dx,dy)>1.6||body.getZi()!=human.player.getZi())return false;
+        var forward = body.getAnimForwardDirection(new Vector2());
+        bearing = PZMath.calculateBearing(new Vector3(body.getX(), body.getY(), body.getZ()), forward,
+            new Vector3(human.player.getX(), human.player.getY(), human.player.getZ()));
+        boolean front = body.isFallOnFront();
+        animation = CorpseDragAnimation.load(human, bearing, front);
+        if (animation == null) {
+            HumanLog.log(HumanLog.Level.DEBUG, () -> "corpse drag animation unavailable key=" + human.definition.key()
+                + "; bearing=" + bearing + "; front=" + front);
+            return false;
+        }
         if(Math.hypot(dx,dy)>.001)human.player.setDirectionAngle((float)Math.toDegrees(Math.atan2(-dy,-dx)));
+        pickupStart = new Transform(human.player.getX(), human.player.getY(), human.player.getDirectionAngleRadians());
+        pickupEnd = animation.pickup().relativeTo(body.getX(), body.getY(), (float)Math.atan2(forward.y, forward.x));
+        originalBodyId = body.getObjectID().getObjectID();
         body.getModData().rawset("lastPlayerGrabbed",(int)human.player.getOnlineID());
         // Keep the returned native replacement even if grapple acceptance fails, so rollback cannot orphan it.
         if(!(body.reanimate() instanceof IsoZombie zombie))return false;
@@ -43,13 +71,11 @@ final class ServerHumanCorpseDrag {
         finally{human.player.setDoGrapple(false);}
         if(human.player.getGrapplingTarget()!=target||!ServerCorpseDragAuthority.acquire(target)){release();return false;}
         NetworkZombieManager.getInstance().moveZombie(target,null,null);
-        bearing=human.player.getBearingFromGrappledTarget();
-        // Match native action-group bearing thresholds and paired drag XML offsets/yaw.
-        boolean head=Math.abs(bearing)>=90;dragType=head?"BwdDragHead":"BwdDragLegs";
-        boolean front=target.isFallOnFront();reverseBody=head?front:!front;
-        bodyOffset=!head&&front?.7F:.3F;
+
         human.player.setDoContinueGrapple(true);human.movement.dragging(true);
-        ServerHumanTransport.aim(human,false);readyAt=now+PICKUP_NANOS;
+        ServerHumanTransport.aim(human,false);
+        pickupStarted = now;
+        readyAt = now + animation.pickupCompleteAt();
         log("pickup");tick(now);return true;
     }
     boolean live(){return !released&&target!=null&&target.onlineId==online&&target.getID()==instance
@@ -64,47 +90,107 @@ final class ServerHumanCorpseDrag {
     }
     DragStatus drop(long now){
         if(!live())return released?DragStatus.RELEASED:DragStatus.FAILED;
-        if(!dropping){dropping=true;dropAt=now+DROP_NANOS;human.player.setDoContinueGrapple(false);stateChanged=true;log("dropping");}
+        if (!dropping) {
+            dropping = true;
+            dropAt = now + animation.releaseAt();
+            human.player.setDoContinueGrapple(false);
+            placeInDropTile(animation.layDown());
+            stateChanged = true;
+            log("dropping");
+        }
         tick(now);return status(now);
     }
     void tick(long now){
         if(released)return;
         if(!live()){failed=true;release();return;}
-        if(!dropping&&now>=readyAt&&!type.equals(dragType)){
-            type=dragType;target.setOnFloor(false);human.player.setSharedGrappleType(type);stateChanged=true;log("dragging");
+        if (dropping) {
+            if (now >= dropAt) { release(animation.releaseResult()); return; }
+        } else {
+            if (!carrying) advancePickup(now);
+            if (carrying) placeWhileDragging();
         }
-        if(now>=readyAt)target.setOnFloor(false);
-        // Match native drag XML offsets; actor's checked route remains authoritative.
-        double angle=human.player.getDirectionAngleRadians();
-        float x=human.player.getX()+bodyOffset*(float)Math.cos(angle),y=human.player.getY()+bodyOffset*(float)Math.sin(angle);
-        var from=new cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile(human.player.getXi(),human.player.getYi());
-        var to=new cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile((int)Math.floor(x),(int)Math.floor(y));
-        if(!from.equals(to)&&human.movement.traversalCost(from,to)!=cloud.apocalipse.pz.agent.features.npc.traversal.TraversalEdge.Kind.WALK.cost()){x=human.player.getX();y=human.player.getY();}
-        if(now>=readyAt)place(x,y);
-        if(dropping&&now>=dropAt){release();return;}
-        // Native PlayerDraggingCorpse.setParams calls AcceptGrapple, resetting the
-        // paired animation. State packets describe transitions, never a heartbeat.
-        if(stateChanged){stateChanged=false;for(var viewer:human.viewers)if(human.isRelevant(viewer))announce(viewer);}
+        if(stateChanged||!dropping&&presentationRefresh.due(now)){
+            stateChanged=false;
+            for(var viewer:human.viewers)if(human.isRelevant(viewer))send(viewer,true);
+        }
     }
+    private void advancePickup(long now) {
+        long elapsed = now - pickupStarted;
+        if (!aligned) {
+            var pose = animation.alignPickup(pickupStart, pickupEnd, elapsed);
+            aligned = !human.movement.alignCorpsePickup(pose, movementSlot) || elapsed >= animation.tweenTime();
+        }
+        if (!type.equals(animation.type()) && elapsed >= animation.typeAt()) {
+            type = animation.type();
+            human.player.setSharedGrappleType(type);
+            stateChanged = true;
+        }
+        if (!lifted && elapsed >= animation.liftAt()) {
+            lifted = true;
+            target.setOnFloor(false);
+        }
+        if (now >= readyAt) {
+            carrying = true;
+            presentationRefresh.start(now);
+            log("dragging");
+        }
+    }
+
+    private Transform bodyPose(CorpseDragAnimation.Pose pose) {
+        var actor = human.player;
+        return pose.relativeTo(actor.getX(), actor.getY(), actor.getDirectionAngleRadians());
+    }
+
+    private void placeWhileDragging() {
+        var actor = human.player;
+        var pose = bodyPose(human.movement.moving() ? animation.walk() : animation.idle());
+        var from = new Tile(actor.getXi(), actor.getYi());
+        var to = new Tile((int)Math.floor(pose.x()), (int)Math.floor(pose.y()));
+        if (human.movement.heldStairs() != null || !from.equals(to)
+            && (!human.walking.permitted(new Point(to.x(), to.y(), actor.getZi()), movementSlot)
+                || human.movement.traversalCost(from, to) != TraversalEdge.Kind.WALK.cost())) {
+            place(new Transform(actor.getX(), actor.getY(), pose.angle()));
+        } else {
+            place(pose);
+        }
+    }
+
+    private void placeInDropTile(CorpseDragAnimation.Pose animationPose) {
+        var actor = human.player;
+        var pose = bodyPose(animationPose);
+        if ((int)Math.floor(pose.x()) != actor.getXi() || (int)Math.floor(pose.y()) != actor.getYi()) {
+            pose = new Transform(actor.getX(), actor.getY(), pose.angle());
+        }
+        place(pose);
+    }
+
     void announce(UdpConnection viewer){if(live())send(viewer,true);}
     private void send(UdpConnection viewer,boolean entering){
         try{new ServerHumanDragPacket(human,entering?target:null,type,entering,entering&&!dropping,bearing).sendToClient(PacketTypes.PacketType.State,viewer);}
         catch(RuntimeException failure){HumanLog.log(HumanLog.Level.WARN,()->"corpse drag presentation failed key="+human.definition.key()+"; reason="+failure);}
     }
-    private void place(float x,float y){
-        var square=human.player.getCell().getGridSquare((int)Math.floor(x),(int)Math.floor(y),human.player.getZi());
-        if(square==null){failed=true;return;}
-        target.setX(x);target.setY(y);target.setZ(human.player.getZ());target.setCurrent(square);target.setMovingSquareNow();
-        target.setDirectionAngle((float)Math.toDegrees(human.player.getDirectionAngleRadians()+(reverseBody?Math.PI:0)));target.setTarget(null);
+    private void place(Transform pose) {
+        var square = human.movement.heldStairs() != null ? human.player.getCurrentSquare()
+            : human.movement.square((int)Math.floor(pose.x()), (int)Math.floor(pose.y()));
+        if (square == null) { failed = true; return; }
+        target.setX(pose.x());
+        target.setY(pose.y());
+        target.setZ(human.player.getZ());
+        target.setCurrent(square);
+        target.setMovingSquareNow();
+        target.setDirectionAngle((float)Math.toDegrees(pose.angle()));
+        target.setTarget(null);
     }
-    void release(){
+
+    void release() { release("Dropped"); }
+
+    private void release(String result) {
         if(released)return;released=true;human.movement.dragging(false);
         if(target==null)return;
         try{
             if(target.getID()==instance&&target.onlineId==online&&ServerMap.instance.zombieMap.get(online)==target){
-                place(human.player.getX(),human.player.getY());
                 target.setHealth(0);
-                if(human.player.getGrapplingTarget()==target)human.player.LetGoOfGrappled("Dropped");
+                if(human.player.getGrapplingTarget()==target)human.player.LetGoOfGrappled(result);
                 else if(!target.isDead())target.die();
             }
         }finally{
@@ -114,5 +200,5 @@ final class ServerHumanCorpseDrag {
             for(var viewer:human.viewers)if(human.isRelevant(viewer))send(viewer,false);
         }
     }
-    private void log(String phase){HumanLog.log(HumanLog.Level.DEBUG,()->"corpse drag key="+human.definition.key()+"; phase="+phase+"; zombie="+online+"; instance="+instance);}
+    private void log(String phase){HumanLog.log(HumanLog.Level.DEBUG,()->"corpse drag key="+human.definition.key()+"; phase="+phase+"; zombie="+online+"; instance="+instance+"; originalBody="+originalBodyId+"; type="+type);}
 }

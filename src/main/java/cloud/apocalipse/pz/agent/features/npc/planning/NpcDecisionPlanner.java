@@ -31,7 +31,8 @@ public final class NpcDecisionPlanner {
         private final Set<Tile> tiles;
         private final Map<Tile,Map<Tile,Integer>> edges;
         public Grid(Set<Tile> tiles, List<Edge> edges) {
-            if (tiles.size() > 256 || edges.size() > 1024) throw new IllegalArgumentException("Unbounded navigation");
+            if (tiles.size() > DestinationRoutePlanner.MAX_TILES || edges.size() > 4 * DestinationRoutePlanner.MAX_TILES)
+                throw new IllegalArgumentException("Unbounded navigation");
             this.tiles = Set.copyOf(tiles);
             Map<Tile,Map<Tile,Integer>> copy = new HashMap<>();
             for (var edge : edges) {
@@ -47,13 +48,14 @@ public final class NpcDecisionPlanner {
         public boolean connected(Tile from,Tile to) { return traversalCost(from,to)>0; }
         public int traversalCost(Tile from,Tile to) { return edges.getOrDefault(from,Map.of()).getOrDefault(to,0); }
     }
-    public record Route(Grid grid, Tile start, Tile goal, boolean partial) implements Work {
+    public record Route(Grid grid, Tile start, Tile goal, boolean partial, boolean captureLimited) implements Work {
         public Route { Objects.requireNonNull(grid); Objects.requireNonNull(start); Objects.requireNonNull(goal); }
+        public Route(Grid grid, Tile start, Tile goal, boolean partial) { this(grid,start,goal,partial,false); }
     }
     public sealed interface Answer permits Selected, Planned { }
     public record Selected(HumanEngagement.Selection selection) implements Answer { }
-    public record Planned(List<Tile> route) implements Answer {
-        public Planned { route = List.copyOf(route); }
+    public record Planned(DestinationRoutePlanner.Search search) implements Answer {
+        public List<Tile> route() { return search.route(); }
     }
     public record Result(long ticket, long submittedAt, Answer answer) { }
     private record Request(long ticket,long submittedAt,Work work) { }
@@ -140,8 +142,11 @@ public final class NpcDecisionPlanner {
             answer=new Selected(selector.preview(select.observation(),HumanEngagement.GUARD_ZOMBIES,select.settings()));
         } else {
             var route=(Route)request.work();
-            answer=new Planned(route.partial()?DestinationRoutePlanner.planLeg(route.grid(),route.start(),route.goal())
-                :DestinationRoutePlanner.plan(route.grid(),route.start(),route.goal()));
+            var search=DestinationRoutePlanner.search(route.grid(),route.start(),route.goal(),route.partial());
+            if (search.route().isEmpty() && route.captureLimited()
+                && search.outcome()==DestinationRoutePlanner.Outcome.BLOCKED)
+                search=new DestinationRoutePlanner.Search(List.of(),DestinationRoutePlanner.Outcome.CAPTURE_LIMIT);
+            answer=new Planned(search);
         }
         return new Result(request.ticket(),request.submittedAt(),answer);
     }

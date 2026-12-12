@@ -26,7 +26,6 @@ import zombie.characters.IsoPlayer;
 import zombie.characters.NetworkPlayerAI;
 import zombie.core.network.ByteBufferReader;
 import zombie.core.raknet.UdpConnection;
-import zombie.core.random.RandStandard;
 import zombie.network.GameClient;
 import zombie.network.PacketTypes.PacketType;
 import zombie.network.fields.character.Prediction;
@@ -57,7 +56,6 @@ public class LocalPlayerUpdateHookTest {
 
     public static final class FixtureMain {
         public static void main(String[] args) throws Exception {
-            RandStandard.INSTANCE.init();
             var parent = FixtureMain.class.getClassLoader();
             var module = new SteamPeerModule();
             module.initialize();

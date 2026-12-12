@@ -1,10 +1,9 @@
 # Experimental chunk object mutations
 
 This is the capture and PostgreSQL write phase of chunk object persistence.
-Enable with `-Dapocbr.experimental.chunkObjectMutations.enabled=true` alongside
-experimental PostgreSQL chunks. The flag defaults off. Startup checks the
-engine role's access to the V2 table. The existing migration owner applies
-`V2__chunk_object_mutations.sql` through the same agent migration runner.
+It starts with `-Dapocbr.experimental.postgresChunks.enabled=true`. Startup
+checks the engine role's access to the object mutation table. The manager
+provisions it in V63. The optional engine migration runner uses its V2.
 
 ## Capture and worker
 

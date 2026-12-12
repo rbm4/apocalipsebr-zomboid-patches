@@ -35,12 +35,8 @@ public final class ModUpdateRestartNotifier {
             System.out.println("[ApocBR-Agent] Mod-update restart notifier disabled.");
             return;
         }
-        String token = AgentConfiguration.systemProperty(AgentConfiguration.RESTART_API_KEY_PROPERTY);
-        if (token == null) token = AgentConfiguration.environmentVariable(
-            AgentConfiguration.RESTART_API_KEY_ENVIRONMENT
-        );
-        if (token == null) token = AgentConfiguration.systemProperty(AgentConfiguration.BRIDGE_SERVER_KEY_PROPERTY);
-        if (token == null) {
+        String token = AgentConfiguration.apiKey();
+        if (token.isBlank()) {
             System.err.println("[ApocBR-Agent] Mod-update restart notifier disabled: configure restart URL and API key.");
             return;
         }

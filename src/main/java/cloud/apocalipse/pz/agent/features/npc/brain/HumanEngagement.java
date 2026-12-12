@@ -25,11 +25,10 @@ public final class HumanEngagement {
     @FunctionalInterface public interface Policy {
         Choice evaluate(HumanObservation observation,Contact contact,Settings settings);
     }
-    /** Initial doctrine: no player aggression, no fight/flight scoring, home-building zombies only. */
+    /** Ordinary engagement considers visible zombies wherever the NPC can perceive them. */
     public static final Policy GUARD_ZOMBIES=(observation,contact,settings)->{
         if(observation.state().dead()||observation.state().injuries().immobile()||observation.state().injuries().downed()
-            ||contact.identity().kind()!=Kind.ZOMBIE||!observation.territory().actorInside()
-            ||!observation.territory().contains(contact.identity()))return Choice.IGNORE;
+            ||contact.identity().kind()!=Kind.ZOMBIE)return Choice.IGNORE;
         var frame=observation.senses();
         long age=observation.nowNanos()-frame.sampledAtNanos();
         if(frame.sampled()&&age>=0&&age<=settings.maxSampleAgeNanos()&&frame.zombies()!=Coverage.UNAVAILABLE&&contact.visible())return Choice.ENGAGE;

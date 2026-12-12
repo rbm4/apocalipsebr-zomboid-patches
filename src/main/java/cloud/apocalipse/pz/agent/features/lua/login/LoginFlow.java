@@ -53,7 +53,7 @@ final class LoginFlow {
 
     private void processServerDatabase(PacketTypes.PacketType packetType, UdpConnection connection) {
         ConnectionManager.log("receive-packet", "login", connection);
-        String serverVersion = Core.getInstance().getGameAndBuildVersion();
+        String serverVersion = Core.getInstance().getVersionNumber();
         if (!this.clientVersion.equals(serverVersion)) {
             if (steamTokenLogin()) SteamLoginDiagnostics.log(connection, "preflight", "CLIENT_VERSION_MISMATCH");
             LoggerManager.getLogger("user")

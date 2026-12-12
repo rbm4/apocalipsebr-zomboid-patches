@@ -7,10 +7,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import zombie.core.network.ByteBufferReader;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.raknet.UdpEngine;
-import zombie.core.random.RandStandard;
 import zombie.debug.DebugLog;
 import zombie.debug.DebugType;
 import zombie.debug.LogSeverity;
@@ -34,13 +34,12 @@ public final class NetworkDiagnosticsOriginalMain {
                 "Expected original game class: " + type);
         }
 
-        RandStandard.INSTANCE.init();
         DebugType.Multiplayer.setLogSeverity(LogSeverity.General);
+        DebugType.Packet.setLogSeverity(LogSeverity.General);
         GameServer.server = true;
         var equip = new RecordingEquip();
         var connection = new UdpConnection(null, 27L, 0) {
             @Override public INetworkPacket getPacket(PacketType type) { return equip; }
-            @Override public boolean isLimitExceeded(PacketType type) { return false; }
             @Override public String getUserName() { return "network-diagnostics-fixture"; }
         };
         connection.isCoopHost = true;
@@ -119,6 +118,7 @@ public final class NetworkDiagnosticsOriginalMain {
         var data = new ZomboidNetData();
         data.connection = connection.getConnectedGUID();
         data.type = PacketType.Equip;
+        data.time = TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
         data.buffer.bb.putShort((short) 16).putInt(1461111964).putInt(1461111964).flip();
         return data;
     }

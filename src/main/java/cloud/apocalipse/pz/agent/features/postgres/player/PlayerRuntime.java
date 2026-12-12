@@ -64,7 +64,7 @@ public final class PlayerRuntime {
         Object bytes = get(data, "buffer");
         if (bytes != null) PayloadProvenance.remember(bytes, new PayloadProvenance.Metadata(serverEncoded ? DictionaryRuntime.localEncoding() : null, number(get(data, "worldVersion"))));
         var metadata = PayloadProvenance.metadata(bytes);
-        NATIVE.put(data, new PlayerNativeSave(Core.gameSaveWorld, (String) get(data, "username"), (String) get(data, "steamid"),
+        NATIVE.put(data, new PlayerNativeSave(Core.gameSaveWorld(), (String) get(data, "username"), (String) get(data, "steamid"),
             number(get(data, "playerIndex")), (String) get(data, "playerName"), ((Number) get(data, "x")).floatValue(), ((Number) get(data, "y")).floatValue(),
             ((Number) get(data, "z")).floatValue(), number(get(data, "worldVersion")), (boolean) get(data, "isDead"), (String) get(data, "splitUsername"),
             coop(), (byte[]) bytes, metadata == null ? null : metadata.origin()));
@@ -83,7 +83,7 @@ public final class PlayerRuntime {
         // Native clients request slot four to terminate a full four-character profile scan.
         if(slot<0||slot>=4){var reply=new LoadPlayerProfilePacket();set(reply,"playerIndex",(byte)slot);set(reply,"isExist",false);var output=connection.startPacket();PacketTypes.PacketType.LoadPlayerProfile.doPacket(output);reply.write(output);PacketTypes.PacketType.LoadPlayerProfile.send(connection);return;}
         if (!admitted(connection)) return;
-        String world = Core.gameSaveWorld, identity = identity(connection), username = connection.getUserName(); boolean coop = coop();
+        String world = Core.gameSaveWorld(), identity = identity(connection), username = connection.getUserName(); boolean coop = coop();
         ApocBRAsyncLogin.submit(connection, "player-profile:" + slot, username, () -> {
             if (coop) convert(username, identity, world);
             return read(world, identity, slot, coop);
@@ -120,11 +120,12 @@ public final class PlayerRuntime {
         }
         if (!(transport instanceof UdpConnection connection)) { ApocBRLoginGuard.deny((IConnection) transport); return true; }
         var reader = (ByteBufferReader) input;
-        if (reader.remaining() < 3 || reader.remaining() > PlayerLimits.SOURCE_BYTES) { ApocBRLoginGuard.deny(connection); return true; }
+        // 42.23's ConnectPacket writes one byte each for the slot and range.
+        if (reader.remaining() < 2 || reader.remaining() > PlayerLimits.SOURCE_BYTES) { ApocBRLoginGuard.deny(connection); return true; }
         var bytes = ByteBuffer.allocate(reader.remaining()); bytes.put(reader.bb.duplicate()).flip(); int slot = bytes.get(0);
         if (!ready(connection, slot)) return true;
         if (SteamUtils.isSteamModeEnabled() && !GameServer.coop && connection.getSteamId() <= 0) { ApocBRLoginGuard.deny(connection); return true; }
-        String world = Core.gameSaveWorld, identity = identity(connection); boolean coop = coop();
+        String world = Core.gameSaveWorld(), identity = identity(connection); boolean coop = coop();
         IsoPlayer created = PlayerCreation.take(connection, slot);
         if (created != null) { accept(connection, slot, identity, username, bytes, created, initialWorld); return true; }
         ApocBRAsyncLogin.submit(connection, "player-connect:" + slot, username, () -> read(world, identity, slot, coop), profile -> {
@@ -226,7 +227,7 @@ public final class PlayerRuntime {
     }
     public static void convertNative(String username, String steamid) {
         if (!ApocBRAsyncLogin.isWorker()) throw new IllegalStateException("Player identity conversion requires a JDBC worker");
-        try { convert(username, steamid, Core.gameSaveWorld); } catch (java.sql.SQLException failure) { throw new IllegalStateException("Player co-op conversion failed"); }
+        try { convert(username, steamid, Core.gameSaveWorld()); } catch (java.sql.SQLException failure) { throw new IllegalStateException("Player co-op conversion failed"); }
     }
     private PlayerRuntime() { }
 }

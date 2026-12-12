@@ -25,21 +25,29 @@ public final class HumanWeaponCombat implements Execution {
     private final HumanCombatInventory inventory;
     private final Operations operations;
     private final Mode mode;
+    private final CombatRating rating;
     private final DoubleSupplier random;
     private Phase phase=Phase.SELECT;
     private HumanCombatInventory.Weapon weapon;
     private long deadline,attackId,movementUnlock;
     private Result result=new Result(Status.RUNNING,Reason.NONE);
     public HumanWeaponCombat(HumanCombatInventory inventory,Operations operations,Mode mode){
-        this(inventory,operations,mode,()->ThreadLocalRandom.current().nextDouble());
+        this(inventory,operations,mode,CombatRating.DEFAULT);
+    }
+    public HumanWeaponCombat(HumanCombatInventory inventory,Operations operations,Mode mode,CombatRating rating){
+        this(inventory,operations,mode,rating,()->ThreadLocalRandom.current().nextDouble());
     }
     public HumanWeaponCombat(HumanCombatInventory inventory,Operations operations,Mode mode,DoubleSupplier random){
+        this(inventory,operations,mode,CombatRating.DEFAULT,random);
+    }
+    public HumanWeaponCombat(HumanCombatInventory inventory,Operations operations,Mode mode,CombatRating rating,DoubleSupplier random){
+        this.rating=Objects.requireNonNull(rating);
         this.inventory=Objects.requireNonNull(inventory);this.operations=Objects.requireNonNull(operations);this.mode=Objects.requireNonNull(mode);this.random=Objects.requireNonNull(random);
     }
     private long varied(long base){return Math.max(100_000_000L,(long)(base*(.8+.4*Math.clamp(random.getAsDouble(),0,1))));}
     public Phase phase(){return phase;}
     private HumanCombatInventory.Weapon select(){
-        var available=inventory.weapons().stream().filter(HumanCombatInventory.Weapon::usable).toList();
+        var available=inventory.weapons().stream().filter(w->w.usable()&&(w.ranged()||rating.meleeEnabled())).toList();
         var melee=available.stream().filter(w->!w.ranged()).findFirst().orElse(null);
         var ranged=available.stream().filter(w->w.ranged()&&(w.rounds()>0||w.reserve()>0)).findFirst().orElse(null);
         return switch(mode){case MELEE->melee;case RANGED->ranged;case AUTO->operations.distance()>3&&ranged!=null?ranged:melee!=null?melee:ranged;};
@@ -50,7 +58,7 @@ public final class HumanWeaponCombat implements Execution {
         if(phase==Phase.SELECT){
             weapon=select();if(weapon==null)return finish(Status.FAILED,Reason.NO_WEAPON);
             if(!inventory.equip(weapon.itemId()))return finish(Status.FAILED,Reason.NO_WEAPON);
-            operations.stop();operations.aim(true);phase=Phase.EQUIP;deadline=now+250_000_000L;return result;
+            operations.stop();operations.aim(true);phase=Phase.EQUIP;deadline=now+rating.duration(250_000_000L,100_000_000L);return result;
         }
         var current=inventory.weapons().stream().filter(w->w.itemId()==weapon.itemId()&&w.usable()).findFirst().orElse(null);
         if(current==null){operations.stop();operations.aim(false);phase=Phase.SELECT;return result;}
@@ -78,7 +86,7 @@ public final class HumanWeaponCombat implements Execution {
             var status=operations.approach(weapon,now);
             if(status==HumanActuator.MotionStatus.FAILED)return finish(Status.FAILED,Reason.UNREACHABLE);
             if(status==HumanActuator.MotionStatus.RUNNING&&(!operations.canAttackMoving()||operations.distance()>weapon.reach()||!operations.clearAttackLine(weapon)))return result;
-            if(status!=HumanActuator.MotionStatus.RUNNING)operations.stop();operations.face();operations.aim(true);phase=Phase.WINDUP;deadline=now+varied(weapon.windupNanos());return result;
+            if(status!=HumanActuator.MotionStatus.RUNNING)operations.stop();operations.face();operations.aim(true);phase=Phase.WINDUP;deadline=now+rating.duration(varied(weapon.windupNanos()),weapon.ranged()?320_000_000L:240_000_000L);return result;
         }
         if(phase==Phase.WINDUP){
             if(operations.reposition(weapon,now,false)&&!operations.canAttackMoving()){phase=Phase.APPROACH;return result;}
@@ -86,7 +94,7 @@ public final class HumanWeaponCombat implements Execution {
             if(operations.distance()>weapon.reach()||!operations.clearAttackLine(weapon)){phase=Phase.APPROACH;return result;}
             if(now<deadline)return result;
             // Enter recovery BEFORE side effects. Polling/cancellation cannot replay a committed strike.
-            phase=Phase.RECOVER;deadline=now+varied(weapon.recoveryNanos());movementUnlock=now+350_000_000L;long strike=++attackId;
+            phase=Phase.RECOVER;deadline=now+rating.duration(varied(weapon.recoveryNanos()),weapon.ranged()?280_000_000L:320_000_000L);movementUnlock=now+rating.attackFollowThroughNanos();long strike=++attackId;
             if(weapon.ranged()&&!inventory.spendRound(weapon.itemId())){phase=Phase.APPROACH;return result;}
             if(!operations.commit(weapon,strike,now))return finish(Status.FAILED,Reason.BACKEND_FAILURE);
             if(operations.defeated())return finish(Status.COMPLETED,Reason.NONE);

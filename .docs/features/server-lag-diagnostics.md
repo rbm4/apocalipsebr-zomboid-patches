@@ -21,7 +21,9 @@ timeouts after two minutes, and shutdown remove the callback and release any
 live query handle. If the Steam thread holds the lock during JVM shutdown, the
 hook leaves cleanup to that thread so shutdown can proceed. Set
 `-Dapocbr.workshop.asyncCheck.enabled=false` to restore the vanilla check path.
-Restart delivery retains its own configuration.
+Telemetry and Workshop restart requests authenticate with the shared
+`-Dapocbr.apiKey` server credential. Their endpoints and restart enable flag
+are configured separately.
 
 ## Reading a slow tick
 

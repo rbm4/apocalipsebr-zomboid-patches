@@ -59,14 +59,36 @@ public final class PostgresConnections implements AutoCloseable {
         return borrow(false, ForegroundDatabase.active(), transactionIsolation);
     }
 
-    /** LISTEN owns a physical session outside the bounded query pool, including poolSize=1. */
-    Connection openDictionaryListener() throws SQLException {
-        if (closed) throw new SQLException("PostgreSQL pool is closed", "08003");
-        DataSource physical = source instanceof HikariDataSource pool ? pool.getDataSource() : source;
+    /** The NPC advisory lock belongs to this physical session until it closes. */
+    Connection openNpcScopeSession() throws SQLException {
         Connection connection = null;
         try {
-            connection = physical.getConnection();
-            if (closed) throw new SQLException("PostgreSQL pool is closed", "08003");
+            connection = connectPhysical();
+            connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            connection.setSchema("public");
+            connection.setAutoCommit(false);
+            return connection;
+        } catch (SQLException failure) {
+            if (connection != null) try { connection.close(); } catch (SQLException ignored) { }
+            throw PostgresErrors.sanitized("NPC scope session acquisition", failure);
+        }
+    }
+
+    /** Each qualified chunk SELECT owns its statement snapshot. */
+    Connection borrowQualifiedRead() throws SQLException {
+        return borrow(true, false, null, false);
+    }
+
+    /** Native chunk writes use explicit per-chunk transactions and qualified SQL. */
+    Connection borrowQualifiedWrite() throws SQLException {
+        return borrow(false, false, null, false);
+    }
+
+    /** LISTEN owns a physical session outside the bounded query pool, including poolSize=1. */
+    Connection openDictionaryListener() throws SQLException {
+        Connection connection = null;
+        try {
+            connection = connectPhysical();
             connection.setAutoCommit(true);
             connection.setNetworkTimeout(Runnable::run, 10_000);
             return connection;
@@ -74,6 +96,15 @@ public final class PostgresConnections implements AutoCloseable {
             if (connection != null) try { connection.close(); } catch (SQLException ignored) { }
             throw PostgresErrors.sanitized("dictionary listener acquisition", failure);
         }
+    }
+
+    private Connection connectPhysical() throws SQLException {
+        if (closed) throw new SQLException("PostgreSQL pool is closed", "08003");
+        DataSource physical = source instanceof HikariDataSource pool ? pool.getDataSource() : source;
+        Connection connection = physical.getConnection();
+        if (!closed) return connection;
+        try { connection.close(); } catch (SQLException ignored) { }
+        throw new SQLException("PostgreSQL pool is closed", "08003");
     }
 
     Connection borrowAccount() throws SQLException {
@@ -87,6 +118,11 @@ public final class PostgresConnections implements AutoCloseable {
     }
 
     private Connection borrow(boolean autoCommit, boolean foreground, Integer transactionIsolation) throws SQLException {
+        return borrow(autoCommit, foreground, transactionIsolation, true);
+    }
+
+    private Connection borrow(boolean autoCommit, boolean foreground, Integer transactionIsolation, boolean setPublicSchema)
+            throws SQLException {
         if (closed) throw new SQLException("PostgreSQL pool is closed", "08003");
         Connection connection = null;
         try {
@@ -97,7 +133,7 @@ public final class PostgresConnections implements AutoCloseable {
             if (foreground) connection = ForegroundDatabase.wrap(connection);
             connection.setAutoCommit(autoCommit);
             if (transactionIsolation != null) connection.setTransactionIsolation(transactionIsolation);
-            connection.setSchema("public");
+            if (setPublicSchema) connection.setSchema("public");
             return connection;
         } catch (SQLException failure) {
             if (connection != null) try { connection.close(); } catch (SQLException ignored) { }

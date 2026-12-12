@@ -16,6 +16,7 @@ import java.util.jar.JarOutputStream;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
+import javax.tools.ToolProvider;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.dynamic.ClassFileLocator;
 import net.bytebuddy.jar.asm.*;
@@ -90,7 +91,18 @@ public class LagDiagnosticsHookTest {
 
     private Path workshopFixtureClasses() throws Exception {
         // Its Steam doubles share a package with these value types from the signed game JAR.
-        // Copy just these entries unsigned into the disposable fixture classpath.
+        // The Workshop-only logger also avoids initializing 42.23's original packet types
+        // in the same package as the fixture's unsigned GameServer double.
+        Path logger = directory.resolve("DebugType.java");
+        Files.writeString(logger, """
+            package zombie.debug;
+            public enum DebugType {
+                Mod;
+                public void println(String message) { System.out.println(message); }
+            }
+            """);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+            "-proc:none", "-d", directory.toString(), logger.toString()));
         Path fixture = directory.resolve("unsigned-workshop-values.jar");
         try (var source = new JarFile(originalJar().toFile());
              var output = new JarOutputStream(Files.newOutputStream(fixture))) {
@@ -102,6 +114,10 @@ public class LagDiagnosticsHookTest {
                 }
                 output.closeEntry();
             }
+            String loggerClass = "zombie/debug/DebugType.class";
+            output.putNextEntry(new JarEntry(loggerClass));
+            Files.copy(directory.resolve(loggerClass), output);
+            output.closeEntry();
         }
         return fixture;
     }

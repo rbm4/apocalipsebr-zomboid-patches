@@ -3,11 +3,12 @@
 A Byte Buddy Java agent for the ApocalipseBR Project Zomboid Build 42 dedicated
 server. It adds server diagnostics, performance changes, hotfixes, and gameplay
 and persistence integrations by transforming selected game classes as the JVM
-loads them. The root Maven project builds a shaded agent for the original
-**Project Zomboid 42.22.2** game JAR.
+loads them. Maven builds, tests, and packages the shaded agent against the
+original **Project Zomboid 42.23.0-RC1** game JAR.
 
 Start with the [documentation index](.docs/README.md) for architecture, feature
-configuration, migration status, and validation reports.
+configuration, migration status, and validation reports. [AGENTS.md](AGENTS.md)
+covers contribution rules, including [memory allocation on hot paths](AGENTS.md#memory-allocation-on-hot-paths).
 
 ## How the agent works
 
@@ -29,6 +30,16 @@ Set `-Dapocbr.profile=local` to apply the
 telemetry and restart base URLs at localhost. Feature guides describe activation
 flags and service prerequisites.
 
+Set `-Dapocbr.apiKey=<credential>` on the dedicated-server JVM to authenticate
+telemetry, Workshop restart requests, the server Lua API bridge, radio delivery,
+and Steam login redemption. The credential must be accepted by each enabled
+endpoint. Replace the old `apocbr.telemetry.apiKey`, `apocbr.restart.apiKey`,
+`apocbr.bridge.apiKey`, `apocbr.steamLogin.apiKey`, and
+`apocbr.bridge.serverKey` credential settings and their environment overrides
+`APOCBR_TELEMETRY_API_KEY`, `PZMANAGER_MOD_UPDATE_TOKEN`, and
+`APOCBR_BRIDGE_API_KEY`. For radio capture or delivery, set the public event
+identifier with `-Dapocbr.bridge.radioServerKey=<server-identifier>`.
+
 ## What's in the agent
 
 | Area | Implemented scope |
@@ -45,7 +56,7 @@ which have been exercised, and what remains open for live-server acceptance.
 ## Build and run
 
 Use **JDK 25**, **Maven**, and a local copy of the original
-`projectzomboid.jar` for build 42.22.2. Run the following from the repository
+`projectzomboid.jar` for build 42.23.0-RC1. Run the following from the repository
 root with the absolute path to your archive.
 
 ```sh
@@ -54,12 +65,30 @@ mvn "-Dpz.game.jar=/absolute/path/to/projectzomboid.jar" clean package
 
 The platform defaults are
 `Z:/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid.jar` on Windows
-and `/opt/pzserver/java/projectzomboid.jar` on Linux. Pass `pz.game.jar`
-explicitly so tests that read the JVM property pick up the same archive.
+and `/opt/pzserver/java/projectzomboid.jar` on Linux. Maven uses the selected
+archive for compilation and tests.
+
+Run `mvn generate-sources` to refresh the vanilla Java references before a
+version upgrade. The same step runs automatically before compilation. Vineflower
+uses the JAR on Maven's classpath and writes the `zombie` package to
+`decompiled/vineflower-<version>-<jar-sha256>/`. The cache survives `mvn clean`,
+and replacing the JAR at the same path generates a new snapshot. Set
+`-Dpz.decompile.heap=6g`, for example, to increase the default 4 GiB heap. The
+generated Java files are for browsing and comparison. The original JAR
+supplies the game bytecode.
+
+VS Code imports the root Maven project and its dependencies from `pom.xml`.
+Use JDK 25 in your development environment. **Agent: resolve Maven classpath**
+runs source generation and writes Maven's resolved dependency classpath to
+`target/maven-classpath.txt`. **Agent: check compilation** runs
+`mvn clean test-compile` to rebuild application and test classes after a JAR
+update. Save any evidence under `target/` before running the clean build.
 
 Maven writes the shaded agent to `target/apocbr-agent.jar`. It bundles the
 agent dependencies and leaves the game JAR external. Put the `-javaagent`
 argument before the server main class in your dedicated-server launch command.
+Preserve benchmark and integration evidence under `target/` before running
+`mvn clean`.
 
 ```text
 -javaagent:/absolute/path/to/apocbr-agent.jar
@@ -92,8 +121,15 @@ for the original-JAR launch setup.
   `target/server-integration/`. Routine `test` and `package` runs need only
   the original archive and use no dedicated-server process.
 
-The manually triggered [GitHub Actions workflow](.github/workflows/server-integration.yml)
-runs the Linux suite against the expected Steam build and original JAR digest.
+The [GitHub Actions workflow](.github/workflows/server-integration.yml) runs
+on pushes to `master` and supports manual dispatch. It runs the Linux suite
+against the expected Steam build and original JAR digest.
+
+For allocation-sensitive changes, compare equivalent workloads and verify
+the same feature results. Report thread and JVM allocation separately from
+retained heap and GC. The [player allocation scenarios](.docs/validation/server-integration.md#sustained-player-allocation)
+show how to collect comparable counters and JFR evidence with the isolated
+server.
 
 Read the [validation guide](.docs/validation/README.md) for the evidence expected
 for a port and the [integration guide](.docs/validation/server-integration.md)
@@ -105,18 +141,16 @@ limits.
 | Path | Purpose |
 | --- | --- |
 | [`pom.xml`](pom.xml) | Java 25 Maven build, agent shading, and integration profile |
+| `decompiled/` | Local vanilla Java references generated from the selected game JAR |
 | [`src/main/java/`](src/main/java/) | Agent entry point, module registry, hooks, and feature code |
 | [`src/main/resources/`](src/main/resources/) | Runtime defaults and bundled SQL resources |
 | [`src/test/`](src/test/) | JUnit tests, game doubles, and the isolated server harness |
 | [`.docs/`](.docs/README.md) | Active architecture, feature, migration, and validation guides |
-| [`42.22.2/`](42.22.2/docs/README.md) and [`42.22.2-client/`](42.22.2-client/) | Legacy patches, same-build vanilla references where available, and historical deployment material |
 
-The root Maven project is the destination for feature work. To port a legacy
-behavior, compare the matching `decompiled/` and `src/` sources, implement the
-required vanilla hooks in a registered module, and declare each installation
-contract with `hookChecks()`. Use [AGENTS.md](AGENTS.md) and the
-[feature migration template](.docs/migrations/feature-template.md) to document
-the scope, evidence, and open runtime checks.
+Register new game-integrated features as agent modules, declare their
+installation checks with `hookChecks()`, and verify that the original game
+entry points reach the feature code. See [AGENTS.md](AGENTS.md) for the
+development and validation rules.
 
 Maintained for the Brazilian Project Zomboid multiplayer community
 [Apocalipse \[BR\]](https://apocalipse.cloud).

@@ -17,8 +17,6 @@ import zombie.Lua.LuaManager;
 import zombie.ZomboidFileSystem;
 import zombie.characters.IsoGameCharacter;
 import zombie.characters.IsoPlayer;
-import zombie.core.random.RandLua;
-import zombie.core.random.RandStandard;
 import zombie.iso.IsoWorld;
 import zombie.network.GameServer;
 
@@ -28,8 +26,6 @@ public final class LuaEntityOriginalSmokeMain {
         if (!LuaManager.class.getProtectionDomain().getCodeSource().getLocation().toString()
                 .endsWith("projectzomboid.jar"))
             throw new AssertionError("Original LuaManager required");
-        RandStandard.INSTANCE.init();
-        RandLua.INSTANCE.init();
         ZomboidFileSystem.instance.setCacheDir(args[0]);
         ZomboidFileSystem.instance.init();
         GameServer.class.getField("mainThread").set(null, Thread.currentThread());

@@ -1,5 +1,14 @@
 package cloud.apocalipse.pz.agent.features.npc.zombies;
 
+import zombie.ai.states.StaggerBackState;
+import zombie.ai.states.ThumpState;
+import zombie.ai.states.ZombieFallDownState;
+import zombie.ai.states.ZombieGetUpState;
+import zombie.ai.states.ZombieHitReactionState;
+import zombie.ai.states.ZombieOnGroundState;
+import zombie.ai.states.ZombieRagdollOnGroundState;
+import zombie.ai.states.ZombieSittingState;
+
 import java.util.List;
 import cloud.apocalipse.pz.agent.features.npc.HumanLog;
 import cloud.apocalipse.pz.agent.features.npc.zombies.ZombieVictimPort.Victim;
@@ -50,7 +59,31 @@ final class ServerZombieNativeAdapter {
         || zombie.getCurrentSquare()!=null && zombie.getCurrentSquare().HasStairs();}
     boolean valid(){return zombie.onlineId==onlineId && zombie.getID()==instanceId && !zombie.isDead()
         && ServerMap.instance.zombieMap.get(onlineId)==zombie && zombie.getCurrentSquare()!=null;}
-    boolean interrupted(){
+    boolean weaponReaction() {
+        if (!canRetainNativeState()) return false;
+        var state = zombie.getCurrentState();
+        return zombie.isStaggerBack() || zombie.isKnockedDown()
+            || state == ZombieHitReactionState.instance() || state == StaggerBackState.instance()
+            || state == ZombieFallDownState.instance() || state == ZombieOnGroundState.instance()
+            || state == ZombieRagdollOnGroundState.instance() || state == ZombieGetUpState.instance();
+    }
+    String continueEncounterState(Victim victim) {
+        if (!canRetainNativeState()) return null;
+        var state = zombie.getCurrentState();
+        if (state == ZombieSittingState.instance()) {
+            // Vanilla's seated get-up requires movement intent and a target.
+            target(victim);
+            zombie.setMoving(true);
+            return "sitting";
+        }
+        // Let ThumpState finish the obstacle interaction before issuing another path.
+        return state == ThumpState.instance() ? "thump" : null;
+    }
+    private boolean canRetainNativeState() {
+        return !zombie.isCrawling() && !zombie.isReanimatedForGrappleOnly() && !zombie.isUseless()
+            && !zombie.isFakeDead() && !zombie.isBeingGrappled() && !zombie.isGrappling();
+    }
+    boolean interrupted(boolean nativeSimulation){
         if(zombie.isCrawling() || zombie.isReanimatedForGrappleOnly() || zombie.isUseless() || !zombie.isCanWalk()
             || zombie.isKnockedDown() || zombie.isOnFloor() || zombie.isRagdoll() || zombie.isStaggerBack()
             || zombie.isFakeDead() || zombie.isBeingGrappled() || zombie.isGrappling())return true;
@@ -62,7 +95,8 @@ final class ServerZombieNativeAdapter {
         return !(state.equals("ZombieIdleState") || state.equals("GenericDefaultState")
             || state.equals("ZombieTurnAlerted")
             || state.equals("WalkTowardNetworkState") || state.equals("WalkTowardState")
-            || state.equals("LungeNetworkState") || state.equals("LungeState") || state.equals("PathFindState"));
+            || state.equals("LungeNetworkState") || state.equals("LungeState") || state.equals("PathFindState")
+            || nativeSimulation && (state.equals("AttackState") || state.equals("ZombieFaceTargetState")));
     }
     double distance(Victim v){return Math.hypot(x()-v.x(),y()-v.y());}
     boolean immediate(Victim v){return distance(v)<=4.5 && visible(v);}
@@ -86,8 +120,8 @@ final class ServerZombieNativeAdapter {
             (int)Math.floor(v.x()),(int)Math.floor(v.y()),v.z(),false);
         return line!=LosUtil.TestResults.Blocked && line!=LosUtil.TestResults.ClearThroughClosedDoor;
     }
-    boolean contact(Victim v){
-        if(zombie.isNoTeeth() || z()!=v.z() || distance(v)>.72 || !visible(v))return false;
+    boolean contact(Victim v,double range){
+        if(zombie.isNoTeeth() || z()!=v.z() || distance(v)>range || !visible(v))return false;
         var from=square((int)Math.floor(x()),(int)Math.floor(y()));
         var to=square((int)Math.floor(v.x()),(int)Math.floor(v.y()));
         return from!=null && to!=null && !from.isSomethingTo(to) && !to.isSomethingTo(from)
@@ -98,7 +132,7 @@ final class ServerZombieNativeAdapter {
         return PolygonalMap2.instance.lineClearCollide(x,y,tx,ty,z(),null,false,true);
     }
     boolean route(Victim v){
-        if(!blocked(x(),y(),v.x(),v.y())){navigation.cancel();route=List.of();waypoint=0;return true;}
+        if(distance(v)<=ServerZombieSession.LOCAL_PURSUIT_RANGE&&!blocked(x(),y(),v.x(),v.y())){navigation.cancel();route=List.of();waypoint=0;return true;}
         if(routeDirty || !route.isEmpty() && waypoint>=route.size()){
             navigation.cancel();route=List.of();waypoint=0;routeDirty=false;
         }
@@ -113,7 +147,8 @@ final class ServerZombieNativeAdapter {
             // its root; never round fractional polygon waypoints to tile centres.
             if(route.size()>1)waypoint=1;
         }
-        if(route.isEmpty() && (navigation.pending() || blocked(x(),y(),v.x(),v.y())))return false;
+        boolean distant=distance(v)>ServerZombieSession.LOCAL_PURSUIT_RANGE;
+        if(route.isEmpty() && (navigation.pending() || distant || blocked(x(),y(),v.x(),v.y())))return false;
         // Native blunge starts within 3.5 tiles on a clear direct segment. Detours
         // retain the walking gait; collision and attack contact checks still win.
         lunging=ServerZombiePace.measured(zombie) && waypoint>=route.size()
@@ -128,6 +163,7 @@ final class ServerZombieNativeAdapter {
         for(int work=0;remaining>.00001F && work<32;work++){
             while(waypoint<route.size() && Math.hypot(route.get(waypoint).x()-x(),route.get(waypoint).y()-y())<.001)waypoint++;
             boolean following=waypoint<route.size();
+            if(!following&&distant)break;
             float tx=following?route.get(waypoint).x():v.x(),ty=following?route.get(waypoint).y():v.y();
             double dx=tx-x(),dy=ty-y(),length=Math.hypot(dx,dy);
             float distance=(float)Math.max(0,length-(following?0:.65F));

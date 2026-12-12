@@ -1,12 +1,4 @@
 {
-    "java.jdt.ls.java.home": "Z:/git/Github/apocalipsebr-zomboid-patches/jdk",
-    "java.configuration.runtimes": [
-        {
-            "name": "JavaSE-25",
-            "path": "Z:/git/Github/apocalipsebr-zomboid-patches/jdk",
-            "default": true
-        }
-    ],
     "java.server.launchMode": "Standard",
     "java.import.maven.enabled": true,
     "java.configuration.updateBuildConfiguration": "automatic",
@@ -15,7 +7,7 @@
         "**/.metadata/**",
         "**/archetype-resources/**",
         "**/META-INF/maven/**",
-        "**/42.*/**",
+        "**/decompiled/**",
         "**/jdk/**",
         "**/target/**",
         "**/backups/**",
@@ -24,16 +16,10 @@
     "java.project.resourceFilters": [
         "node_modules",
         "\\.git",
-        "\\d+\\.\\d+\\.\\d+(?:-client)?",
+        "^decompiled$",
         "jdk",
         "backups",
         "artifacts"
-    ],
-    "maven.terminal.customEnv": [
-        {
-            "environmentVariable": "JAVA_HOME",
-            "value": "Z:/git/Github/apocalipsebr-zomboid-patches/jdk"
-        }
     ],
     "java.dependency.packagePresentation": "hierarchical",
     "java.compile.nullAnalysis.mode": "disabled"

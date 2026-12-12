@@ -35,7 +35,7 @@ public final class PlayerCreation {
         Entry(UdpConnection connection,int slot,IsoPlayer previous,Runnable create,Runnable cleanup,long now) {
             this.connection=connection;this.slot=slot;this.create=create;this.cleanup=cleanup;
             this.previous=previous;
-            guid=connection.getConnectedGUID();world=Core.gameSaveWorld;
+            guid=connection.getConnectedGUID();world=Core.gameSaveWorld();
             coop=GameServer.coop&&SteamUtils.isSteamModeEnabled();identity=identity(connection,coop);
             expires=now+Math.max(1000,Math.min(120_000,AgentConfiguration.playerCreationTimeoutMillis()))*1_000_000L;
         }
@@ -118,7 +118,7 @@ public final class PlayerCreation {
         IsoPlayer occupant=entry.connection.getPlayerAt(entry.slot);
         return entry.connection.getConnectedGUID()==entry.guid&&!GameServer.isDelayedDisconnect(entry.connection)
             &&(occupant==null||occupant==entry.previous&&occupant.isDead())
-            &&GameServer.udpEngine.connections.contains(entry.connection)&&Objects.equals(Core.gameSaveWorld,entry.world)
+            &&GameServer.udpEngine.connections.contains(entry.connection)&&Objects.equals(Core.gameSaveWorld(),entry.world)
             &&entry.coop==(GameServer.coop&&SteamUtils.isSteamModeEnabled())
             &&Objects.equals(entry.identity,identity(entry.connection,entry.coop));
     }

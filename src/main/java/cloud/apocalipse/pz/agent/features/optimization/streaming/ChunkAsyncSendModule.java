@@ -17,6 +17,7 @@ import net.bytebuddy.implementation.bytecode.assign.Assigner;
 import net.bytebuddy.jar.asm.MethodVisitor;
 import zombie.core.raknet.UdpConnection;
 import zombie.network.PacketTypes.PacketType;
+import zombie.network.packets.NotRequiredInZipPacket.Result;
 
 import static net.bytebuddy.jar.asm.Opcodes.*;
 import static net.bytebuddy.matcher.ElementMatchers.*;
@@ -29,6 +30,7 @@ public final class ChunkAsyncSendModule implements AgentModule {
     private static final String SERVER_TYPE = "Lzombie/network/PlayerDownloadServer;";
     private static final String CHUNK_REQUEST = "Lzombie/network/ClientChunkRequest;";
     private static final String PACKET_TYPE = "Lzombie/network/PacketTypes$PacketType;";
+    private static final String STATUS_RESULT = "zombie/network/packets/NotRequiredInZipPacket$Result";
     private static final String NOT_READY = "(Lzombie/network/IConnection;" + PACKET_TYPE + "[Ljava/lang/Object;)V";
     private static final String ADD_PENDING = "(Lzombie/network/PlayerDownloadServer$QueuedRequest;)V";
     private static final String COMMAND = "(Lzombie/network/PlayerDownloadServer$EThreadCommand;" + CHUNK_REQUEST + ")V";
@@ -43,7 +45,18 @@ public final class ChunkAsyncSendModule implements AgentModule {
     }
 
     @Override public void initialize() {
-        if (disabledReason() == null) HookPreflight.validate(TARGETS, hookChecks(), ChunkAsyncSendModule::transform);
+        if (disabledReason() != null) return;
+        String workerClassFile = WORKER.replace('.', '/') + ".class";
+        var workerOrigin = ClassLoader.getSystemResource(workerClassFile);
+        var resultOrigin = ClassLoader.getSystemResource(STATUS_RESULT + ".class");
+        if (workerOrigin == null || !"jar".equals(workerOrigin.getProtocol()) || resultOrigin == null
+                || !workerOrigin.toExternalForm().equals(
+                    resultOrigin.toExternalForm().replace(STATUS_RESULT + ".class", workerClassFile))) {
+            throw new IllegalStateException("Chunk download requires matching 42.23 game classes from the original "
+                + "projectzomboid.jar. Worker: " + workerOrigin + "; status enum: " + resultOrigin
+                + ". Use the same original JAR on the server classpath that Maven uses via pz.game.jar.");
+        }
+        HookPreflight.validate(TARGETS, hookChecks(), ChunkAsyncSendModule::transform);
     }
 
     @Override public AgentBuilder configure(AgentBuilder builder) {
@@ -101,7 +114,8 @@ public final class ChunkAsyncSendModule implements AgentModule {
                 .visit(Advice.to(Register.class).on(isConstructor().and(hasDescriptor("(" + SERVER_TYPE + ")V"))))
                 .visit(Advice.to(WorkerExit.class).on(named("run").and(hasDescriptor("()V"))))
                 .visit(Advice.to(BeforePayload.class).on(named("putCommand").and(hasDescriptor(COMMAND))))
-                .visit(Advice.to(NotRequired.class).on(named("sendNotRequired").and(hasDescriptor("(IZ)V"))))
+                .visit(Advice.to(NotRequired.class).on(named("sendNotRequired")
+                    .and(hasDescriptor("(IL" + STATUS_RESULT + ";)V"))))
                 .visit(calls("runInner", "()V", 1, new Call(QUEUE, "take", "()Ljava/lang/Object;", "takeCommand",
                     "(L" + QUEUE + ";)Ljava/lang/Object;")));
             case ENGINE -> builder
@@ -193,8 +207,8 @@ public final class ChunkAsyncSendModule implements AgentModule {
 
     public static class NotRequired {
         @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
-        public static boolean enter(@Advice.Argument(0) int request, @Advice.Argument(1) boolean same) {
-            return ChunkDownloadReplies.notRequired(request, same);
+        public static boolean enter(@Advice.Argument(0) int request, @Advice.Argument(1) Result result) {
+            return ChunkDownloadReplies.notRequired(request, result);
         }
     }
 

@@ -21,6 +21,7 @@ final class ServerHumanFurniture {
     void removedFromWorld(Object object, Object square) { world.removedFromWorld(object, square); }
     ServerHumanFurnitureWorld.Unload beginCellUnload(int x, int y) { return world.beginCellUnload(x, y); }
     List<IsoPlayer> bodies(){check();return actors.keySet().stream().map(h->h.player).toList();}
+    boolean blockedBySeat(zombie.iso.IsoGridSquare square){return world.blockedBySeat(square);}
     zombie.iso.IsoObject resolve(cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Token token){check();return world.resolve(token);}
     cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Candidate candidate(cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Token token,long now){check();return world.candidate(token,now);}
     cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Candidate candidateAt(ServerHuman human,int x,int y,int z,String side,long now){
@@ -44,6 +45,9 @@ final class ServerHumanFurniture {
         check();human.requireAuthority();if(actors.containsKey(human))throw new IllegalStateException("Furniture actor already registered");
         if(actors.size()==64)throw new IllegalStateException("Too many furniture actors");
         var demand=human.activity.behavior().furnitureDemand();
+        if(HumanLog.SEATING_DEBUG)HumanLog.seating("profile key="+human.definition.key()+"; profile="+human.profile.id()
+            +"; revision="+human.profile.revision()+"; seatDiscovery="+demand.kinds().contains(FurnitureAffordances.Kind.SIT)
+            +"; radius="+demand.radius());
         var observer=demand.kinds().isEmpty()?null:new Observer(human,demand);
         if(observer!=null)scheduler.add(observer);actors.put(human,observer);return observer;
     }
@@ -62,11 +66,12 @@ final class ServerHumanFurniture {
         private final FurnitureScanner scanner;
         private final ServerHumanFurnitureWorld.View view;
         private Object room;
+        private long nextSeatingReport;
         private boolean closed,failed;
         Observer(ServerHuman human,FurnitureDemand demand){
             this.human=human;scanner=new FurnitureScanner(demand);
             var area=human.profile.walkingPatterns().stream().filter(p->p.slot().equals("background")).map(p->p.area()).filter(Objects::nonNull).findFirst().orElse(null);
-            view=world.view(human.player.getCell(),human.definition.z(),area);
+            view=world.view(human.player.getCell(),human.definition.z(),area,demand.nearbyRooms());
         }
         public void capture(long now,FurnitureScanBudget budget){
             check();human.requireAuthority();if(closed||failed)return;
@@ -75,6 +80,24 @@ final class ServerHumanFurniture {
                 var current=view.begin(human.player.getXi(),human.player.getYi(),human.player.getZi());
                 if(current!=room){scanner.clear();room=current;}
                 scanner.update(human.player.getXi(),human.player.getYi(),human.player.getZi(),now,view,budget);
+                if(HumanLog.SEATING_DEBUG&&now>=nextSeatingReport){
+                    nextSeatingReport=now+5_000_000_000L;
+                    var frame=scanner.snapshot();
+                    long occupied=frame.candidates().stream().filter(FurnitureAffordances.Candidate::occupied).count();
+                    var awareness=human.perception.awarenessSnapshot();
+                    double nearestZombie=Double.POSITIVE_INFINITY;
+                    for(var contact:awareness.contacts()){
+                        if(contact.identity().kind()==cloud.apocalipse.pz.agent.features.npc.brain.HumanSenses.Kind.ZOMBIE)
+                            nearestZombie=Math.min(nearestZombie,contact.distanceSquared());
+                    }
+                    HumanLog.seating("scan key="+human.definition.key()+"; tile="+human.player.getXi()+","+human.player.getYi()+","+human.player.getZi()
+                        +"; room="+(room!=null)+"; coverage="+frame.coverage()+"; fresh="+frame.fresh(now,2_000_000_000L)
+                        +"; seats="+frame.candidates().size()+"; occupied="+occupied+"; truncated="+frame.truncated()
+                        +"; movementAvailable="+human.walking.available()+"; activity="+human.activity.mode()
+                        +"; zombieCoverage="+awareness.zombies()+"; zombieContactsTruncated="+awareness.contactsTruncated()
+                        +"; nearestKnownZombieTiles="+(Double.isFinite(nearestZombie)?Math.sqrt(nearestZombie):"none")
+                        +"; squares="+frame.work().squares()+"; objects="+frame.work().objects());
+                }
             }catch(RuntimeException problem){
                 scanner.clear();view.clear();room=null;failed=true;scheduler.remove(this);
                 if(scheduler.size()==0&&retained.isEmpty())world.clear();

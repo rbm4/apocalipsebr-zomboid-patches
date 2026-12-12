@@ -4,6 +4,10 @@ import net.bytebuddy.asm.Advice;
 import net.bytebuddy.implementation.bytecode.assign.Assigner;
 
 public final class NpcGameplayAdvice {
+    public static class SeatingAfterMods {
+        @Advice.OnMethodExit
+        public static void exit() { NpcFurnitureHooks.reloadSeatingAfterMods(); }
+    }
     public static class WorldReset {
         @Advice.OnMethodEnter public static void enter(){NpcRuntime.worldReset();}
     }

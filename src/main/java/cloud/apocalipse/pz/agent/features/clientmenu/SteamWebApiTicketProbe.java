@@ -45,6 +45,7 @@ public final class SteamWebApiTicketProbe {
 
     public static String status() { return STATUS.get(); }
     public static String lastRequestDiagnostic() { return LAST_REQUEST_DIAGNOSTIC.get(); }
+    static boolean isReadyForRequest() { return Thread.currentThread() == steamThread && active == null; }
 
     static void steamUnavailable() {
         STATUS.compareAndSet("NOT_STARTED", "STEAM_UNAVAILABLE");

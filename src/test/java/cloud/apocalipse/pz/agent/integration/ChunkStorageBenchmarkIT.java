@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.integration;
 
 import cloud.apocalipse.pz.agent.experimental.chunks.PostgresChunksModule;
+import cloud.apocalipse.pz.agent.integration.probe.ChunkAllocationProbe;
 import cloud.apocalipse.pz.agent.integration.probe.ChunkStorageArm;
 import cloud.apocalipse.pz.agent.integration.probe.StreamingWorkload;
 import java.nio.file.Files;
@@ -47,7 +48,8 @@ class ChunkStorageBenchmarkIT {
     private static Properties commonSettings() {
         Properties settings = new Properties();
         for (String key : List.of("pz.game.jar", "pz.it.home", "pz.it.java", "pz.it.nativePath",
-                "pz.it.heap", "pz.it.startupSeconds", "pz.it.shutdownSeconds", "pz.it.serverLogs", StreamingWorkload.PROFILE)) {
+                "pz.it.heap", "pz.it.startupSeconds", "pz.it.shutdownSeconds", "pz.it.serverLogs", StreamingWorkload.PROFILE,
+                ChunkAllocationProbe.PROPERTY)) {
             String value = System.getProperty(key);
             if (value != null) settings.setProperty(key, value);
         }

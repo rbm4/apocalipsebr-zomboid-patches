@@ -15,14 +15,13 @@ import zombie.ZomboidFileSystem;
 import zombie.core.Core;
 import zombie.core.IndieFileLoader;
 import zombie.core.network.ByteBufferReader;
-import zombie.core.random.RandStandard;
 import zombie.gameStates.ConnectToServerState;
 import zombie.network.GameClient;
 
 import static net.bytebuddy.matcher.ElementMatchers.hasDescriptor;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 
-/** Forked original-JAR fixture with a probe for the vanilla reader overload. */
+/** Forked original-JAR fixture that distinguishes vanilla and prepared reads. */
 public final class AsyncLuaPreparationSmokeMain {
     private static int vanillaReads;
     private static Path reloadProbe;
@@ -33,9 +32,9 @@ public final class AsyncLuaPreparationSmokeMain {
         module.initialize();
         module.configure(new AgentBuilder.Default().disableClassFormatChanges()
             .with(AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly()))
-            .type(named("zombie.core.IndieFileLoader"))
+            .type(named("zombie.ZomboidFileSystem"))
             .transform((dynamic, type, loader, javaModule, domain) -> dynamic.visit(Advice.to(VanillaReader.class)
-                .on(named("getStreamReader").and(hasDescriptor("(Ljava/lang/String;Z)Ljava/io/InputStreamReader;")))))
+                .on(named("validatePrefix").and(hasDescriptor("(Ljava/lang/String;)V")))))
             .type(named("zombie.GameWindow"))
             .transform((dynamic, type, loader, javaModule, domain) -> dynamic.visit(Advice.to(ReloadFrame.class)
                 .on(named("render").and(hasDescriptor("()V")))))
@@ -48,7 +47,6 @@ public final class AsyncLuaPreparationSmokeMain {
         Files.writeString(path, "return 'olá'");
         ZomboidFileSystem.instance.setCacheDir(Path.of("cache").toAbsolutePath().toString());
         ZomboidFileSystem.instance.init();
-        RandStandard.INSTANCE.init();
         GameClient.client = true;
         var connection = new ConnectToServerState(new ByteBufferReader(ByteBuffer.allocate(0)));
         connection.enter();
@@ -81,7 +79,7 @@ public final class AsyncLuaPreparationSmokeMain {
         require(AsyncLuaPreparation.beginReload("ConnectedToServer"), "failed reload leaked its reader scope");
         Files.writeString(path, "return 'updated content'");
         expectRead(path, "return 'updated content'", true);
-        Path uncached = Path.of("uncached.lua");
+        Path uncached = path.resolveSibling("uncached.lua");
         Files.writeString(uncached, "return true");
         expectRead(uncached, "return true", true);
 
@@ -107,7 +105,13 @@ public final class AsyncLuaPreparationSmokeMain {
         if (!condition) throw new AssertionError(message);
     }
 
-    public static void countVanillaRead() { vanillaReads++; }
+    public static void countVanillaRead() {
+        if (StackWalker.getInstance().walk(frames -> frames.skip(2).findFirst()
+                .map(frame -> frame.getClassName().equals("zombie.core.IndieFileLoader")
+                    && frame.getMethodName().equals("getStreamReader")).orElse(false))) {
+            vanillaReads++;
+        }
+    }
 
     public static final class VanillaReader {
         @Advice.OnMethodEnter public static void enter() { countVanillaRead(); }

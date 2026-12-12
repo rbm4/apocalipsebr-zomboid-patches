@@ -23,7 +23,7 @@ final class SteamLoginRedemption {
     record Result(boolean accepted, String reason) { }
 
     static Result redeem(String token, long steamId, String username) throws InterruptedException {
-        String apiKey = AgentConfiguration.steamLoginApiKey();
+        String apiKey = AgentConfiguration.apiKey();
         if (apiKey.isBlank()) return new Result(false, "MISSING_API_KEY");
         HttpRequest request;
         try {

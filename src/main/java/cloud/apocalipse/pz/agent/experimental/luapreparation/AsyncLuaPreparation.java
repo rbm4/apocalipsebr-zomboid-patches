@@ -67,8 +67,10 @@ public final class AsyncLuaPreparation {
         Join join = RELOAD.get();
         if (join == null || !path.toLowerCase(Locale.ROOT).endsWith(".lua")) return null;
 
-        Path resolved = Path.of(ZomboidFileSystem.instance.getString(path));
-        InputStreamReader reader = join.files.open(resolved);
+        ZomboidFileSystem files = ZomboidFileSystem.instance;
+        String resolved = files.getString(path);
+        files.validatePrefix(resolved);
+        InputStreamReader reader = join.files.open(Path.of(resolved));
         if (reader == null) join.misses++;
         else join.hits++;
         return reader;

@@ -55,11 +55,208 @@ resources must exist at `pz.it.home/media`.
 | `pz.it.useTaskConfiguration` | `false`; when `true`, forwards explicit runner `apocbr.*` properties and recognized service environment settings to the child |
 | `pz.it.verifyStartupHooks` | `true`; generates the startup inventory checks. Set to `false` for a scenario-only run with strict scenario hook evidence still available. |
 | `pz.it.steamPeerWorkshop` | Optional downloaded peer mod directory (Workshop item `3847446314`). Stages it inside the isolated cache and runs the Steam peer console dispatch assertion. |
+| `pz.it.playerCapture` | `false`. Measures detached player capture, row projection and row diff using synthetic inventory and Lua data in the isolated server. |
+| `pz.it.playerAllocation` | `false`. Profiles paired idle and sustained player capture windows, with JFR and separate server/worker counters. Use a dedicated isolated run. |
+| `pz.it.npcSeating` | `false`. Starts the isolated NPC chair scenario with vanilla Muldraugh assets and NPC persistence disabled. |
+| `pz.it.npcSeatingSimonMod` | Optional path to the Build 42 Simon MDs Tiles mod directory. Stages its assets and enables a second assertion for the exact overgrown folding chair. Requires `pz.it.npcSeating=true`. |
+| `pz.it.npcSeatingLifestyleMod` | Optional path to the Build 42 Apocalipse Lifestyle mod directory. Loads its get-up XML in an isolated test mod. Requires `pz.it.npcSeating=true`. |
+| `pz.it.npcZombieSimulation` | `false`. Streams an isolated map area and runs a native zombie encounter against a stationary NPC. |
+| `pz.it.npcStairs` | `false`. Exercises stock north- and west-facing stairs using NPC move tasks in the isolated Muldraugh fixture. |
+| `pz.it.npcIndoorRoutine` | `false`. Exercises an indoor resident choosing a downstairs day room, an upstairs bedroom and a morning return. |
+| `pz.it.npcZombieSprint` | `false`. Stages a test mod overriding the sprint lunge XML and uses the `sprint1` gait. Requires `pz.it.npcZombieSimulation=true`. |
 
 These are test-harness settings read only by test code. Production configuration
 continues to belong in `AgentConfiguration`. Do not pass production database or
 API settings into ordinary isolated runs. The configured-services task below
 explicitly opts into its selected external settings.
+
+### Human NPC stride and player packets
+
+Run `mvn verify -Pserver-integration -Dpz.it.npcHumanStride=true` to enable
+the human locomotion assertion. It uses an isolated, zombie-free world and
+an assigned-task profile. A test-only observer at `ServerMap.preupdate`
+issues `MOVE_TO` commands. The production NPC tick still owns pathfinding,
+animation updates, and movement. The assertion compares native clip
+displacement with committed steps on a clear route, checks square ownership
+and stop, and covers walk, run, sprint, both signed limp blends, and running
+after logical treatment with a subsequent unrelated hit. It removes the actor
+on completion.
+
+The observer serializes the production movement and gait packets and the
+vanilla injury packet. It runs the native readers, binds the decoded state
+to the fixture actor, and checks the flags, blend inputs, cached pace
+modifiers, and the flags after the native movement-state transition.
+`npc-human-stride.csv` records the steps, deferred movement, and selected
+blend. This exercises the wire format and state application in the child
+JVM. Delivery timing and rendered transitions on a connected client require
+a separate client session.
+
+### NPC indoor roaming
+
+```powershell
+mvn verify -Pserver-integration "-Dpz.it.npcIndoorRoutine=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+The test streams the Muldraugh fixture, registers an actor with a
+`walk` module and the `indoor-wander` pattern, and changes the disposable
+world clock from noon to evening to morning. It observes the actor's
+normal scheduler without assigning a movement task. The resident must
+settle on both floors, cross at fractional height, and stay in the home
+building. The test restores the clock and writes `npc-indoor-routine.csv`.
+The Windows run on Build `42.23.0-RC2` observed the resident reach an upstairs
+bedroom after dusk and settle back in the downstairs living room after morning.
+The fixture used stock Muldraugh rooms and a reachable indoor stair flight.
+
+### NPC stairs
+
+```powershell
+mvn verify -Pserver-integration "-Dpz.it.npcStairs=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+After map streaming, a test-only observer registers stationary fixture NPCs and
+assigns production `MOVE_TO` tasks on the simulation thread. Each actor ascends
+and descends a stock flight. The observer checks incremental height, current
+square, movement packet height, interruption and resumption, and settlement
+at each landing. It also checks that combat territory follows the actor to
+the new floor and rejects targets at the same coordinates on the other floor.
+During descent it checks that a visible lower-floor zombie enters perception
+before the NPC reaches the landing, that an occluded zombie stays unseen, and
+that a visible zombie cannot be resolved as an attack target mid-flight.
+A second detached NPC occupies the first upper landing while the mover
+completes the ascent. The probe checks that both NPCs reach or remain at that
+landing without the moving NPC having to retry. Evidence is written to `npc-stairs-trace.csv`.
+The fixture uses the default Java pathfinder and has no observing client.
+With peer pass-through enabled, the Windows run on JDK 25 and game build
+`42.23.0-RC4 07fd1381b1` completed both orientations, including the ascent
+to the occupied landing.
+Before the peer occupancy change, a run on Windows with JDK 25 and game build `42.23.0-RC2 a394c913e1`, both
+orientations completed the round trip. The occupied landing stopped the NPC
+at Z 0.993 and the same actor reached Z 1.0 after the blocker was removed.
+The native zombie encounter scenario also passed in the shared server run.
+
+### NPC zombie simulation
+
+```powershell
+$env:JAVA_HOME = (Resolve-Path ./jdk).Path
+mvn verify -Pserver-integration "-Dpz.it.npcZombieSimulation=true" "-Dpz.it.verifyStartupHooks=false"
+mvn verify -Pserver-integration "-Dpz.it.npcZombieSimulation=true" "-Dpz.it.npcZombieSprint=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+The test-only observer runs on the owner thread after `ServerMap.preupdate()`
+and counts calls to the original `IsoZombie.update()`. Each run streams the
+Muldraugh fixture, selects an open strip, activates a stationary NPC and
+spawns two real zombies. Ambient zombie spawning is disabled in the
+disposable save. The encounter must walk, lunge, deal damage and complete the
+native attack, while the zombie outside the encounter receives zero native
+updates. The sprint variant requires the animator to select the test mod's
+lunge node, which uses the stock `Zombie_Sprint06` clip with a custom scale.
+After the zombie begins walking, the observer places the detached NPC on its
+loaded square and seeds the zombie's remembered target and sight timer. The
+next regular `IsoZombie.update()` must recalculate vision for player index
+`-1`, keep the NPC target, advance toward it, and complete the native attack.
+In the walking fixture, the observer calls the original weapon-hit entry point
+and requests a native stagger. It verifies that
+the zombie remains server-owned, applies no damage during stagger, and
+then stands up from sitting and thumps a temporary fixture obstacle under
+the same ownership. The observer removes that obstacle and verifies the
+zombie resumes pursuit and damages the NPC. The sprint variant keeps its
+uninterrupted lunge scenario.
+The assertion deactivates the NPC and checks that the zombie leaves native
+simulation before it removes the fixture actors. The run's
+`npc-zombie-trace.txt` records states, animation nodes, movement and health.
+This scenario uses no client connections.
+
+On Windows with JDK 25, the selected original archive reported
+`42.23.0-RC2 a394c913e1` (SHA-256
+`99e9d7c5f055ca66de6bdf8d415734b2dfa9b436fd17762dfd02763f3b5b98fc`).
+The stock encounter measured median increments of 0.098 tiles per update
+in the unblended walk and 0.147 in the unblended lunge, 16 samples each.
+The custom sprint node advanced 0.52 tiles per update in the two
+unblended lunge samples. Both encounters dealt damage, completed the
+attack, then stopped receiving updates when the NPC deactivated. The
+uncontrolled zombie recorded zero native updates in both runs.
+
+On December 10, 2026, the slotless-NPC sight check passed on Windows with
+JDK 25.0.1 and the original 42.23.0-RC4 JAR
+(`c01e7275185421bf7f772853fc33024b111f6dac51ff8d5fa7e2dfc02943cb16`).
+The zombie retained its target, traveled another 4.62 tiles, and damaged the
+NPC. The server logged no lighting index exception during this run and exited
+cleanly. The probe, hook evidence, and console log are under
+`target/server-integration/run-12642015869107305563`.
+
+### NPC attacks on thumping and bumped zombies
+
+```powershell
+mvn verify -Pserver-integration "-Dpz.it.npcZombieSimulation=true" "-Dpz.it.npcGuardProtectedTargets=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+This mode uses the zombie fixture's streamed map with a guard running the normal
+engagement and weapon modules. It presents one loaded zombie in ThumpState and
+one in BumpedState. Each must take damage from the guard while remaining
+outside the NPC zombie controller's ownership. The trace records the health
+change for each target. There are no client connections in this fixture.
+
+### NPC chair routine
+
+```powershell
+$env:JAVA_HOME = (Resolve-Path ./jdk).Path
+mvn verify -Pserver-integration "-Dpz.it.npcSeating=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+To also test Workshop item `2852704777`, point the fixture to a local copy of
+its `mods/Simon-MDs-Tiles` directory:
+
+```powershell
+$simon = "Z:/SteamLibrary/steamapps/workshop/content/108600/2852704777/mods/Simon-MDs-Tiles"
+mvn verify -Pserver-integration "-Dpz.it.npcSeating=true" "-Dpz.it.npcSeatingSimonMod=$simon" "-Dpz.it.verifyStartupHooks=false"
+```
+
+The fixture copies the Build 42 tile definitions and texture pack into its
+disposable server cache and loads a companion mod with the exact `_60`
+folding chair's seating entry from ApocalipseBR 10 Years Later. This fixture
+requires no Steam connection. Both variants run in the shared server JVM as
+independent assertions. Each requires native seating metadata for its placed
+chair, checks the hook at `GameServer.doMinimumInit()`, and exercises the
+same autonomous NPC lifecycle.
+
+To cover the Lifestyle conflict, also pass `-Dpz.it.npcSeatingLifestyleMod=<path-to-mods/Lifestyle>`.
+The test mod loads the original Lifestyle ground get-up XML without its Lua
+or unrelated media. The assertion verifies the Lifestyle node is present
+in the native `getup` state and records the loaded clip, deferred bone
+frame count and measured displacement for each stock sit-down and get-up
+direction. The production NPC must then seat and stand using those runtime
+assets. The server-side assertion does not measure client animation playback.
+
+After readiness, the test-only probe runs on the owner thread at the exit
+of native `ServerMap.preupdate()`. It keeps the existing four Muldraugh
+smoke cells relevant until their chunks integrate, places a stock chair
+in a clear vanilla room, and registers and activates a healthy NPC with
+the production `rest` profile module. The fixture starts with no zombie
+population. The normal `GameServer.main` NPC hook drives sensing, behavior
+selection, movement and seating, with a two-second seated interval.
+The probe checks chair discovery, the seated and stand-up phases, the
+native chair occupancy flag, and actor deactivation/removal. It removes
+the chair and releases cell relevance after the scenario.
+
+The run directory keeps `npc-seating-stock-trace.txt` and, when enabled,
+`npc-seating-simon-trace.txt`, an error report on failure,
+and the usual console, manifest and original-JAR hook evidence. The scenario
+uses a synthetic profile registered in memory. It exercises the server-side
+chair lifecycle. Published PostgreSQL profiles, Sargento G's tent, client
+packet delivery and visible animations require separate coverage.
+
+Validated on Windows with JDK 25 and the installed 42.23.0-RC2 archive
+(`99e9d7c5f055ca66de6bdf8d415734b2dfa9b436fd17762dfd02763f3b5b98fc`).
+In the Simon fixture run, the native catalog contained the companion mod
+and the base game. Both assertions integrated 256 chunks, completed the sit
+and stand phases, and released the chair. The dedicated server shut down
+gracefully. Failsafe retains the agent hash and original-JAR hook evidence
+with the run artifacts.
+
+The run with both Simon MDs Tiles and the Lifestyle get-up fixture found
+31 deferred-bone frames for each of the six sit-down and get-up clips.
+Both chairs completed the front-entry lifecycle using the sampled
+displacement. The left and right checks validate loaded animation data.
 
 ### GitHub Actions
 
@@ -136,9 +333,9 @@ The global file `C:\Users\ricar\AppData\Roaming\Code\User\tasks.json` contains
 **Integration test ApocBR agent - configured services**, also the default test
 task. Use VS Code's **Tasks: Run Test Task**, or select that label from **Run Task**.
 It runs Maven `verify -Pserver-integration` from this repository, with the original
-JAR, Java 25, streamed output and colors. It copies the PostgreSQL properties,
-database connection, local profile, shared API credential and bridge environment
-credential from the existing dedicated-server task, and explicitly enables the
+JAR, Java 25, streamed output and colors. Use the dedicated-server task as the
+template for the PostgreSQL properties, database connection, local profile,
+and shared API credential. The integration task explicitly enables the
 account hooks with `apocbr.postgres.serverDatabase.enabled=true`.
 
 The task sets `pz.it.useTaskConfiguration=true`. `IntegrationLaunchSettings`
@@ -146,13 +343,10 @@ then forwards its `apocbr.*` properties into the child JVM instead of forcing
 PostgreSQL off or replacing the API endpoint/credential with the local receiver.
 The task explicitly sets `apocbr.telemetry.endpoint` to
 `https://plataforma.apocalipse.cloud/api/v1/telemetry`, overriding the local
-profile's localhost default. The shared bridge server key remains the telemetry
-credential fallback. Edit the telemetry endpoint/API-key settings in this task
-when changing its configured telemetry service.
-Recognized PostgreSQL, telemetry and restart environment overrides retain their
-normal runtime precedence. The legacy `APOCBR_BRIDGE_API_KEY` is carried from the
-template; active telemetry uses the declared telemetry key or bridge server-key
-property, not that legacy environment name.
+profile's localhost default. Configure the shared credential with
+`-Dapocbr.apiKey=...` in both local tasks. Recognized PostgreSQL and HTTP endpoint
+environment overrides retain their runtime precedence. The isolated fixture
+sets its own synthetic API key and disables the server Lua API bridge.
 
 Edit database/API settings in this global task, following the run-task template.
 The JDBC URL belongs in `options.env.APOCBR_POSTGRES_URL`, not a command-line
@@ -390,6 +584,14 @@ call sites inside `IsoChunk.doLoadGridsquare` and `removeFromWorld`. The
 including object callbacks, erosion and overlays, population, pathfinding,
 and adjacency. Worker execution and file operations keep their own rows.
 
+The three `chunk.lifecycle.load.*Traversal*` rows partition the chunk
+activation body before, during, and after square traversal. The middle
+segment includes the guarded erosion and global-object callbacks that
+follow the square loop. The native pathfinding, global-object, reanimated
+player, generator load, and loot callbacks also have individual rows.
+Callback rows are nested in these segments. Sum only the three segments
+when reconciling them against `chunk.integrate`.
+
 ```powershell
 mvn verify -Pserver-integration "-Dpz.it.streaming=true" "-Dpz.it.streamingProfile=vehicles72" "-Dpz.it.chunkLifecycleComparison=true" "-Dpz.it.heap=8g"
 ```
@@ -405,6 +607,231 @@ interior links and cleared cross-chunk reverse links, native container
 fallback, saved reload, unload and save drain.
 Results are in `chunk-lifecycle-comparison.csv` and `streaming.csv`.
 See the [chunk lifecycle report](../reports/2026-11-22-chunk-lifecycle.md).
+
+### Cell integration phases and object registration
+
+On the original 42.23.0-RC1 JAR, add `-Dpz.it.cellIntegration=true` to measure
+the seven phases of `ServerCell.RecalcAll2()` in `streaming.csv`. The probe
+requires one sample per phase and requested cell. With
+`-Dpz.it.chunkLifecycle=true`, `object-registration.csv` also records the
+call count, total nanoseconds, and maximum call time by concrete object class
+at the native `IsoObject.addToWorld()` dispatch site. The callback samples
+are included in the chunk activation phase. The RC1 phase anchors are checked
+against the original JAR by `CellIntegrationProbeTest`.
+
+```powershell
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.streamingProfile=players30" "-Dpz.it.cellIntegration=true" "-Dpz.it.chunkLifecycle=true" "-Dpz.it.heap=8g"
+```
+
+Add `-Dpz.it.cellIntegrationChecks=true` for a correctness run. At the first
+activation boundary, the observer checks the cell and chunk flags, square
+dirty flags, and exact set of distinct unexplored `RoomDef` instances. It
+checks each room counter after load and unload. Use the same profiling flags
+with checks disabled for both sides of a timing comparison. Pass the
+control run directory as `-Dpz.it.streamingBaseline=...` on the candidate
+run to report phase deltas. Keep the JAR, seed, heap, and workload matched.
+The fixture uses synthetic player positions and the objects in the fixture
+world. It exercises neither the user's mod workload nor the production
+PostgreSQL network path.
+
+Add `-Dpz.it.integrationWork=true` to enable cell and chunk profiling and
+collect detail for the two warm integration hotspots. The observer counts
+successful calls to `RecalcProperties()` and
+`setBlockedGridPointers()` on the simulation thread inside the cell's
+perimeter-neighbor phase. `perimeter-work.csv` reports calls, distinct square
+instances, squares visited more than once, maximum visits per square, and
+calls per distinct square. The probe releases the square references when
+the fixture first observes all requested cells loaded.
+
+The `cell.registration.*` rows in `streaming.csv` time the entity lifecycle,
+container setup, container item processing, generator eligibility, and
+generator index updates during the base `IsoObject.addToWorld()` path reached
+from the chunk activation loop. These detail rows time the named native
+implementations. Subtype overrides still appear in the existing whole-object
+class totals. Native method timings are inclusive. The fixture requires
+samples for the unconditional stages and reports zeroes for conditional
+stages with no work. Use the same detail flags in both timing arms. Per-call
+timing and square identity counting add overhead.
+
+### Perimeter lookup and pointer A/B
+
+Use the same 42.23.0-RC1 JAR, streaming profile, heap, seed and agent options
+for all arms. The test-only `pz.it.perimeterComparison` flag enables integration
+detail automatically.
+
+- `VANILLA` calls the original getter on every request and checks whether
+  repeated coordinates return the same square instance, including null reads.
+- `REUSE` caches the default neighborhood getter's results within each
+  synchronous perimeter-neighbor pass. The existing outer edge lookup and
+  the preceding square-creation pass stay on their native paths.
+- `REUSE_AND_FINAL_POINTERS` also queues the squares whose blocked pointers
+  need rebuilding. It calls the native pointer method once per queued square
+  after the pair updates and before chunk marking and activation.
+- `PRODUCTION` observes the installed default-on agent module. Its assertion
+  compares seam fingerprints against the same seeded `VANILLA` control.
+  The other three modes disable the production module in the child JVM.
+
+```powershell
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterComparison=VANILLA"
+$seed = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterComparison=VANILLA" "-Dpz.it.perimeterSeed=$seed"
+$baseline = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterComparison=REUSE" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.streamingBaseline=$baseline"
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterComparison=REUSE_AND_FINAL_POINTERS" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.streamingBaseline=$baseline"
+```
+
+The first run generates the source chunks. Each comparison arm copies those
+same saved chunks into its own disposable world. Independently generated worlds
+can have different square properties even with the same configured seed.
+Add `-Dpz.it.streamingProfile=players30` to every command for the 45-cell
+footprint. For registration and power profiling without the repeat-output
+audit, use `-Dpz.it.integrationWork=true` on the streaming command.
+
+`perimeter-comparison.csv` records requests and native lookups, requested and
+executed pointer rebuilds, equal and changed repeat outputs, and a seam
+fingerprint. The assertions compare each warm cell and cycle against the
+VANILLA arm. The fingerprint includes the touched squares on both sides of the
+seam, selected derived properties, collision/path/vision matrices, adjacency,
+and blocked pointers. The candidate writes any differing cell and cycle IDs
+to `perimeter-seam-differences.txt` and fails the assertion. The instrumentation
+observes and fingerprints repeat outputs, so use the elapsed times for
+diagnosis and the counts for work reduction. Keep equivalence and speed
+acceptance separate when introducing a production hook.
+
+Each audit run also records `cell.perimeter.audit.*` in `streaming.csv`.
+The warm summary reconciles the outer `cell.integrate` timer with the
+sum of its named phases. Audit setup and finalization run between phase
+timers. Finalization includes boundary-square collection and fingerprint
+encoding and hashing, which are nested timings. The assertions check
+one sample per cell for each audit timer and report the remaining gap.
+The seam probe also observes repeat outputs inside the perimeter phase.
+Use a run without the seam audit to measure the installed game path.
+
+The additional `cell.registration.*` rows cover per-item enqueue, insertion in
+the simulation's process list, piped fuel lookup, and fridge/freezer lookup.
+They overlap their enclosing registration timers. The `cell.power.*` rows
+sample generator update and coverage, food aging, and container and square
+power reads on the simulation thread during the full streaming cycle. These
+rows can include work after activation and can legitimately have zero calls.
+
+### Generator eligibility A/B
+
+Both arms use the smoke streaming workload and the default production perimeter
+module. A uses the vanilla eligibility check during chunk activation. B defers
+the check for plain objects without mod data or a piped-fuel sprite. The test
+probe records the affected chunk levels on the simulation thread. The original
+generator coverage read builds the index for each pending level it visits and
+uses the vanilla index thereafter. Unload discards pending levels outside that
+coverage. The candidate lives in the integration-test agent.
+
+On the first load, the probe places an unpowered fridge containing food. The
+next five loads recover it from the save. After each integration, the probe
+places a switched-off generator on the other side of the server-cell boundary,
+switches it on, repeats coverage, advances its fuel accounting by one hour,
+then turns it off and removes it. The probe checks fridge power at each
+transition, refrigeration, stable repeated coverage, fuel use and cleanup
+against the baseline. It also checks that the first coverage read materializes
+the deferred fridge and a repeat does not rebuild its index.
+
+Use an unmodified smoke seed, such as the source run of the perimeter A/B.
+Both arms can regenerate the smoke world by omitting the seed argument.
+For timing comparisons use the same saved chunks in both arms.
+
+```powershell
+$seed = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.generatorCoverage=VANILLA" "-Dpz.it.perimeterSeed=$seed"
+$baseline = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.generatorCoverage=LAZY" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.streamingBaseline=$baseline"
+```
+
+`generator-coverage.csv` shows how much eligibility work remains during
+integration and what first coverage pays back, with counts, elapsed times and
+the gameplay results. The standard streaming output retains the same
+registration, activation, food and container measures used by the perimeter
+fixture. These timings describe an isolated smoke world with a forced generator
+demand. Live PostgreSQL workloads and persisted active generators need their
+own acceptance scenarios before adopting the candidate.
+
+### Object registration A/B
+
+The seeded smoke workload runs two independent candidates against a matched
+`VANILLA` arm, with normal production perimeter settings. No seam audit
+runs in these arms. The fixture saves eight containers holding 1,024 food
+items and checks membership, native processing order and unload/reload.
+It also drives duplicate additions and cancellation of a pending removal
+through the transformed native item insertion method.
+
+`SKIP_EMPTY_EVENTS` skips only the `AddedToWorld` event method when the
+object has no receiving components. The hook checks that vanilla has
+already set the lifecycle flag. `INDEX_ITEMS` indexes membership alongside
+the vanilla ordered list for the synchronous chunk activation phase of one
+cell. It measures index builds and cancels native pending removals through
+the existing set. The fixture exercises native writes in this phase.
+Before using an index with arbitrary mods, account for same-size direct
+mutations of the exposed process list.
+
+```powershell
+$seed = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.objectRegistrationComparison=VANILLA"
+$baseline = "target/server-integration/run-..."
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.streamingBaseline=$baseline" "-Dpz.it.objectRegistrationComparison=SKIP_EMPTY_EVENTS"
+mvn verify -Pserver-integration "-Dit.test=ServerIntegrationIT" "-Dpz.it.streaming=true" "-Dpz.it.perimeterSeed=$seed" "-Dpz.it.streamingBaseline=$baseline" "-Dpz.it.objectRegistrationComparison=INDEX_ITEMS"
+```
+
+The default comparison records event and membership counts alongside total
+cell integration, the perimeter and activation phases, the three chunk
+activation segments, and pathfinding and collision registration. It leaves
+per-call registration timers, per-object class profiling, and square audit
+timers off. The component-recipient and item-order assertions still run.
+
+For a separate diagnostic run, pass `-Dpz.it.objectRegistrationDetail=true`
+to all arms. That adds event and membership times to
+`object-registration-comparison.csv`, including index construction time in
+the membership total, and enables `object-registration.csv` and the detailed
+subphase timers. Compare arms with the same measurement mode. The candidates
+and probes live in test sources.
+
+### Cheap perimeter and square traversal diagnostics
+
+Add `-Dpz.it.traversalDetail=true` to a streaming run. The diagnostic keeps
+the cell and chunk phase timers, records counts in `traversal-detail.csv`,
+and leaves per-call registration timings disabled by default. It does not
+enable the seam fingerprint audit.
+
+Perimeter counts track collision, pathfinding, vision, and navigation.
+Distinct collision pairs are counted per cell pass using a reused primitive
+set. A-to-B and B-to-A are separate entries. A pair shared by two independent
+cell passes is counted once within each pass. There are no per-pair timestamps.
+
+Chunk traversal counts square slots and present squares, object visits,
+map and Lua callbacks, and static moving objects. The object-loop timer
+starts at the first native object registration on each populated square
+and stops before the tree check, covering the entire object loop including
+inline fuel and water accounting. This time is nested inside
+`chunk.lifecycle.load.squareTraversalAndCallbacks` in `streaming.csv`.
+The diagnostic checks that counts reconcile and the object-loop time fits
+within the traversal phase. Run comparisons with matching options.
+
+For the test-only Lua bypass comparison, add `-Dpz.it.skipTraversalLua=true`.
+This enables traversal diagnostics and bypasses only the square loop's
+`LoadGridsquare` event. `MapObjects.loadGridSquare`, `LoadChunk`, and
+new-square handling follow their native paths. The skip columns in
+`traversal-detail.csv` distinguish the two square callback sites.
+
+Directed matrix reuse defaults on. Use
+`-Dapocbr.optimization.cellPerimeter.pairReuse=false` for its control arm. It tracks each
+directed pair and matrix within the existing owner-thread perimeter pass.
+The first calculation calls the original matrix method. Property refresh,
+navigation and final blocked-pointer rebuild still run in their existing
+order. The pair set scope ends at the perimeter boundary, and calculations
+outside that pass use vanilla.
+
+Use `-Dpz.it.perimeterComparison=PRODUCTION` with the matched vanilla
+seam baseline for correctness. Run the seeded
+`-Dpz.it.objectRegistrationComparison=VANILLA` fixture with the pair-reuse flag
+toggled in separate processes to measure phase totals with seam fingerprinting
+off. Use traversal diagnostics separately to count actual matrix writes
+and verify Lua call-through.
 
 ### Detailed unload attribution
 
@@ -660,6 +1087,61 @@ captured telemetry was 1,458.12 ms during cell integration. A separate
 passed. Its loaded cells supplied 24 animals, 33 vehicles, and 328 active
 zombies. Absolute timings depend on the runtime, hardware, and sampled
 world state.
+
+### Chunk download format and burst baseline
+
+Run the opt-in format assertion on the players30 streaming workload:
+
+```powershell
+mvn verify -Pserver-integration "-Dpz.it.streaming=true" "-Dpz.it.streamingProfile=players30" "-Dpz.it.chunkDownloadBurst=true" "-Dpz.it.heap=4g"
+```
+
+The first loaded cycle queues eight requests per simulated connection at the
+30 fixture positions. The dedicated server uses the original
+`PlayerDownloadServer.update()`, download worker and `SentChunk` packet encoder.
+The test supplies a recording RakNet peer and does not create live connections
+or start clients. It checks recipient and worker identity, reassembles every
+fragment, inflates the payload, checks the version, length and CRC, and compares
+every byte against the original owner-thread serializer on the same loaded
+chunk. Duplicate or missing responses fail the test.
+
+After the baseline packets pass their format checks, the fixture seeds the
+same distinct chunks with modData and submits the same 240 requests again.
+It adds a stair flag to each saveable square, a builder entry and a nested
+overlay table to each serializable object, and nested movable metadata to
+objects with containers. It adds a BasementDig marker to one object per
+populated negative-Z level when available. The fixture uses shapes from the
+installed mods and deliberately applies them more broadly. It adds no tiles
+or levels, runs neither mod, and restores the edited keys before releasing
+the cells.
+
+`chunk-download-burst.csv` and `chunk-download-burst-mod-data.csv` each
+record one row per payload. Deduplicate `update_ns` by lane when reporting
+server-thread download update time. `serialize_ns` times the exact
+`IsoChunk.SaveLoadedChunk` call inside the lane's update. `delivery_ns` runs
+from the start of the update to its last recorded fragment and includes
+worker queueing. The owner-thread format oracle runs before the timed
+updates in each arm. `chunk-download-mod-data-coverage.csv` records the
+seeded square and object counts and Z range for each distinct chunk.
+The baseline always runs first. This is a diagnostic comparison of one burst
+per arm. Live client decoding, concurrent mutation, and the production
+base's topology, objects and inventories require separate coverage.
+
+On Windows with Java 25 and the original 42.22.2 JAR, run
+`run-7014677649815155766` matched 240 native chunk payloads, including 32
+multipart downloads. The 30 server-thread download updates totaled 48.01 ms.
+Per-lane update p95 was 3.75 ms and max was 4.94 ms. Per-download delivery p95
+was 5.01 ms and max was 7.22 ms. This is one baseline burst with the current
+server-thread serialization path.
+
+The paired run `run-14227127983473359492` covered 90 distinct chunks and
+seeded 6,226 saveable squares, 10,144 serializable objects, and movable data on
+82 container objects. It reached Z=-1 through Z=2 and placed one BasementDig
+marker. All 240 requests per arm matched native bytes. Total uncompressed
+payload across requests grew from 743,757 to 7,477,840 bytes. Serialization
+p95 was 0.676 ms before seeding and 0.683 ms after. The maximum was 1.89 ms
+in both arms. Delivery p95 was 5.37 ms before seeding and 7.75 ms after.
+This fixture did not reproduce the multi-second serialization stall.
 
 ### JVM pauses and allocation during moving-object updates
 
@@ -997,7 +1479,9 @@ mvn verify -Pserver-integration "-Dpz.it.streaming=true"
 
 This keeps one original-JAR child per Maven invocation. In the second pass
 the script creates a separate database and distinct migration-owner and
-engine roles inside its disposable PostgreSQL cluster. The fixture copies
+engine roles inside its disposable PostgreSQL cluster. The fixture creates
+a minimal `player_rel.server` registry before startup and checks that the
+engine provisions its dataset under the configured server ID. The fixture copies
 255 of the baseline's 256 files into the new run directory. It requires the
 first cycle to read the disk seed and generate the one absent chunk, then
 requires five reload cycles to decode every chunk from a buffer after save
@@ -1008,6 +1492,110 @@ The child shuts down through the regular suite lifecycle. The observer loads the
 lazy map-download worker without initializing it to check the two transformed
 methods. The scenario checks original-JAR origin and helper linkage after
 streaming, including the loader and saver classes that load during the run.
+It also verifies that the shared journal heartbeat reports native worker
+queues, separate JDBC and assembly timings, committed baseline records,
+database downloads, and mutation marks, coalescing, and changed rows with
+player persistence disabled.
+The mutation fixture executes native transient-object, ordinary-object,
+and corpse removal paths. It checks that transient and no-op removals
+leave the mark count unchanged while a removed corpse marks its square.
+It checks that all 256 cold coordinates skip SQL, then checks 1,280 warm
+map reads in 80 batches with one lease per cell. The download burst checks 240
+native replies across 30 connections in 30 batched reads, including the
+connection identity and request number. Detached scratch rows check a
+database miss, a native-only chunk, an all-removed square set, a malformed
+baseline, and a revision change between assembly and the native fallback.
+The scratch probe compares the startup index scan with commit publication
+for signed coordinates and checks cell invalidation on a square write.
+The native-only batch probe checks window splitting, repeated coordinates,
+prepared native buffers, and a missing coordinate.
+Save checks verify cross-chunk commits, bounded lease use, detached pending
+reads, and whole-checkpoint rollback when a square violates a constraint.
+A scratch batch checks that failing one checkpoint retries its valid peer
+and that a subsequent save of the same coordinate commits in order.
+A scratch save sequence verifies that a metadata-only update sends no square
+payloads, edited slots send only their delta, an identical cached save skips
+JDBC, and a failed save leaves the committed comparison snapshot intact.
+A watermark-only save verifies that earlier square mutations are covered and
+a newer mutation remains visible.
+
+Add `-VerifySaveBatches` to the replay command to benchmark detached
+checkpoint writes after the migration fixture. It copies the captured native
+blobs and square records into scratch tables in the disposable database.
+Every run starts with half the coordinates absent and half with an older
+checkpoint, including changed square bytes and obsolete slots. It compares
+the per-chunk transaction pattern with bulk transactions on one and four
+virtual threads. A transaction contains up to 16 chunks and 8 MiB of
+detached data. The replay checks native bytes, baseline revisions and square
+rows after each measured round. It reports loopback medians and a separate
+64-chunk run with 50 ms injected before each measured JDBC call. This
+experiment measures the SQL handoff after capture. The live queue, connection
+pool contention, unload latency and recovery are outside its scope.
+
+To exercise the manager-owned schema, pass `-ManagerMigration` with the paths to
+the manager's V63 and V64 SQL files in order. The script applies both files in
+the disposable database as `apocalipsebr`. The child then uses
+`pz_server_01` without a migration URL. The fixture checks that engine schema
+history was never created, the existing dataset is reused, and a second
+registered server's row at the same chunk coordinate stays unchanged.
+
+The migration fixture also enables the V3 square shadow projection. The owner
+places objects in 48 distinct ground squares and applies four native color
+changes per square for 12 frames. It removes one fixture object, waits for
+the square writer to drain, and records a fresh vanilla encoding for each
+square. The parent queries all 48 rows using the engine role and checks exact
+byte parity, hook installation, coalescing, and zero capture gaps. The
+`chunk-square-metrics.properties` artifact separates owner capture time,
+detached payload bytes, worker commit time and worst capture-to-commit lag.
+Both experimental projections are enabled in this fixture. The square
+statistics cover this bounded synthetic workload and exclude JVM allocation
+measurement, weather, direct Lua mutations, and database reads for downloads.
+
+Windows, Java 25, original 42.22.2 and PostgreSQL 17.6 passed in
+`run-2168610972228219217`. All 48 rows matched native square bytes. The
+workload produced 2,357 dirty marks, 220 captures and 8,382 payload bytes.
+Owner capture totaled 5.04 ms, with a 1.24 ms maximum frame. The writer spent
+52.54 ms across 28 database batches, with a 10.70 ms maximum
+capture-to-commit delay. There were zero capture gaps and no queued or
+in-flight square writes at graceful shutdown.
+
+With V4 enabled, `run-17948233268595816391` exercised 255 disk imports,
+one generated miss, and 1,280 subsequent PostgreSQL reloads. All 1,280
+reloads used the square records and passed the native length and CRC check.
+There were 1,492 baseline publications and no rejected payloads.
+`chunk-square-load-cost.csv` measures the loader call including the JDBC
+lookup, reconstruction and native decode. The square-backed calls totaled
+1.44 s wall time and 77,221,832 allocated bytes on the loader thread,
+or 1.13 ms and 58.9 KiB per load. The separate fallback group is the initial
+disk/generation cycle and is not a matched PostgreSQL blob comparison.
+The square read fixture has no live clients and does not measure the
+potential savings from changing unload serialization.
+
+### PostgreSQL download burst
+
+The isolated migration scenario enables the default-off PostgreSQL download
+switch for its second streaming cycle. A recorded-peer fixture changes one
+square in each of eight already published chunks and calls the native square
+hot-save notification. It waits for the incremental writer to commit before
+starting 30 connections with eight requests each. There is no native
+checkpoint between those edits and the burst.
+
+The fixture reassembles each native `SentChunk` stream, validates its
+version, length and CRC, and checks that it contains the exact modified
+native square bytes. Unrelated live square state can differ from the
+committed checkpoint. Only `PlayerDownloadServer.update()` is included in
+the main-thread serialization count. The JDBC-backed packets must make
+zero `SaveLoadedChunk()` calls there. The fixture also checks that returning
+the payloads does not grow the vanilla request-buffer pool.
+
+On Windows with Java 25, original 42.22.2 and PostgreSQL 17.6,
+`run-13381230682919971878` delivered all 240 payloads with zero
+server-thread `SaveLoadedChunk()` calls and no pool growth. The 30 server
+updates totaled 1.31 ms. Delivery p95 was 99.65 ms and the maximum was
+103.48 ms, including worker queueing, database work and packet assembly in
+the recording-peer fixture. The run also passed all 1,280 square-backed
+map reloads and graceful shutdown. This is a hot-coordinate burst across
+eight chunks, with no connected vanilla client or forced database failure.
 
 ## Live chunk storage A/B benchmark
 
@@ -1065,6 +1653,79 @@ for PostgreSQL. The storage-write phase measured 0.51 s and 1.44 s,
 respectively. The PostgreSQL cache preparation logged 534–1,404 warmed
 blocks per reload outside the timed cycles.
 
+### Chunk allocation and retention profiling
+
+Add `-Dpz.it.chunkAllocation=true` to a streaming or chunk-storage benchmark
+run. The child records `chunk-allocation.jfr` with the JDK 25 profile and
+post-GC object counts. The test uses G1. Use the same seed, heap, and profile
+for each comparison arm.
+
+- `chunk-allocation-windows.csv` records process allocation counter deltas
+  from request to loaded and from release to save drain. The timestamps
+  bound matching windows in the JFR recording. The counters cover JVM work
+  on all reported threads, including activity outside chunk code.
+- `chunk-allocation-stages.csv` records platform-thread allocation deltas for
+  cell integration, the synchronous perimeter pass, chunk activation,
+  native load, detach, and save. Nested stage totals overlap. The
+  platform-thread save counters exclude the asynchronous PostgreSQL batch
+  workers. Use JFR stack samples to see allocation from those workers.
+- Post-drain checkpoints after the first warm and final reload force GC
+  outside the load and save windows. The CSV reports the resulting live heap
+  and direct-buffer use. PostgreSQL rows also report pending save bytes,
+  in-flight batches and retained checkpoint bytes. Fresh-only arms have a
+  single post-drain checkpoint.
+- JFR weights estimate allocation at sampled sites. Post-GC heap measures
+  live objects at a checkpoint. Six loads of one footprint exercise drain
+  and reuse. They cannot establish long-running retention under player churn.
+
+```powershell
+mvn verify -Pserver-integration "-Dit.test=ChunkStorageBenchmarkIT" "-Dpz.it.postgresBin=Z:/postgresql/bin" "-Dpz.it.streamingProfile=smoke" "-Dpz.it.heap=6g" "-Dpz.it.chunkAllocation=true"
+```
+
+#### RC1 allocation review on Windows
+
+JDK 25.0.1, G1, 6 GiB maximum heap, original 42.23.0-RC1, and the same
+shaded agent were used in each arm. The four-cell footprint had 256 chunks.
+Warm results cover five reloads, or 20 cell integrations and 1,280 chunk
+operations. All arms passed with graceful shutdown.
+
+| Perimeter configuration | First perimeter pass across four cells | Warm perimeter bytes/cell | Warm cell integration bytes/cell |
+| --- | ---: | ---: | ---: |
+| Entire perimeter module off | 99,504 B | 24,527 B | 259,188 B |
+| Lookup and pointer reuse, pair reuse off | 360,928 B | 24,559 B | 251,640 B |
+| Default, all three enabled | 767,744 B | 13,079 B | 247,904 B |
+
+Pair reuse added 406,816 B in the first measured perimeter cycle versus
+lookup and pointer reuse alone. It lowered warm perimeter allocation on
+every reload. The final post-GC heap was 0.61 MiB above the pair-off arm.
+The pass clears square references and matrix entries at the boundary and
+retains backing capacity on the owner thread.
+
+PostgreSQL 17.6 used the disposable loopback server and prewarmed seeded
+reloads. JVM-wide allocation in the load window was 51,072 B/chunk from
+disk and 86,651 B/chunk from PostgreSQL. In the release-to-save-drain window
+it was 32,722 B/chunk from disk and 60,695 B/chunk from PostgreSQL. On first
+generation, the same save window allocated 31.66 MiB on disk and 46.75 MiB
+on PostgreSQL. Those first-load figures are excluded from the warm averages.
+
+JFR sampled PostgreSQL tuple buffers on the load worker and parameter
+encoding and SQL parsing on the virtual batch-save threads. Sample weights
+estimate allocation, and the stage counters from the native save worker
+only cover that platform thread. The workload passed the drain check
+with zero outstanding save bytes and batches after each PostgreSQL cycle.
+The seeded checkpoint cache used 1.04–1.05 MB over the warm cycles, within
+its 16 MiB cap. Final direct-buffer use was 2.06 MiB on both storage arms.
+The full post-GC heap grew by 12.58 MiB on disk and 13.66 MiB on PostgreSQL
+between the first and final warm checkpoints, so the short run does not
+establish a long-running heap plateau.
+
+Results are in
+[`target/chunk-allocation-perimeter-summary.txt`](../../target/chunk-allocation-perimeter-summary.txt)
+and the
+[storage allocation summary](../../target/chunk-storage-benchmark/run-16701997652588200754/allocation-summary.txt).
+The storage directory includes markers that identify the individual JFR
+recordings and CSVs.
+
 ## Room registration
 
 Open the [Project Zomboid server integration](https://github.com/rbm4/apocalipsebr-zomboid-patches/actions/workflows/server-integration.yml)
@@ -1100,6 +1761,111 @@ assertion requires the original three global validations and final global
 rebuild on direct calls in all arms. Scoped Lua growth must run zero global
 passes. The assertion also verifies the transformed original-JAR call sites.
 There is no wall-clock pass threshold.
+
+## Player capture measurements
+
+```powershell
+mvn verify -Pserver-integration "-Dpz.it.playerCapture=true" "-Dpz.it.verifyStartupHooks=false"
+```
+
+The test probe runs after readiness from the original `ServerMap.preupdate()` on
+the server thread. It reconstructs disposable offline players and uses the
+packaged live snapshot, item tracker, relational projection and row diff.
+The fixture uses vanilla `Base.Apple` items and nested player Lua modData with
+distinct text values. The CSV includes an empty baseline, inventory-only cases
+with 250, 2,000 and 4,000 items, a modData-only case with 1,024 text values, and
+a combined case. The warmup is recorded separately. Each case compares a baseline
+with a fresh capture after adding a synthetic player modData marker. Temporary
+players are discarded before the probe finishes. No login, mods, Steam, Workshop,
+or PostgreSQL services are needed. The scenario uses the isolated fixture.
+
+`player-capture.csv` reports elapsed nanoseconds, JVM thread-allocated bytes,
+snapshot and graph budget estimates, and row counts where applicable. The JVM
+counter is cumulative allocation during each stage, including objects that become
+unreachable before it ends. Fixture creation and CSV output sit outside the timed
+stages. Projection includes row indexing. Projection and diff are invoked directly
+on the test thread so their samples exclude SQL, worker queueing and JDBC alias
+lookups. The reported bytes are independent of retained heap and serialized size.
+A budget failure keeps the attempted charge and the metrics collected up to that
+point. The assertion requires the 4,000-item fixture to complete with the default
+32 MiB snapshot ceiling. The measurements have no allocation or timing thresholds.
+
+The same opt-in also runs a separately reported correctness fixture with two
+vanilla apples. It changes one apple's condition and age in separate captures.
+Each edit must produce exactly one update to the expected column and stable item
+ID. An unchanged capture and a capture after restoring both values must produce
+zero row changes. The probe projects the detached snapshots after the live item
+has been restored to exercise snapshot isolation. The check writes
+`player-capture-item-delta.txt` and runs outside the measured workloads. It also
+compares rows before and after a round trip through the snapshot's journal serialization.
+
+### Sustained player allocation
+
+```powershell
+$fixture = @('-Pserver-integration', '-Dpz.it.playerAllocation=true', '-Dpz.it.verifyStartupHooks=false')
+mvn verify @fixture
+mvn failsafe:integration-test failsafe:verify @fixture '-Dpz.it.reportsDirectory=target/failsafe-player-allocation-repeat'
+```
+
+The second invocation reuses the packaged agent, starts a fresh server and
+retains a separate Failsafe report. Match the JAR, JDK, heap and fixture settings
+when comparing builds. Run the one-shot player capture and exact condition/age
+regression separately with `pz.it.playerCapture`.
+
+The probe uses the same original `ServerMap.preupdate()` entry point. It warms
+one idle, one full-graph and one direct-item window, then measures each arm
+three times in a single isolated world with a fixed world seed. Each arm targets
+four seconds. The full-graph arm offers a capture
+every 250 ms for a disposable offline player with 2,000 apples. Captures
+alternate between unchanged inventory and one condition edit. The server
+captures live state and a test-owned platform worker projects, indexes and
+compares the detached snapshot. It keeps one capture in flight, skips missed
+slots and leaves one cadence interval for the last job to finish. Actual elapsed
+time includes any remaining drain and the next vanilla tick. Idle windows hold
+the same fixture and baseline without requesting captures. Vanilla ticks
+continue throughout the comparison.
+
+The direct-item arm uses the same inventory size, edit, cadence, and worker.
+It reads the known item's condition on the server thread and hands a detached
+scalar to the worker. The test-only cache compares against the last committed
+condition. For a change, it calls the production delta SQL writer with one
+row against a transactional JDBC double. The assertion requires zero snapshot,
+projection, indexing, and diff work in the measured direct cycles. Outside
+those windows, a full-graph oracle checks row parity and the fixture injects a
+write failure to verify rollback, retry, and suppression of unchanged values.
+`player-direct-condition.txt` records those assertions. This experiment covers
+a known item and column. Production item discovery, scheduling, journaling,
+and real PostgreSQL execution are outside its scope.
+
+Four additional windows compare 250 plain apples with 250 items in a
+mixed inventory with two nested bags, 250 apples with 1,024 small player and item
+Lua values, and 250 apples with 64 opaque buffers of 4 KiB each. The fixture
+checks projected inventory and Lua counts, opaque bytes and dictionary
+provenance after a live buffer edit, and exact condition-column changes on the
+same stable item ID. Captures and comparisons use packaged production code.
+These windows exclude database calls, the production mutation queue and journal
+I/O, connected clients and server mods.
+
+Each run directory retains the recording, fixture settings, JAR hashes and CSVs.
+
+- `player-allocation-windows.csv` reports process allocation rate, server-thread
+  share, worker bytes, workload counts and allocation per capture, item and projection. GC
+  pause durations are clipped to each window. The last naturally observed
+  post-GC heap value is blank when unavailable.
+- `player-allocation-stages.csv` records per-capture elapsed time and thread
+  allocation for capture, projection, indexing and diff. It also records the
+  snapshot and graph budget estimates and projected and changed row counts.
+  For direct cycles, the capture columns measure the scalar read and the
+  direct-write columns measure the worker operation, including the JDBC double.
+- `player-allocation-sites.csv` and `player-allocation-classes.csv` rank JFR
+  allocation samples by estimated bytes, with server, worker and other-thread
+  lanes. Sampling weights and cumulative JVM allocation counters are different
+  measurements. The process and thread counters include fixture and server work
+  within the measurement window.
+- `player-allocation-summary.csv` reports min, median and max across measured
+  windows. The four 250-item shapes each have one window per run. Fixture
+  correctness and evidence presence are asserted. Allocation, GC and timing
+  values are diagnostic.
 
 ## Automatically discovered hook checks
 

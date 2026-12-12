@@ -2,14 +2,131 @@ package cloud.apocalipse.pz.agent.features.npc;
 
 import java.util.*;
 import java.lang.reflect.InvocationTargetException;
+import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Seat;
 import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureBindings;
 import cloud.apocalipse.pz.agent.features.npc.planning.NpcDecisionPlanner;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
 import org.junit.jupiter.api.Test;
+import zombie.iso.IsoGridSquare;
+import zombie.iso.IsoDirections;
+import zombie.iso.IsoObject;
+import zombie.iso.SpriteDetails.IsoFlagType;
+import zombie.iso.sprite.IsoSprite;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class NpcAdaptersTest {
+    @Test void restoresNpcPositionsUsingTheOriginalGameClasses() throws Exception {
+        var log = java.nio.file.Path.of("target/npc-restored-seat-fixture.log");
+        var classpath = System.getProperty("pz.game.jar") + java.io.File.pathSeparator + System.getProperty("java.class.path");
+        var process = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin/java").toString(),
+            "-Xverify:all", "-cp", classpath, NpcAdaptersTest.class.getName(), "restored-seat")
+            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertTrue(process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "Restored seat fixture exceeded its timeout");
+            assertEquals(0, process.exitValue(), java.nio.file.Files.readString(log));
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    @Test void serverAttackClearsVanillaBiteGuardOnSuccessAndFailure() throws Exception {
+        var log = java.nio.file.Path.of("target/npc-attack-presentation-fixture.log");
+        var classpath = System.getProperty("pz.game.jar") + java.io.File.pathSeparator + System.getProperty("java.class.path");
+        var process = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin/java").toString(),
+            "-Xverify:all", "-cp", classpath, NpcAdaptersTest.class.getName(), "attack-presentation")
+            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertTrue(process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "Attack presentation fixture timed out");
+            assertEquals(0, process.exitValue(), java.nio.file.Files.readString(log));
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    private void checkAttackPresentation() throws Exception {
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        var unsafe = (sun.misc.Unsafe) field.get(null);
+        var actor = (zombie.characters.IsoPlayer) unsafe.allocateInstance(zombie.characters.IsoPlayer.class);
+        setField(zombie.characters.IsoGameCharacter.class, actor, "gameVariables",
+            new zombie.core.skinnedmodel.advancedanimation.AnimationVariableSource());
+        actor.setAttackType(zombie.AttackType.NONE);
+        try (var attack = new ServerHumanCombatNetwork.AttackPresentation(actor, true, false)) {
+            assertEquals(zombie.AttackType.SHOT, actor.getAttackType());
+            actor.setVariable("ZombieHitReaction", "Shot");
+        }
+        assertEquals("", actor.getAttackType().toString());
+        assertEquals("", actor.getVariableString("ZombieHitReaction"));
+        assertThrows(IllegalStateException.class, () -> {
+            try (var attack = new ServerHumanCombatNetwork.AttackPresentation(actor, false, true)) {
+                assertEquals(zombie.AttackType.MELEE_TO_FLOOR, actor.getAttackType());
+                assertTrue(actor.isAimAtFloor());
+                throw new IllegalStateException("simulated packet failure");
+            }
+        });
+        assertEquals(zombie.AttackType.NONE, actor.getAttackType());
+        assertFalse(actor.isAimAtFloor());
+    }
+
+    private void checkBiteReactionExpiry() throws Exception {
+        var field = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        var unsafe = (sun.misc.Unsafe) field.get(null);
+        var actor = (zombie.characters.IsoPlayer) unsafe.allocateInstance(zombie.characters.IsoPlayer.class);
+        var reaction = new ServerHumanBiteReaction();
+        long now = 2_000_000_000L;
+
+        actor.setHitReaction("Bite");
+        reaction.begin(actor.getHitReaction(), now);
+        reaction.expire(actor, false, now + ServerHumanBiteReaction.HOLD_NANOS - 1);
+        assertEquals("Bite", actor.getHitReaction());
+        reaction.expire(actor, false, now + ServerHumanBiteReaction.HOLD_NANOS);
+        assertEquals("", actor.getHitReaction());
+
+        actor.setHitReaction("Bite");
+        reaction.begin(actor.getHitReaction(), now);
+        actor.setHitReaction("Shot");
+        reaction.expire(actor, false, now + ServerHumanBiteReaction.HOLD_NANOS);
+        assertEquals("Shot", actor.getHitReaction());
+
+        actor.setHitReaction("EndDeath");
+        actor.setDeathDragDown(true);
+        reaction.begin(actor.getHitReaction(), now);
+        reaction.expire(actor, true, now + ServerHumanBiteReaction.HOLD_NANOS);
+        assertEquals("EndDeath", actor.getHitReaction());
+    }
+
+    private void checkRestoredSeatClassification() {
+        var seatSprite = new IsoSprite();
+        seatSprite.getProperties().set(IsoFlagType.solidtrans);
+        var otherSprite = new IsoSprite();
+        otherSprite.getProperties().set(IsoFlagType.solid);
+        var metadata = new ServerHumanFurnitureWorld.Descriptor("W", new Seat(0, 0, 0, Set.of("Front")));
+        var world = new ServerHumanFurnitureWorld(new ServerHumanFurnitureWorld.Catalog() {
+            @Override public ServerHumanFurnitureWorld.Descriptor describe(IsoSprite sprite) {
+                return sprite == seatSprite ? metadata : null;
+            }
+            @Override public void clear() { }
+        });
+        var square = new IsoGridSquare(null, null, 5, 6, 1);
+        square.getProperties().set(IsoFlagType.solidfloor);
+        square.getProperties().set(IsoFlagType.solidtrans);
+        var furniture = new IsoObject(null, square, seatSprite);
+        square.getObjects().add(furniture);
+        assertTrue(world.blockedBySeat(square));
+
+        var unrelatedBlocker = new IsoObject(null, square, otherSprite);
+        square.getObjects().add(unrelatedBlocker);
+        assertFalse(world.blockedBySeat(square));
+        square.getObjects().remove(furniture);
+        assertFalse(world.blockedBySeat(square));
+        square.getObjects().remove(unrelatedBlocker);
+        square.getObjects().add(furniture);
+        square.getProperties().set(IsoFlagType.water);
+        assertFalse(world.blockedBySeat(square));
+    }
+
     public static class Cell {
         private final Set<Object> objectList=new HashSet<>();
         public Set<Object> objects(){return objectList;}
@@ -67,8 +184,105 @@ public class NpcAdaptersTest {
 
     public static void main(String[] args) throws Exception {
         var fixture = new NpcAdaptersTest();
+        if (args.length > 0 && args[0].equals("attack-presentation")) {
+            fixture.checkAttackPresentation();
+            fixture.checkBiteReactionExpiry();
+            return;
+        }
+        if (args.length > 0 && args[0].equals("restored-seat")) {
+            fixture.checkRestoredSeatClassification();
+            fixture.checkDialogueReleasePreservesStoppingFloor();
+            fixture.checkCorpseCleanupOccupancy();
+            return;
+        }
         fixture.transformedFurnitureMutationsInvalidateIssuedBindingsOnly();
         fixture.transformedCellUnloadRejectsStaleTokensBeforeNativeWorkAndRestoresScopeOnFailure();
+    }
+
+    private void checkCorpseCleanupOccupancy() throws Exception {
+        var singleton = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        singleton.setAccessible(true);
+        var unsafe = (sun.misc.Unsafe) singleton.get(null);
+        var actor = (zombie.characters.IsoPlayer) unsafe.allocateInstance(zombie.characters.IsoPlayer.class);
+        var peer = (zombie.characters.IsoPlayer) unsafe.allocateInstance(zombie.characters.IsoPlayer.class);
+        var corpse = (zombie.characters.IsoZombie) unsafe.allocateInstance(zombie.characters.IsoZombie.class);
+        var peerGrip = new zombie.core.skinnedmodel.BaseGrappleable(peer);
+        var corpseGrip = new zombie.core.skinnedmodel.BaseGrappleable(corpse);
+        setField(zombie.characters.IsoGameCharacter.class, peer, "grappleable", peerGrip);
+        setField(zombie.characters.IsoGameCharacter.class, corpse, "grappleable", corpseGrip);
+        setField(zombie.characters.IsoGameCharacter.class, corpse, "health", 1f);
+        setField(zombie.core.skinnedmodel.BaseGrappleable.class, corpseGrip, "beingGrappled", true);
+        setField(zombie.core.skinnedmodel.BaseGrappleable.class, corpseGrip, "grappledBy", peer);
+        setField(zombie.core.skinnedmodel.BaseGrappleable.class, peerGrip, "grapplingTarget", corpse);
+        setField(zombie.core.skinnedmodel.BaseGrappleable.class, peerGrip, "isGrappling", true);
+        corpse.setReanimatedForGrappleOnly(true);
+
+        var world = new cloud.apocalipse.pz.agent.features.npc.traversal.TraversalWorld();
+        var traversal = new cloud.apocalipse.pz.agent.features.npc.traversal.HumanTraversal(
+            actor, world, (from, to) -> true, () -> true, entering -> {}, () -> {});
+        world.add(peer);
+        try {
+            var square = new IsoGridSquare(null, null, 5, 6, 1);
+            square.getProperties().set(IsoFlagType.solidfloor);
+            square.getMovingObjects().add(peer);
+            square.getMovingObjects().add(corpse);
+            assertFalse(cloud.apocalipse.pz.agent.features.npc.traversal.BodyOccupancy.blocks(corpse, actor), "Guarded travel can pass a hauled corpse");
+            assertTrue(traversal.clearForTravel(square));
+
+            corpse.setReanimatedForGrappleOnly(false);
+            assertFalse(traversal.clearForTravel(square), "A live zombie still blocks travel");
+            corpse.setReanimatedForGrappleOnly(true);
+            world.remove(peer);
+            square.getMovingObjects().remove(peer);
+            assertTrue(traversal.clearForTravel(square), "A player-hauled corpse is also nonblocking");
+            world.add(peer);
+            setField(zombie.core.skinnedmodel.BaseGrappleable.class, peerGrip, "isGrappling", false);
+            assertFalse(traversal.clearForTravel(square), "A stale grapple grants no exemption");
+
+            var wall = new IsoGridSquare(null, null, 5, 7, 1);
+            wall.getProperties().set(IsoFlagType.solidfloor);
+            wall.getProperties().set(IsoFlagType.solid);
+            wall.getMovingObjects().add(peer);
+            assertFalse(traversal.clearForTravel(wall), "Solid geometry still blocks travel");
+        } finally {
+            world.remove(peer);
+            traversal.close();
+        }
+    }
+
+    private static void setField(Class<?> owner, Object target, String name, Object value) throws Exception {
+        var field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    private void checkDialogueReleasePreservesStoppingFloor() throws Exception {
+        var singleton = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        singleton.setAccessible(true);
+        var unsafe = (sun.misc.Unsafe) singleton.get(null);
+        var human = (ServerHuman) unsafe.allocateInstance(ServerHuman.class);
+        var body = (zombie.characters.IsoPlayer) unsafe.allocateInstance(zombie.characters.IsoPlayer.class);
+        for (var entry : Map.of("authority",Thread.currentThread(),"player",body,"definition",
+                new ServerHumanDefinition("floor-test","FloorTest","Floor Test",20.5f,20.5f,1,
+                    IsoDirections.S,false,"Tourist")).entrySet()) {
+            var field = ServerHuman.class.getDeclaredField(entry.getKey());
+            field.setAccessible(true);
+            field.set(human,entry.getValue());
+        }
+        var forward = zombie.characters.IsoGameCharacter.class.getDeclaredField("forwardDirection");
+        forward.setAccessible(true);
+        forward.set(body,new zombie.iso.Vector2());
+        body.setPosition(10.5f,12.5f,0);
+        human.rememberPost();
+
+        var execution = new cloud.apocalipse.pz.agent.features.npc.brain.HumanActionExecution(
+            new cloud.apocalipse.pz.agent.features.npc.brain.HumanAction.ReturnHome());
+        execution.update(1,new ServerHumanActuator(human));
+        assertEquals(cloud.apocalipse.pz.agent.features.npc.brain.HumanActionExecution.Status.SUCCEEDED,execution.status());
+        assertEquals(10.5f,body.getX());
+        assertEquals(12.5f,body.getY());
+        assertEquals(0f,body.getZ());
+        assertEquals(0f,body.realz);
     }
 
     void transformedFurnitureMutationsInvalidateIssuedBindingsOnly() throws Exception {

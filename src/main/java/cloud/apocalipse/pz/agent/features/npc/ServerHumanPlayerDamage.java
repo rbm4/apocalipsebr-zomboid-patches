@@ -36,14 +36,17 @@ public final class ServerHumanPlayerDamage {
     public static float health(IsoPlayer victim){
         victim.getBodyDamage().calculateOverallHealth();return victim.getBodyDamage().getOverallBodyHealth();
     }
-    public static void importLoss(IsoPlayer attacker,IsoPlayer victim,HandWeapon weapon,float before){
+    public static float legInjury(IsoPlayer victim){
+        return ServerHumanPhysiology.nativeLegInjury(victim);
+    }
+    public static void importLoss(IsoPlayer attacker,IsoPlayer victim,HandWeapon weapon,float before,float previousLegInjury){
         var human=ServerHumanFactory.tradingHuman(victim.getOnlineID());
         if(human==null||human.player!=victim)return;
         float after=health(victim);
         if(!Float.isFinite(before)||!Float.isFinite(after))return;
         float loss=Math.clamp((before-after)/100F,0,1);
         if(loss>0&&human.healing!=null)human.healing.hurt(System.nanoTime());
-        if(loss>0)human.state.dispatch(new HumanMutation.Damage(loss,0,0,0));
+        human.physiology.importNativeDamage(loss,previousLegInjury);
         if(human.state.snapshot().dead()&&human.profile.encounter().enabled())human.deathKiller=ServerHumanEncounters.key(human,attacker);
         human.physiology.project();
         if(loss>0)human.speech.damage(attacker,loss,weapon,System.nanoTime());

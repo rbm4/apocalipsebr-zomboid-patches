@@ -26,10 +26,15 @@ public final class SquadAssistModule {
         if(assisting!=null&&(!assisting.ally().equals(report.ally())||!assisting.incarnation().equals(report.incarnation())
             ||!assisting.threat().identity().equals(report.threat().identity()))){cancel(actuator);retry=now;}
         assisting=report;
+        if(!port.readyToRespond()){
+            transition("STANDING_UP",order);
+            port.pursuit(order,now,false);
+            return;
+        }
         var key=report.threat().identity();var frame=o.senses();
         boolean sampled=frame.sampled()&&now>=frame.sampledAtNanos()&&now-frame.sampledAtNanos()<=MAX_SAMPLE_AGE_NANOS
             &&frame.zombies()!=HumanSenses.Coverage.UNAVAILABLE;
-        var contact=sampled?frame.contacts().stream().filter(c->c.visible()&&c.identity().kind()==HumanSenses.Kind.ZOMBIE
+        var contact=sampled&&port.readyToEngage()?frame.contacts().stream().filter(c->c.visible()&&c.identity().kind()==HumanSenses.Kind.ZOMBIE
             &&(c.distanceSquared()<=2.25||c.identity().onlineId()==key.onlineId()&&c.identity().instanceId()==key.instanceId())
             &&now>=c.lastSeenNanos()&&now-c.lastSeenNanos()<=MAX_SAMPLE_AGE_NANOS)
             .min(java.util.Comparator.comparingDouble(HumanSenses.Contact::distanceSquared)).orElse(null):null;

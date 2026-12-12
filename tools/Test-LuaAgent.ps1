@@ -46,8 +46,9 @@ function Invoke-Smoke([string]$Main, [bool]$Accounts, [string]$Marker, [string]$
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     foreach ($key in @('JAVA_TOOL_OPTIONS','_JAVA_OPTIONS','JDK_JAVA_OPTIONS','APOCBR_POSTGRES_URL',
-            'APOCBR_TELEMETRY_ENDPOINT','APOCBR_TELEMETRY_API_KEY','APOCBR_BRIDGE_ENDPOINT','APOCBR_BRIDGE_API_KEY',
-            'PZMANAGER_MOD_UPDATE_TOKEN','PZMANAGER_RESTART_URL')) { $start.EnvironmentVariables.Remove($key) | Out-Null }
+            'APOCBR_TELEMETRY_ENDPOINT','APOCBR_BRIDGE_ENDPOINT','PZMANAGER_RESTART_URL')) {
+        $start.EnvironmentVariables.Remove($key) | Out-Null
+    }
     $arguments = @(
             ('-Dapocbr.postgres.enabled=' + $Accounts.ToString().ToLowerInvariant()),
             '-Dapocbr.postgres.url=jdbc:postgresql://localhost/fixture',

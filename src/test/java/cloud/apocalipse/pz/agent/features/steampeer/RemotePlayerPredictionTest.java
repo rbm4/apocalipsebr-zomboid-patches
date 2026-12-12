@@ -29,7 +29,6 @@ import zombie.characters.IsoPlayer;
 import zombie.characters.NetworkCharacterAI;
 import zombie.characters.NetworkPlayerAI;
 import zombie.core.raknet.UdpConnection;
-import zombie.core.random.RandStandard;
 import zombie.core.skinnedmodel.advancedanimation.AnimationVariableSource;
 import zombie.iso.IsoGridSquare;
 import zombie.iso.Vector3;
@@ -73,7 +72,6 @@ class RemotePlayerPredictionTest {
     public static final class Fixture {
         public static void main(String[] args) throws Exception {
             verifyHook(args[0]);
-            RandStandard.INSTANCE.init();
             var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
             unsafeField.setAccessible(true);
             var unsafe = (sun.misc.Unsafe) unsafeField.get(null);

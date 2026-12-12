@@ -14,6 +14,9 @@
         <revision>0.1.0-SNAPSHOT</revision>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>25</maven.compiler.release>
+        <pz.build.directory>${project.basedir}/target</pz.build.directory>
+        <pz.decompile.heap>4g</pz.decompile.heap>
+        <vineflower.version>1.11.2</vineflower.version>
         <byte-buddy.version>1.18.17</byte-buddy.version>
         <postgresql.version>42.7.14</postgresql.version>
         <hikaricp.version>7.1.0</hikaricp.version>
@@ -23,7 +26,7 @@
     <dependencies>
         <!-- Original archive only; never bundled in the agent. -->
         <dependency>
-            <groupId>local.projectzomboid</groupId><artifactId>original-game</artifactId><version>42.22.2</version>
+            <groupId>local.projectzomboid</groupId><artifactId>original-game</artifactId><version>42.23.0-RC1</version>
             <scope>system</scope><systemPath>${pz.game.jar}</systemPath>
         </dependency>
         <!-- Original-JAR-only runtime: ship isolated JDBC/pool dependencies in the agent. -->
@@ -70,20 +73,80 @@
         </dependency>
     </dependencies>
 
-    <!-- Maven compiles src/main/java only; versioned patches and decompiled
-         game sources remain owned by their existing patch scripts. -->
+    <!-- Maven compiles the agent against the original archive. Decompiled
+         game sources are generated for reference. -->
     <build>
+        <directory>${pz.build.directory}</directory>
         <finalName>apocbr-agent</finalName>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.5.4</version>
+                <configuration>
+                    <systemPropertyVariables>
+                        <pz.game.jar>${pz.game.jar}</pz.game.jar>
+                    </systemPropertyVariables>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.14.1</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.2.0</version>
+                <dependencies>
+                    <dependency>
+                        <groupId>org.vineflower</groupId>
+                        <artifactId>vineflower</artifactId>
+                        <version>${vineflower.version}</version>
+                    </dependency>
+                </dependencies>
+                <executions>
+                    <execution>
+                        <id>decompile-original-game</id>
+                        <phase>generate-sources</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <target xmlns:unless="ant:unless">
+                                <checksum file="${pz.game.jar}" algorithm="SHA-256" property="pz.jar.hash"/>
+                                <property name="pz.sources" location="${project.basedir}/decompiled/vineflower-${vineflower.version}-${pz.jar.hash}"/>
+                                <condition property="pz.sources.ready">
+                                    <and>
+                                        <available file="${pz.sources}/.complete" type="file"/>
+                                        <available file="${pz.sources}/zombie/network/GameServer.java" type="file"/>
+                                    </and>
+                                </condition>
+                                <sequential unless:set="pz.sources.ready">
+                                    <mkdir dir="${pz.sources}"/>
+                                    <delete file="${pz.sources}/.complete"/>
+                                    <java classname="org.jetbrains.java.decompiler.main.decompiler.ConsoleDecompiler"
+                                          fork="true" failonerror="true" maxmemory="${pz.decompile.heap}"
+                                          classpathref="maven.plugin.classpath">
+                                        <jvmarg value="-XX:ActiveProcessorCount=4"/>
+                                        <arg value="--skip-extra-files=true"/>
+                                        <arg value="--thread-count=4"/>
+                                        <arg value="--log-level=error"/>
+                                        <arg value="--folder"/>
+                                        <arg value="--only=zombie/"/>
+                                        <arg file="${pz.game.jar}"/>
+                                        <arg file="${pz.sources}"/>
+                                    </java>
+                                    <fail message="Vineflower did not generate zombie/network/GameServer.java">
+                                        <condition>
+                                            <not><available file="${pz.sources}/zombie/network/GameServer.java" type="file"/></not>
+                                        </condition>
+                                    </fail>
+                                    <touch file="${pz.sources}/.complete"/>
+                                </sequential>
+                                <echo level="info" message="Project Zomboid sources: ${pz.sources}"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -199,6 +262,9 @@
                         <artifactId>maven-failsafe-plugin</artifactId>
                         <version>3.5.4</version>
                         <configuration>
+                            <systemPropertyVariables>
+                                <pz.game.jar>${pz.game.jar}</pz.game.jar>
+                            </systemPropertyVariables>
                             <reportsDirectory>${pz.it.reportsDirectory}</reportsDirectory>
                             <summaryFile>${pz.it.reportsDirectory}/failsafe-summary.xml</summaryFile>
                             <statelessTestsetReporter implementation="org.apache.maven.plugin.surefire.extensions.junit5.JUnit5Xml30StatelessReporter">

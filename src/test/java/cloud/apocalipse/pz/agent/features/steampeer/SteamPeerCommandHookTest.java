@@ -25,7 +25,6 @@ import zombie.Lua.LuaManager;
 import zombie.characters.IsoPlayer;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.raknet.UdpEngine;
-import zombie.core.random.RandStandard;
 import zombie.network.GameClient;
 import zombie.network.GameServer;
 
@@ -65,7 +64,6 @@ public class SteamPeerCommandHookTest {
     }
 
     public static void main(String[] arguments) throws Exception {
-        RandStandard.INSTANCE.init();
         String target = "zombie.Lua.LuaEventManager";
         byte[] bytes = Files.readAllBytes(Path.of(arguments[0]));
         var loader = new ByteArrayClassLoader.ChildFirst(SteamPeerCommandHookTest.class.getClassLoader(), Map.of(target, bytes));

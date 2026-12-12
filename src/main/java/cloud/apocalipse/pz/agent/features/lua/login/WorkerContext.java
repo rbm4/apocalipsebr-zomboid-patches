@@ -21,7 +21,7 @@ public final class WorkerContext {
             if(config instanceof zombie.config.IntegerConfigOption number)options.put(config,number.getValue());
         }
         return new Snapshot(Map.copyOf(roles),copy(Roles.getDefaultForBanned()),copy(Roles.getDefaultForUser()),
-            copy(Roles.getDefaultForNewUser()),Collections.unmodifiableMap(options),Core.gameSaveWorld,
+            copy(Roles.getDefaultForNewUser()),Collections.unmodifiableMap(options),Core.gameSaveWorld(),
             SteamUtils.isSteamModeEnabled(),ServerWorldDatabase.instance.commandLineAdminUsername,ServerOptions.instance.maxAccountsPerUser.getValue(),username,username!=null && ServerWorldDatabase.isValidUserName(username));
     }
     private static Role copy(Role original) {
@@ -43,7 +43,7 @@ public final class WorkerContext {
     public static Role getDefaultForBanned(){var s=CURRENT.get();return s==null?Roles.getDefaultForBanned():s.banned;}
     public static Role getDefaultForUser(){var s=CURRENT.get();return s==null?Roles.getDefaultForUser():s.user;}
     public static Role getDefaultForNewUser(){var s=CURRENT.get();return s==null?Roles.getDefaultForNewUser():s.newUser;}
-    public static String world(){var s=CURRENT.get();return s==null?Core.gameSaveWorld:s.world;}
+    public static String world(){var s=CURRENT.get();return s==null?Core.gameSaveWorld():s.world;}
     public static String admin(Object original){var s=CURRENT.get();return s==null?((ServerWorldDatabase)original).commandLineAdminUsername:s.admin;}
     public static boolean steam(){var s=CURRENT.get();return s==null?SteamUtils.isSteamModeEnabled():s.steam;}
     public static boolean booleanOption(Object option){var s=CURRENT.get();return s==null?((zombie.config.BooleanConfigOption)option).getValue():(Boolean)s.options.get(option);}

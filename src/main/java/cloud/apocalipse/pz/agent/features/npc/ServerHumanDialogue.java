@@ -72,6 +72,13 @@ public final class ServerHumanDialogue {
         bind(api, "dialogueView", 3, f -> graphView(player(f),id(f),token(f),System.nanoTime()));
         bind(api, "dialogueSelect", 7, f -> graphSelect(player(f),id(f),token(f),f.get(3),integer(f.get(4)),f.get(5),integer(f.get(6)),System.nanoTime()));
         bind(api, "dialogueComplete", 4, f -> graphComplete(player(f),id(f),token(f),f.get(3),System.nanoTime()));
+        if (AgentConfiguration.booleanProperty(AgentConfiguration.NPC_ARG_APOCBR_NPC_QUESTS_ENABLED)) {
+            bind(api, "killQuestAction", 4, f -> killQuestAction(player(f), id(f), token(f), f.get(3)));
+            bind(api, "killQuestZombieCreated", 1, f -> { NpcKillQuests.created(f.get(0)); return null; });
+            bind(api, "killQuestZombieDied", 1, f -> { NpcKillQuests.died(f.get(0)); return null; });
+            bind(api, "killQuestPoll", 1, f -> NpcKillQuests.poll(Boolean.TRUE.equals(f.get(0))));
+            bind(api, "killQuestPaid", 2, f -> NpcKillQuests.paid(f.get(0), f.get(1)));
+        }
         bind(api, "teleport", 4, f -> teleport(player(f),f.get(1),f.get(2),f.get(3)));
         bind(api, "accountIdentity", 1, f -> owned(player(f))?(player(f).getSteamID()==0?"username:"+player(f).getUsername():"steam:"+Long.toUnsignedString(player(f).getSteamID())):null);
         bind(api, "dialogueFlags", 3, f -> dialogueFlags(player(f),id(f),f.get(2)));
@@ -85,6 +92,14 @@ public final class ServerHumanDialogue {
         api.rawset("version", 5.0);
         zombie.debug.DebugLog.log("[ApocBR][NPC] language="+HumanLanguage.locale()+"; source=apocbr.npc.language; default=PTBR");
         environment.rawset("ApocBRHumanAPI", api);
+    }
+    private static boolean killQuestAction(IsoPlayer p, int id, int token, Object requested) {
+        if (!(requested instanceof String action) || !java.util.Set.of("accept", "status", "turn_in").contains(action)) return false;
+        var session = session(p, id, token, System.nanoTime());
+        if (session == null || session.pendingAction == null || !near(session.human, p, 2.5)
+                || !(session.pendingAction.option().get("action") instanceof Map<?,?> binding)
+                || !("quest." + action).equals(binding.get("id"))) return false;
+        return NpcKillQuests.interact(p, session.human.definition.key(), action);
     }
     private interface Call { Object run(LuaCallFrame frame); }
     private static cloud.apocalipse.pz.agent.features.npc.persistence.ApocBRNpcStore.DialogueIdentity identity(IsoPlayer p,ServerHuman h,String dialogue) {
@@ -247,7 +262,7 @@ public final class ServerHumanDialogue {
     private static ServerHuman human(int id) {
         return id < 0 || id > Short.MAX_VALUE ? null : ServerHumanFactory.tradingHuman((short)id);
     }
-    private static boolean owned(IsoPlayer p) {
+    static boolean owned(IsoPlayer p) {
         if (p == null || p.isDead() || GameServer.IDToPlayerMap.get(p.getOnlineID()) != p) return false;
         UdpConnection c = GameServer.getConnectionFromPlayer(p);
         return c != null && c.isFullyConnected() && c.hasPlayer(p.getOnlineID()) && !GameServer.isDelayedDisconnect(p);

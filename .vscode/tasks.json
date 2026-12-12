@@ -12,10 +12,7 @@
                 "package"
             ],
             "options": {
-                "cwd": "${workspaceFolder}",
-                "env": {
-                    "JAVA_HOME": "${workspaceFolder}/jdk"
-                }
+                "cwd": "${workspaceFolder}"
             },
             "group": {
                 "kind": "build",
@@ -46,12 +43,53 @@
                 "test"
             ],
             "options": {
-                "cwd": "${workspaceFolder}",
-                "env": {
-                    "JAVA_HOME": "${workspaceFolder}/jdk"
-                }
+                "cwd": "${workspaceFolder}"
             },
             "group": "test",
+            "problemMatcher": [
+                {
+                    "owner": "apocbr-maven",
+                    "fileLocation": "absolute",
+                    "severity": "error",
+                    "pattern": {
+                        "regexp": "^\\[ERROR\\]\\s+(.+\\.java):\\[(\\d+),(\\d+)\\]\\s*(.*)$",
+                        "file": 1,
+                        "line": 2,
+                        "column": 3,
+                        "message": 4
+                    }
+                }
+            ]
+        },
+        {
+            "label": "Agent: resolve Maven classpath",
+            "type": "shell",
+            "command": "mvn",
+            "args": [
+                "-B",
+                "-ntp",
+                "-Dmdep.outputFile=target/maven-classpath.txt",
+                "generate-sources",
+                "dependency:build-classpath"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Agent: check compilation",
+            "type": "shell",
+            "command": "mvn",
+            "args": [
+                "-B",
+                "-ntp",
+                "clean",
+                "test-compile"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
             "problemMatcher": [
                 {
                     "owner": "apocbr-maven",

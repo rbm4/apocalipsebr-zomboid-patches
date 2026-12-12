@@ -26,17 +26,25 @@ final class PlayerDatabase {
         Receipt { aliases=Map.copyOf(aliases); }
     }
     private final Connections connections;
-    private final PlayerMetrics sqlMetrics=new PlayerMetrics();
-    PlayerDatabase(Connections connections) { this.connections=()->{
-        long started=System.nanoTime();
-        try{Connection raw=connections.open();sqlMetrics.borrowed(System.nanoTime()-started,false);return sqlMetrics.connection(raw);}
-        catch(SQLException failure){sqlMetrics.borrowed(System.nanoTime()-started,true);throw failure;}
-    }; }
+    private final PlayerMetrics sqlMetrics;
+
+    PlayerDatabase(Connections connections) {
+        sqlMetrics = AgentConfiguration.postgresVerboseDiagnostics() ? new PlayerMetrics() : null;
+        this.connections = sqlMetrics == null ? connections : () -> sqlMetrics.connection(connections);
+    }
     static UUID named(String value) { return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8)); }
-    private record Cached(UUID head,long revision,Map<PlayerDelta.Key,Map<String,Object>> rows,long bytes) {}
+    private record Cached(UUID head,long revision,Map<PlayerDelta.Key,PlayerCapture.Row> rows,long bytes) {}
     private final Map<UUID,Cached> cache=new LinkedHashMap<>(16,.75f,true);
     private long cacheBytes,cacheMisses,createdRows,updatedRows,deletedRows,unchangedGraphs;
-    String mutationMetrics(){return sqlMetrics.report(System.nanoTime())+"; deltaCreated="+createdRows+"; deltaUpdated="+updatedRows+"; deltaDeleted="+deletedRows+"; unchangedGraphs="+unchangedGraphs+"; cacheMisses="+cacheMisses+"; cacheBytes="+cacheBytes+"; equipmentRefsSkipped="+PlayerCapture.skippedEquipmentReferences()+"; duplicateItemsSkipped="+PlayerCapture.skippedDuplicateItems()+"; externalRefsSkipped="+PlayerCapture.skippedExternalReferences()+"; nativeIdChanges="+PlayerSnapshot.nativeIdChanges();}
+    String mutationMetrics() {
+        if (sqlMetrics == null) return "";
+        return sqlMetrics.report(System.nanoTime()) + "; deltaCreated=" + createdRows + "; deltaUpdated=" + updatedRows
+            + "; deltaDeleted=" + deletedRows + "; unchangedGraphs=" + unchangedGraphs + "; cacheMisses=" + cacheMisses
+            + "; cacheBytes=" + cacheBytes + "; equipmentRefsSkipped=" + PlayerCapture.skippedEquipmentReferences()
+            + "; duplicateItemsSkipped=" + PlayerCapture.skippedDuplicateItems()
+            + "; externalRefsSkipped=" + PlayerCapture.skippedExternalReferences()
+            + "; nativeIdChanges=" + PlayerSnapshot.nativeIdChanges();
+    }
     private static final long CACHE_LIMIT=Math.max(1,Math.min(512,AgentConfiguration.playerMutationCacheMiB()))*1024*1024;
     PlayerCapture.Graph projectLive(PlayerMutations.Batch batch)throws SQLException {
         Map<Integer,UUID> aliases=new HashMap<>();var ids=PlayerSnapshot.nativeItemIds(batch.snapshot());
@@ -53,7 +61,7 @@ final class PlayerDatabase {
         }
         return new PlayerCapture(batch.character(),aliases,Long.MAX_VALUE).capture(batch.snapshot(),batch.candidate().loadIssues());
     }
-    private void remember(UUID character,UUID head,long revision,Map<PlayerDelta.Key,Map<String,Object>> rows,long bytes) {
+    private void remember(UUID character,UUID head,long revision,Map<PlayerDelta.Key,PlayerCapture.Row> rows,long bytes) {
         Cached old=cache.remove(character);if(old!=null)cacheBytes-=old.bytes;
         if(bytes>CACHE_LIMIT)return;
         while(cacheBytes>CACHE_LIMIT-bytes&&!cache.isEmpty()){var iterator=cache.entrySet().iterator();cacheBytes-=iterator.next().getValue().bytes;iterator.remove();}
@@ -164,14 +172,15 @@ final class PlayerDatabase {
                 for(var row:graph.rows()) groups.computeIfAbsent(row.table(),k->new ArrayList<>()).add(row);
                 List<PlayerCapture.Row> objects=groups.getOrDefault("object",List.of());
                 List<Map<String,Object>> identities=new ArrayList<>();
-                for(var row:objects) identities.add(values("id",row.values().get("id"),"kind",row.values().get("kind"),"created_at",now,"retired_at",null));
+                for(var row:objects) identities.add(values("id",row.get("id"),"kind",row.get("kind"),"created_at",now,"retired_at",null));
                 insertBatch(connection,"object_identity",identities," ON CONFLICT (id) DO NOTHING",deadline);
                 for(var group:groups.entrySet()) {
                     List<String> columns=PlayerSchema.TABLES.get(group.getKey()).stream().map(PlayerSchema.Column::name).toList();
                     try(PreparedStatement batch=statement(connection,sql(group.getKey(),columns))) {
                         int pending=0;
                         for(var row:group.getValue()) {
-                            bind(batch,columns,row.values());batch.addBatch();pending++;
+                            for(int index=0;index<columns.size();index++)bindValue(batch,index+1,row.get(index));
+                            batch.addBatch();pending++;
                             if(pending==128) { checkedBatch(batch,false);batch.clearBatch();pending=0; }
                             if(System.nanoTime()>deadline) throw new SQLException("Backfill transaction time budget","57014");
                         }
@@ -179,7 +188,7 @@ final class PlayerDatabase {
                     }
                 }
                 List<Map<String,Object>> aliases=new ArrayList<>();
-                for(var item:groups.getOrDefault("item",List.of())) aliases.add(values("source_dataset_id",candidate.dataset,"character_id",graph.character(),"native_item_id",item.values().get("native_id"),"native_generation",1,"object_id",item.values().get("id"),"created_at",now,"retired_at",null));
+                for(var item:groups.getOrDefault("item",List.of())) aliases.add(values("source_dataset_id",candidate.dataset,"character_id",graph.character(),"native_item_id",item.get("native_id"),"native_generation",1,"object_id",item.get("id"),"created_at",now,"retired_at",null));
                 insertBatch(connection,"source_item_alias",aliases," ON CONFLICT (source_dataset_id,character_id,native_item_id,native_generation) DO NOTHING",deadline);
                 for(String issue:graph.issues()) insert(connection,"sync_issue",values("snapshot_id",graph.snapshot(),"object_id",null,"code",issue,"source_path",null,"detail",null,"created_at",now),"");
                 boolean complete=graph.issues().isEmpty();
@@ -197,7 +206,9 @@ final class PlayerDatabase {
                     }
                     if(candidate.newLife()!=null)deletePreviousLives(connection,slotId,graph.character(),deadline);
                 }
-                connection.commit();sqlMetrics.imported(graph.rows().size());return true;
+                connection.commit();
+                if (sqlMetrics != null) sqlMetrics.imported(graph.rows().size());
+                return true;
             } catch(SQLException|RuntimeException error) {
                 try{connection.rollback();}catch(SQLException ignored){}
                 throw error;
@@ -239,7 +250,7 @@ final class PlayerDatabase {
         if(graph!=null&&!graph.character().equals(batch.character()))throw new SQLException("Live graph life mismatch","40001");
         boolean retainInventory=graph!=null&&graph.canRetainInventory();
         if(graph!=null&&!graph.issues().isEmpty()){
-            sqlMetrics.incomplete(graph.issues());
+            if(sqlMetrics!=null)sqlMetrics.incomplete(graph.issues());
             if(!retainInventory)PlayerCapture.requireComplete(graph,"live_fields");
         }
         Candidate candidate=batch.candidate();
@@ -273,14 +284,25 @@ final class PlayerDatabase {
                 }
                 long deadline=System.nanoTime()+(graph==null&&"live_fields".equals(reason)?15_000_000_000L:PlayerLimits.IMPORT_WRITE_MS*1_000_000L);
                 Cached cached=cache.get(character);
-                Map<PlayerDelta.Key,Map<String,Object>> baseline=null,updated=null;
+                Map<PlayerDelta.Key,PlayerCapture.Row> baseline=null,updated=null;
                 List<PlayerDelta.Change> changes=null;
                 if(graph!=null) {
                     if(cached!=null&&cached.head.equals(head)&&cached.revision==revision)baseline=cached.rows;
-                    else {cacheMisses++;baseline=PlayerDelta.load(connection,head,deadline);}
+                    else {
+                        if (sqlMetrics != null) cacheMisses++;
+                        baseline = PlayerDelta.load(connection, head, deadline);
+                    }
                     updated=retainInventory?PlayerDelta.retainInventory(baseline,graph.rows()):PlayerDelta.index(graph.rows());
                     changes=PlayerDelta.diff(baseline,updated);
-                    if(changes.isEmpty()&&batch.fields().isEmpty()){connection.commit();sqlMetrics.changed(batch,List.of());unchangedGraphs++;remember(character,head,revision,updated,retainInventory?PlayerDelta.retainedBytes(updated):graph.bytes());return true;}
+                    if (changes.isEmpty() && batch.fields().isEmpty()) {
+                        connection.commit();
+                        if (sqlMetrics != null) {
+                            sqlMetrics.changed(batch, List.of());
+                            unchangedGraphs++;
+                        }
+                        remember(character, head, revision, updated, retainInventory ? PlayerDelta.retainedBytes(updated) : graph.bytes());
+                        return true;
+                    }
                 }
                 if(!"live_fields".equals(reason)) {
                     UUID live=UUID.randomUUID();
@@ -340,15 +362,22 @@ final class PlayerDatabase {
                 try(PreparedStatement update=statement(connection,"UPDATE player_rel.character_head SET snapshot_id=?,revision=revision+1,published_at=CURRENT_TIMESTAMP WHERE character_id=? AND revision=?")) {
                     update.setObject(1,head);update.setObject(2,character);update.setLong(3,revision);if(update.executeUpdate()!=1)throw new SQLException("Stale live head","40001");
                 }
-                connection.commit();sqlMetrics.changed(batch,changes,baseline,updated);
+                connection.commit();
+                if (sqlMetrics != null) {
+                    sqlMetrics.changed(batch, changes, baseline, updated);
+                    if (changes != null) for (var change : changes) {
+                        if (change.before() == null) createdRows++;
+                        else if (change.after() == null) deletedRows++;
+                        else updatedRows++;
+                    }
+                }
                 // Update only after commit. A rollback must leave the comparison baseline unchanged.
-                if(changes!=null)for(var change:changes){if(change.before()==null)createdRows++;else if(change.after()==null)deletedRows++;else updatedRows++;}
                 if(graph!=null||cached!=null&&cached.revision==revision&&cached.head.equals(head)) {
                     var next=updated!=null?new LinkedHashMap<>(updated):new LinkedHashMap<>(cached.rows);
                     for(var field:batch.fields().entrySet()) {
                         var f=field.getKey();Map<String,Object> keyValues=values("character_id",character,"stat_key",f.key());
                         var key=PlayerDelta.key(f.table(),keyValues);var old=next.get(key);
-                        if(old!=null){var row=new LinkedHashMap<>(old);row.put(f.column(),field.getValue().value());next.put(key,Collections.unmodifiableMap(row));}
+                        if(old!=null)next.put(key,old.with(f.column(),field.getValue().value()));
                     }
                     long bytes=graph==null?cached.bytes:retainInventory?PlayerDelta.retainedBytes(next):graph.bytes();
                     remember(character,head,revision+1,next,bytes);
@@ -390,9 +419,11 @@ final class PlayerDatabase {
     }
     private static void bind(PreparedStatement statement,List<String> columns,Map<String,Object> values) throws SQLException {
         for(int index=0;index<columns.size();index++) {
-            Object value=values.get(columns.get(index));
-            statement.setObject(index+1,value instanceof Instant instant?Timestamp.from(instant):value);
+            bindValue(statement,index+1,values.get(columns.get(index)));
         }
+    }
+    private static void bindValue(PreparedStatement statement,int parameter,Object value) throws SQLException {
+        statement.setObject(parameter,value instanceof Instant instant?Timestamp.from(instant):value);
     }
     private static void insert(Connection connection,String table,Map<String,Object> values,String suffix) throws SQLException {
         List<String> columns=new ArrayList<>(values.keySet());

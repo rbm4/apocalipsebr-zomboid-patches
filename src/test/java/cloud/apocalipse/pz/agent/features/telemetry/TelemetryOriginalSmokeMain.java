@@ -1,9 +1,9 @@
 package cloud.apocalipse.pz.agent.features.telemetry;
 
 import java.util.concurrent.locks.LockSupport;
-import org.luaj.kahluafork.compiler.FuncState;
 import se.krka.kahlua.integration.LuaCaller;
 import se.krka.kahlua.luaj.compiler.LuaCompiler;
+import se.krka.kahlua.vm.ChunkOrigin;
 import se.krka.kahlua.vm.JavaFunction;
 import se.krka.kahlua.vm.KahluaTable;
 import se.krka.kahlua.vm.KahluaThread;
@@ -28,13 +28,12 @@ public final class TelemetryOriginalSmokeMain {
         LuaCaller caller = (LuaCaller) lua.getField("caller").get(null);
         Event event = (Event) Event.class.getConstructor(String.class, int.class).newInstance("FixtureHook", 0);
 
-        FuncState.currentFile = "hello.lua";
-        FuncState.currentfullFile = "media/lua/server/hello.lua";
+        String filename = "media/lua/server/hello.lua";
         ZomboidFileSystem files = ZomboidFileSystem.instance;
         files.setCacheDir(java.nio.file.Files.createTempDirectory("apocbr-telemetry-fixture-").toString());
         files.init();
         String modDirectory = "/fixture/workshop/content/108600/1234/mods/Fixture";
-        files.activeFileMap.put(FuncState.currentfullFile, modDirectory + "/42/" + FuncState.currentfullFile);
+        files.activeFileMap.put(filename, modDirectory + "/42/" + filename);
         files.getModIDs().add("FixtureMod");
         var modDirectories = ZomboidFileSystem.class.getDeclaredField("modIdToDir");
         modDirectories.setAccessible(true);
@@ -46,7 +45,8 @@ public final class TelemetryOriginalSmokeMain {
             environment.rawset("executed", true);
             return 0;
         });
-        var closure = LuaCompiler.loadstring("stall()", "hello.lua", environment);
+        var closure = LuaCompiler.loadstring("stall()", "hello.lua", environment,
+            new ChunkOrigin("hello.lua", filename, "FixtureMod"));
         event.callbacks.add(closure);
         var trigger = Event.class.getMethod("trigger", KahluaTable.class, LuaCaller.class, Object[].class);
 

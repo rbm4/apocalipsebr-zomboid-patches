@@ -7,6 +7,26 @@ import java.util.*;
 /** Pinned column contract from backend V5. No runtime DDL or schema discovery. */
 final class PlayerSchema {
     record Column(String name, String type, boolean required) {}
+    static final class Layout {
+        private final String table;
+        private final List<Column> columns;
+        private final Map<String, Integer> positions;
+
+        private Layout(String table, List<Column> columns) {
+            this.table = table;
+            this.columns = columns;
+            var indexes = new HashMap<String, Integer>();
+            for (int index = 0; index < columns.size(); index++) {
+                indexes.put(columns.get(index).name(), index);
+            }
+            positions = Map.copyOf(indexes);
+        }
+
+        String table() { return table; }
+        List<Column> columns() { return columns; }
+        int position(String name) { return positions.getOrDefault(name, -1); }
+    }
+
     static final Map<String,List<Column>> TABLES = new LinkedHashMap<>();
     static {
         TABLES.put("source_dataset", List.of(new Column("id","uuid",true), new Column("label","text",true), new Column("world","text",true), new Column("dictionary_sha256","text",false), new Column("game_build","text",true), new Column("mod_manifest_sha256","text",false), new Column("created_at","timestamptz",true)));
@@ -73,5 +93,14 @@ final class PlayerSchema {
         TABLES.put("component", List.of(new Column("snapshot_id","uuid",true), new Column("id","uuid",true), new Column("owner_object_id","uuid",true), new Column("kind","text",true), new Column("codec_version","integer",true), new Column("position","integer",true), new Column("coverage","text",true)));
         TABLES.put("value_node", List.of(new Column("snapshot_id","uuid",true), new Column("component_id","uuid",true), new Column("id","uuid",true), new Column("parent_id","uuid",false), new Column("position","integer",true), new Column("key_kind","text",false), new Column("key_text","text",false), new Column("key_number","double precision",false), new Column("key_boolean","boolean",false), new Column("value_kind","text",true), new Column("boolean_value","boolean",false), new Column("integer_value","bigint",false), new Column("number_value","double precision",false), new Column("text_value","text",false), new Column("reference_object_id","uuid",false), new Column("opaque_value","bytea",false), new Column("source_server_id","integer",false), new Column("source_dictionary_namespace_id","uuid",false), new Column("source_dictionary_view_id","uuid",false), new Column("payload_world_version","integer",false)));
     }
+    private static final Map<String, Layout> LAYOUTS;
+    static {
+        var layouts = new HashMap<String, Layout>();
+        TABLES.forEach((table, columns) -> layouts.put(table, new Layout(table, columns)));
+        LAYOUTS = Map.copyOf(layouts);
+    }
+
+    static Layout layout(String table) { return Objects.requireNonNull(LAYOUTS.get(table), table); }
+
     private PlayerSchema() {}
 }

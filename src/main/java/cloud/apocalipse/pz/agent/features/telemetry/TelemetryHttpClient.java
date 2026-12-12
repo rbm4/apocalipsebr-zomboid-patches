@@ -44,42 +44,19 @@ final class TelemetryHttpClient implements AutoCloseable {
         }
 
         static Configuration fromProperties() {
-            AgentConfiguration agentConfiguration = AgentConfiguration.load();
             String endpoint = AgentConfiguration.environmentOrProperty(
                 AgentConfiguration.TELEMETRY_ENDPOINT_PROPERTY,
                 AgentConfiguration.TELEMETRY_ENDPOINT_ENVIRONMENT
             );
-            String apiKey = AgentConfiguration.environmentOrProperty(
-                AgentConfiguration.TELEMETRY_API_KEY_PROPERTY,
-                AgentConfiguration.TELEMETRY_API_KEY_ENVIRONMENT
-            );
-            return fromSettings(
-                endpoint,
-                apiKey,
-                AgentConfiguration.systemProperty(AgentConfiguration.BRIDGE_SERVER_KEY_PROPERTY),
-                agentConfiguration.telemetryEndpoint().toString()
-            );
+            return fromSettings(AgentConfiguration.load(), endpoint, AgentConfiguration.apiKey());
         }
 
-        static Configuration fromSettings(String endpoint, String apiKey, String bridgeApiKey) {
-            return fromSettings(
-                endpoint,
-                apiKey,
-                bridgeApiKey,
-                AgentConfiguration.load().telemetryEndpoint().toString()
-            );
-        }
-
-        private static Configuration fromSettings(
-                String endpoint,
-                String apiKey,
-                String bridgeApiKey,
-                String configuredEndpoint) {
-            String resolvedEndpoint = endpoint == null || endpoint.isBlank() ? configuredEndpoint : endpoint;
-            String resolvedApiKey = apiKey == null || apiKey.isBlank() ? bridgeApiKey : apiKey;
+        static Configuration fromSettings(AgentConfiguration configuration, String endpoint, String apiKey) {
+            URI resolvedEndpoint = endpoint == null || endpoint.isBlank()
+                ? configuration.telemetryEndpoint() : URI.create(endpoint);
             return new Configuration(
-                URI.create(resolvedEndpoint),
-                resolvedApiKey,
+                resolvedEndpoint,
+                apiKey,
                 Duration.ofSeconds(5),
                 Duration.ofSeconds(10)
             );

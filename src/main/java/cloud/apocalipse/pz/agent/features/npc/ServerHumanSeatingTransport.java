@@ -63,9 +63,36 @@ final class ServerHumanSeatingTransport {
         }
         receipts.clear();
     }
+    void groundPose(boolean enter) {
+        for(var viewer:human.viewers)if(human.isRelevant(viewer)){
+            if(enter){var r=receipt(viewer);if(r!=null)sendGroundEnter(viewer,r);}
+            else {
+                variable(viewer,"sitonground",false);
+                variable(viewer,"forceGetUp",true);
+                new ServerHumanGroundSeatPacket(human,false).sendToClient(PacketTypes.PacketType.State,viewer);
+            }
+        }
+        if(!enter)receipts.clear();
+    }
+    private void sendGroundEnter(UdpConnection viewer,Receipt r){
+        ServerHumanTransport.seatingPosition(human,viewer,
+            new cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Position(
+                human.player.getX(),human.player.getY(),human.player.getZi()));
+        variable(viewer,"forceGetUp",false);
+        new ServerHumanGroundSeatPacket(human,true).sendToClient(PacketTypes.PacketType.State,viewer);
+        r.relevant=r.entered=r.idle=true;
+    }
     void tick(long now){
         human.requireAuthority();clock=Math.max(clock,now);
         receipts.keySet().removeIf(v->!human.viewers.contains(v));
+        if(seating.groundSeated()){
+            for(var viewer:human.viewers){
+                var r=receipt(viewer);if(r==null)continue;
+                if(!human.isRelevant(viewer)){r.relevant=false;continue;}
+                if(!r.relevant||!r.entered)sendGroundEnter(viewer,r);
+            }
+            return;
+        }
         if(!seating.ownsPose())return;
         boolean stable=seating.phase()==Phase.SEATED||seating.phase()==Phase.WAIT_EXIT;
         for(var viewer:human.viewers){

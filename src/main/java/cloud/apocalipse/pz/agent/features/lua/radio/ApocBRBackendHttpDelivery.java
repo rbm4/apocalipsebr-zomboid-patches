@@ -1,5 +1,6 @@
 package cloud.apocalipse.pz.agent.features.lua.radio;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import zombie.network.GameServer;
 import zombie.network.ServerMap;
 import java.io.ByteArrayOutputStream;
@@ -49,22 +50,17 @@ public final class ApocBRBackendHttpDelivery implements ApocBRBackendBridge.Deli
         }
 
         public static Configuration fromProperties() {
-            String endpoint = setting("apocbr.bridge.endpoint", "APOCBR_BRIDGE_ENDPOINT");
-            String key = setting("apocbr.bridge.apiKey", "APOCBR_BRIDGE_API_KEY");
+            String endpoint = AgentConfiguration.environmentOrProperty(
+                    AgentConfiguration.APOCBR_BRIDGE_ENDPOINT_PROPERTY, AgentConfiguration.BRIDGE_ENDPOINT_ENVIRONMENT);
             if (endpoint == null) throw new IllegalArgumentException("Missing bridge endpoint");
-            return new Configuration(URI.create(endpoint), key,
-                    Duration.ofMillis(cloud.apocalipse.pz.agent.config.AgentConfiguration.longProperty("apocbr.bridge.connectTimeoutMs", 5_000L)),
-                    Duration.ofMillis(cloud.apocalipse.pz.agent.config.AgentConfiguration.longProperty("apocbr.bridge.requestTimeoutMs", 10_000L)),
-                    Duration.ofMillis(cloud.apocalipse.pz.agent.config.AgentConfiguration.longProperty("apocbr.bridge.requestIntervalMs", 1_500L)));
+            return new Configuration(URI.create(endpoint), AgentConfiguration.apiKey(),
+                    Duration.ofMillis(AgentConfiguration.longProperty(AgentConfiguration.APOCBR_BRIDGE_CONNECT_TIMEOUT_MS_PROPERTY, 5_000L)),
+                    Duration.ofMillis(AgentConfiguration.longProperty(AgentConfiguration.APOCBR_BRIDGE_REQUEST_TIMEOUT_MS_PROPERTY, 10_000L)),
+                    Duration.ofMillis(AgentConfiguration.longProperty(AgentConfiguration.APOCBR_BRIDGE_REQUEST_INTERVAL_MS_PROPERTY, 1_500L)));
         }
 
         @Override
         public String toString() { return "BridgeHttpConfiguration[redacted]"; }
-
-        private static String setting(String property, String environment) {
-            String value = cloud.apocalipse.pz.agent.config.AgentConfiguration.environmentVariable(environment);
-            return value == null || value.isBlank() ? cloud.apocalipse.pz.agent.config.AgentConfiguration.systemProperty(property) : value;
-        }
 
         private static void checkDuration(Duration value, Duration min, Duration max) {
             if (value == null || value.compareTo(min) < 0 || value.compareTo(max) > 0) {
@@ -95,7 +91,8 @@ public final class ApocBRBackendHttpDelivery implements ApocBRBackendBridge.Deli
     public ApocBRBackendHttpDelivery(Configuration configuration, Consumer<String> diagnostics) {
         this.configuration = Objects.requireNonNull(configuration);
         this.diagnostics = Objects.requireNonNull(diagnostics);
-        this.logDelivery = Boolean.parseBoolean(cloud.apocalipse.pz.agent.config.AgentConfiguration.systemProperty("apocbr.bridge.logDelivery", "true"));
+        this.logDelivery = Boolean.parseBoolean(AgentConfiguration.systemProperty(
+                AgentConfiguration.APOCBR_BRIDGE_LOG_DELIVERY_PROPERTY, "true"));
         this.client = HttpClient.newBuilder().connectTimeout(configuration.connectTimeout())
                 .followRedirects(HttpClient.Redirect.NEVER).build();
     }

@@ -1,0 +1,20 @@
+seating
+{
+    VERSION = 3,
+
+    /* The _60 folding chair and its stock orientation from ApocalipseBR 10 Years Later. */
+    tileset
+    {
+        name = furniture_seating_indoor_overgrown_01_Simon_MD,
+
+        tile
+        {
+            xy = 4 7,
+            position
+            {
+                id = S,
+                translate = 709 907 1092,
+            }
+        }
+    }
+}

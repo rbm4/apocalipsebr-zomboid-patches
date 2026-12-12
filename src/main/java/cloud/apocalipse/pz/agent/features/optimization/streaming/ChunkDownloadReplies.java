@@ -17,6 +17,7 @@ import zombie.core.raknet.UdpConnection;
 import zombie.debug.DebugType;
 import zombie.network.IConnection;
 import zombie.network.packets.INetworkPacket;
+import zombie.network.packets.NotRequiredInZipPacket.Result;
 import zombie.network.statistics.data.NetworkStatistic;
 import zombie.network.PacketTypes.PacketType;
 
@@ -80,10 +81,10 @@ public final class ChunkDownloadReplies {
         }
     }
 
-    public static boolean notRequired(int request, boolean same) {
+    public static boolean notRequired(int request, Result result) {
         Lane lane = CURRENT.get();
         if (lane == null) return false; // Vanilla worker call.
-        lane.add(new Reply(PacketType.NotRequiredInZip, new Object[]{request}, same));
+        lane.add(new Reply(PacketType.NotRequiredInZip, new Object[]{request}, result));
         return true;
     }
 
@@ -101,7 +102,7 @@ public final class ChunkDownloadReplies {
             } catch (Exception failure) {
                 System.err.println("[ApocBR-Agent][ChunkSend] Status accounting failed: " + failure);
             }
-            lane.add(new Reply(type, requests, false));
+            lane.add(new Reply(type, requests, null));
         }
     }
 
@@ -181,7 +182,7 @@ public final class ChunkDownloadReplies {
         return fault == StopWorker.INSTANCE ? null : fault;
     }
 
-    private record Reply(PacketType type, Object[] requests, boolean same) {}
+    private record Reply(PacketType type, Object[] requests, Result result) {}
     private record ReplyBatch(List<Reply> replies) {}
 
     private static final class Lane {
@@ -239,7 +240,7 @@ public final class ChunkDownloadReplies {
                 reply.type.doPacket(writer);
                 writer.putInt(reply.requests.length);
                 for (Object request : reply.requests) writer.putInt((Integer) request);
-                if (reply.type == PacketType.NotRequiredInZip) writer.putBoolean(reply.same);
+                if (reply.type == PacketType.NotRequiredInZip) writer.putEnum(reply.result);
                 byte ordering = 0; // Vanilla PlayerDownloadServer.sendPacket uses channel zero.
                 if (reply.type == PacketType.ChunkNotReady) {
                     ordering = reply.type.orderingChannel;

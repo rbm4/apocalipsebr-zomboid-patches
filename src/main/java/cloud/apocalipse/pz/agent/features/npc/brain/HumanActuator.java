@@ -2,6 +2,7 @@ package cloud.apocalipse.pz.agent.features.npc.brain;
 
 /** Engine port. Its production implementation may only run on the simulation thread. */
 public interface HumanActuator {
+    default boolean nightShift(){return false;}
     default boolean seated(){return false;}
     default void stopSeating(){ }
     default cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating seating(){return cloud.apocalipse.pz.agent.features.npc.seating.HumanSeating.UNSUPPORTED;}

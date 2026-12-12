@@ -102,7 +102,7 @@ server thread. This path updates the last connection date without writing a
 password or creating a whitelist account. Packet debug logging omits APBR login
 payloads. When account workers are disabled, APBR is denied at packet entry.
 
-The server uses `-Dapocbr.steamLogin.apiKey` with a backend integration
+The server uses `-Dapocbr.apiKey` with a backend integration
 credential assigned to a runtime server. The default HTTPS redemption endpoint
 is `https://plataforma.apocalipse.cloud/api/v1/client-menu/auth/redeem` and can
 be set via `-Dapocbr.steamLogin.redeemUrl`. The backend authorizations are held
@@ -196,23 +196,25 @@ through `AgentConfiguration`. Configuration is selected at startup, not a hot-sw
 | --- | --- |
 | `apocbr.lua.enabled` | `true`; false installs none of the Lua module's hooks/exposures. |
 | `apocbr.postgres.async.enabled` | `true` with enabled PostgreSQL account hooks; independent of the Lua master flag. False retains synchronous native packet/account execution. |
-| `apocbr.bridge.api.enabled` | `true`; usable only with a valid `apocbr.bridge.serverKey` credential. Invalid/missing API configuration disables this service with diagnostics. |
+| `apocbr.apiKey` | Shared server credential for the Lua API bridge, radio delivery, Steam login redemption, telemetry, and Workshop restart requests. |
+| `apocbr.bridge.api.enabled` | `true`; missing or invalid API configuration disables this service with diagnostics. |
 | `apocbr.bridge.api.requestIntervalMs` | 1500; range 1500..60000. |
 | `apocbr.events.enabled` | `false`; requires enabled PostgreSQL and the existing event-control schema. |
 | `apocbr.events.serverKey` | Native server name; matches the backend event-control scope. |
 | `apocbr.events.pollMillis`, `freshMillis` | 30000 / 90000; validated bounds and freshness at least twice polling. |
 | `apocbr.events.displayZone` | `America/Fortaleza`. |
 | `apocbr.bridge.enabled`, `captureOnly` | `false` / `false`; radio observation/delivery switch and diagnostic capture-only mode. |
-| `apocbr.bridge.serverKey` | Existing shared API credential / legacy radio event scope setting. |
-| `apocbr.bridge.endpoint`, `apiKey` | Radio delivery requires endpoint/credential; `APOCBR_BRIDGE_ENDPOINT` / `APOCBR_BRIDGE_API_KEY` take precedence. |
+| `apocbr.bridge.radioServerKey` | Public server identifier included in radio events. Required for capture and delivery. |
+| `apocbr.bridge.endpoint` | Required for radio delivery with `apocbr.apiKey`. `APOCBR_BRIDGE_ENDPOINT` takes precedence over the endpoint property. |
 | `apocbr.bridge.connectTimeoutMs`, `requestTimeoutMs`, `requestIntervalMs`, `logDelivery` | 5000 / 10000 / 1500 / true; original HTTP configuration validation retained. |
 | `apocbr.postgres.loginHistory.enabled` | `true` when PostgreSQL is enabled. |
 | `apocbr.postgres.serverId` | Required registered positive server ID for successful audit capture. |
 | `apocbr.postgres.loginHistory.journalDirectory` | Optional separate audit directory; default `<saveDir>/Multiplayer/<serverName>/login-history-agent`. |
 
-The API/radio legacy use of `bridge.serverKey` is preserved rather than silently
-reinterpreting its existing two roles. Review the actual configured service
-values before enabling both. No new schema or live credentials are installed.
+For existing radio configurations, set `apocbr.bridge.radioServerKey` to the
+public server identifier expected by the radio backend. The agent sends this
+identifier in the event body and sends the shared API key in the authentication
+header.
 The engine role needs access to the existing event-control table and execution
 of `player_rel.record_successful_login`, including all objects accessed by that
 routine. Follow the PostgreSQL guide's separate migration/engine-role grant

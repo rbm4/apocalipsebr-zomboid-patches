@@ -40,7 +40,7 @@ public final class ApocBRAsyncServerDatabase {
         Pending(UdpConnection connection, Consumer<T> resume) {
             this.connection = connection;
             this.resume = resume;
-            world = Core.gameSaveWorld;
+            world = Core.gameSaveWorld();
             user = connection.getUserName();
             id = connection.getIDStr();
             guid = connection.getConnectedGUID();
@@ -50,7 +50,7 @@ public final class ApocBRAsyncServerDatabase {
 
         boolean current() {
             return GameServer.udpEngine != null && GameServer.udpEngine.getActiveConnection(guid) == connection
-                && !GameServer.isDelayedDisconnect(connection) && Objects.equals(world, Core.gameSaveWorld)
+                && !GameServer.isDelayedDisconnect(connection) && Objects.equals(world, Core.gameSaveWorld())
                 && Objects.equals(user, connection.getUserName()) && Objects.equals(id, connection.getIDStr())
                 && steam == connection.getSteamId() && owner == connection.getOwnerId();
         }

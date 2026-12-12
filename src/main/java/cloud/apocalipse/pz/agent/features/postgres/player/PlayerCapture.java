@@ -7,6 +7,7 @@ import cloud.apocalipse.pz.agent.features.postgres.dictionary.*;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -21,8 +22,42 @@ final class PlayerCapture {
     static long skippedDuplicateItems(){return duplicateItemsSkipped.get();}
     private static final AtomicLong externalRefsSkipped=new AtomicLong();
     static long skippedExternalReferences(){return externalRefsSkipped.get();}
-    record Row(String table,Map<String,Object> values) {
-        Row { values=Collections.unmodifiableMap(new LinkedHashMap<>(values)); }
+    static final class Row {
+        private final PlayerSchema.Layout layout;
+        private final Object[] values;
+
+        private Row(PlayerSchema.Layout layout, Object[] values) {
+            if (values.length != layout.columns().size()) throw new IllegalArgumentException("Invalid row width");
+            this.layout = layout;
+            this.values = values;
+        }
+
+        /** The producer relinquishes its fresh column array when it publishes the row. */
+        static Row takeOwnership(PlayerSchema.Layout layout, Object[] values) {
+            return new Row(layout, values);
+        }
+
+        String table() { return layout.table(); }
+        List<PlayerSchema.Column> columns() { return layout.columns(); }
+        Object get(int index) { return values[index]; }
+        Object get(String column) {
+            int index = layout.position(column);
+            return index < 0 ? null : get(index);
+        }
+
+        Row with(String column, Object value) {
+            int index = layout.position(column);
+            if (index < 0) throw new IllegalArgumentException("Unknown column " + table() + "." + column);
+            var updated = values.clone();
+            updated[index] = value;
+            return new Row(layout, updated);
+        }
+
+        @Override public boolean equals(Object other) {
+            return other instanceof Row row && layout == row.layout && Arrays.equals(values, row.values);
+        }
+        @Override public int hashCode() { return 31 * table().hashCode() + Arrays.hashCode(values); }
+        @Override public String toString() { return "Row[table=" + table() + ", values=" + Arrays.toString(values) + "]"; }
     }
     record ItemFailure(String code,String fullType,int nativeId,String detail) {}
     record Graph(UUID snapshot,UUID character,Instant capturedAt,List<Row> rows,List<String> issues,List<ItemFailure> itemFailures,
@@ -82,6 +117,7 @@ final class PlayerCapture {
     }
 
     private static final Map<String,Map<String,String>> BINDINGS=new HashMap<>();
+    private static final Map<String,Map<String,String>> PATHS;
     static {
         bind("character_state","last_hour_slept=lastHourSleeped","total_xp=xp.totalXp","xp_level=xp.level","xp_last_level=xp.lastlevel","direction=forwardIsoDirection","is_dead=isDead","source_offset_x=offsetX","source_offset_y=offsetY");
         bind("character_descriptor","native_descriptor_id=id","gender=characterGender","profession_key=characterProfession");
@@ -95,6 +131,18 @@ final class PlayerCapture {
         bind("food_state","frozen=isFrozen","fertilized=isFertilized");
         bind("radio_state","mic_muted=micIsMuted","portable=isPortable","television=isTelevision","high_tier=isHighTier","turned_on=isTurnedOn","battery_powered=isBatteryPowered","source_media_index=mediaIndex","recorded_media_id=mediaIndex");
         bind("animal_track","direction=dir");
+        Map<String, Map<String, String>> paths = new HashMap<>();
+        PlayerSchema.TABLES.forEach((table, columns) -> {
+            Map<String, String> bindings = BINDINGS.getOrDefault(table, Map.of());
+            Map<String, String> tablePaths = new HashMap<>();
+            for (var column : columns) {
+                String name = column.name();
+                String bound = bindings.get(name);
+                tablePaths.put(name, bound == null ? camel(name) : bound);
+            }
+            paths.put(table, Map.copyOf(tablePaths));
+        });
+        PATHS = Map.copyOf(paths);
     }
     private static void bind(String table,String... mappings) {
         Map<String,String> map=BINDINGS.computeIfAbsent(table,k->new HashMap<>());
@@ -104,7 +152,8 @@ final class PlayerCapture {
         if(PlayerSchema.TABLES.isEmpty()) throw new IllegalStateException("Missing capture schema");
     }
     static String path(String table,String column) {
-        return BINDINGS.getOrDefault(table,Map.of()).getOrDefault(column,camel(column));
+        String path = PATHS.getOrDefault(table, Map.of()).get(column);
+        return path == null ? camel(column) : path;
     }
     PlayerCapture(UUID character,Map<Integer,UUID> aliases,long budgetNanos) {
         this(character,aliases,budgetNanos,System::nanoTime);
@@ -152,24 +201,44 @@ final class PlayerCapture {
             row("fitness_value","character_id",character,"map_name",name,"key",e.getKey(),"real_value",integral?null:e.getValue(),"integer_value",integral?e.getValue():null);
         }
         sequence("fitness_body_part","body_part_key",get(fitness,"bodypartToIncStiffness"));
-        for(String flag:new String[]{"UnlimitedCarry","BuildCheat","HealthCheat","MechanicsCheat","MovablesCheat","FarmingCheat","FishingCheat","CanUseBrushTool","FastMoveCheat","TimedActionInstantCheat","UnlimitedEndurance","UnlimitedAmmo","KnowAllRecipes"}) {
-            Object enabled=get(player,Character.toLowerCase(flag.charAt(0))+flag.substring(1));
-            row("character_cheat","character_id",character,"cheat_key","legacy."+flag,"enabled",enabled);
-        }
-        int extraFlags=number(get(player,"extraInfoFlags"));int bit=1;
-        for(String flag:List.of("GodMod","GhostMode","Invisible","NoClip","ShowAdminTag","CanHearAll")) {row("character_cheat","character_id",character,"cheat_key","extra."+flag,"enabled",(extraFlags&bit)!=0);bit<<=1;}
-        for(Object cheat:list(get(player,"cheats.cheats"))) row("character_cheat","character_id",character,"cheat_key","set."+key(cheat),"enabled",true);
+        captureCheats(player);
         health(get(player,"bodyDamage")); human(get(player,"visual"));
         equipment(player); lua(character,get(player,"table"));
         for(var reference:references) {
             UUID target=itemIds.get(reference.target());
             if(target==null)target=ownedIds.get(reference.target());
-            Row row=rows.get(reference.row());Map<String,Object> values=new LinkedHashMap<>(row.values());
-            if(target==null){values.put("value_kind","null");externalRefsSkipped.incrementAndGet();}
-            values.put("reference_object_id",target);rows.set(reference.row(),new Row(row.table(),values));
+            Row row=rows.get(reference.row());
+            if(target==null){
+                if (AgentConfiguration.postgresVerboseDiagnostics()) externalRefsSkipped.incrementAndGet();
+                rows.set(reference.row(),row.with("value_kind","null"));
+            } else rows.set(reference.row(),row.with("reference_object_id",target));
         }
         check();
         return new Graph(snapshot,character,captured,rows,issues,itemFailures,bytes,objects,itemIds.size(),containers,edges);
+    }
+
+    private void captureCheats(Object player) {
+        for (Object cheat : list(get(player, "cheats.cheats"))) cheatRow("set." + key(cheat), true);
+        if (player instanceof PlayerSnapshot.Node node && node.optional("extraInfoFlags") instanceof Number flags) {
+            // Journal replay can still project a detached 42.22 snapshot after the game upgrade.
+            for (String flag : List.of("UnlimitedCarry", "BuildCheat", "HealthCheat", "MechanicsCheat",
+                    "MovablesCheat", "FarmingCheat", "FishingCheat", "CanUseBrushTool", "FastMoveCheat",
+                    "TimedActionInstantCheat", "UnlimitedEndurance", "UnlimitedAmmo", "KnowAllRecipes")) {
+                String field = Character.toLowerCase(flag.charAt(0)) + flag.substring(1);
+                cheatRow("legacy." + flag, (Boolean) get(node, field));
+            }
+            int bit = 1;
+            for (String flag : List.of("GodMod", "GhostMode", "Invisible", "NoClip", "ShowAdminTag", "CanHearAll")) {
+                cheatRow("extra." + flag, (flags.intValue() & bit) != 0);
+                bit <<= 1;
+            }
+            return;
+        }
+        for (Object cheat : list(get(player, "extraInfoFlags.cheats"))) cheatRow("extra.set." + key(cheat), true);
+    }
+
+    private void cheatRow(String key, boolean enabled) {
+        row("character_cheat", "character_id", character, "cheat_key", key, "enabled", enabled);
     }
     private void perks(Object player,Object descriptor) {
         Map<String,Map<String,Object>> values=new LinkedHashMap<>();
@@ -237,7 +306,7 @@ final class PlayerCapture {
             // Native IsoPlayer.save writes indexOf(savedInventoryItems), i.e. -1 for
             // unreachable hand/worn pointers; load ignores that link. Never invent
             // ownership, or bind a different object just because its native ID matches.
-            equipmentRefsSkipped.incrementAndGet();
+            if (AgentConfiguration.postgresVerboseDiagnostics()) equipmentRefsSkipped.incrementAndGet();
             long now=System.nanoTime(),last=lastEquipmentWarning.get();
             if(zombie.network.GameServer.server&&(last==0||now-last>=30_000_000_000L)&&lastEquipmentWarning.compareAndSet(last,now)) {
                 int nativeId=number(get(item,"id"));
@@ -277,7 +346,7 @@ final class PlayerCapture {
             // Projection order is inventory order, descending into bags/attachments in place.
             // Do not alias this distinct object to the retained item, overwrite its state,
             // or traverse a rejected bag/weapon's children into the retained ownership tree.
-            duplicateItemsSkipped.incrementAndGet();
+            if (AgentConfiguration.postgresVerboseDiagnostics()) duplicateItemsSkipped.incrementAndGet();
             long now=System.nanoTime(),last=lastDuplicateWarning.get();
             if(zombie.network.GameServer.server&&(last==0||now-last>=30_000_000_000L)&&lastDuplicateWarning.compareAndSet(last,now))
                 zombie.debug.DebugLog.log("[ApocBR][PlayerRelational] DUPLICATE_NATIVE_ITEM_SKIPPED; nativeItemId="+nativeId
@@ -530,20 +599,20 @@ final class PlayerCapture {
     }
     private void project(String table,Object source,Object... overrides) { projectMap(table,source,pairs(overrides)); }
     private void projectMap(String table,Object source,Map<String,Object> overrides) {
-        Map<String,Object> values=new LinkedHashMap<>(overrides);
-        for(var column:PlayerSchema.TABLES.get(table)) {
-            if(column.name().equals("snapshot_id") || values.containsKey(column.name())) continue;
-            String path=path(table,column.name());
-            values.put(column.name(),get(source,path));
-        }
-        completeRow(table,values);
+        completeRow(table, name -> overrides.containsKey(name) ? overrides.get(name) : get(source, path(table, name)));
     }
     private void row(String table,Object... pairs) { completeRow(table,pairs(pairs)); }
     private void completeRow(String table,Map<String,Object> source) {
-        Map<String,Object> values=new LinkedHashMap<>(); source.put("snapshot_id",snapshot);
-        bytes+=512; // Conservative accounting for row/map/object overhead, not just wire bytes.
-        for(var column:PlayerSchema.TABLES.get(table)) {
-            Object value=source.get(column.name());
+        completeRow(table, source::get);
+    }
+    private void completeRow(String table, Function<String, Object> source) {
+        var layout = PlayerSchema.layout(table);
+        var columns = layout.columns();
+        var values = new Object[columns.size()];
+        bytes+=512; // Preserve the graph budget across in-memory representations.
+        for(int index=0;index<values.length;index++) {
+            var column=columns.get(index);
+            Object value=column.name().equals("snapshot_id") ? snapshot : source.apply(column.name());
             if(value==null && column.required()) throw new IllegalStateException("Missing required "+table+"."+column.name());
             if(value!=null) value=switch(column.type()) {
                 case "text" -> value instanceof String?value:key(value);
@@ -555,8 +624,8 @@ final class PlayerCapture {
             };
             if(value instanceof String text && text.length()>65536) throw new IllegalStateException("Oversized text field");
             bytes+=64+(value instanceof String text?text.length()*2:value instanceof byte[] array?array.length:0);
-            values.put(column.name(),value);
+            values[index]=value;
         }
-        rows.add(new Row(table,values)); check();
+        rows.add(Row.takeOwnership(layout,values)); check();
     }
 }

@@ -41,12 +41,12 @@ public final class ApocBRAsyncLogin {
         final CountDownLatch consumed=new CountDownLatch(1);
         final Consumer<T> resume;
         Pending(UdpConnection c,String phase,Consumer<T> resume) {
-            connection=c;this.phase=phase;this.resume=resume;world=Core.gameSaveWorld;
+            connection=c;this.phase=phase;this.resume=resume;world=Core.gameSaveWorld();
             guid=c.getConnectedGUID();user=c.getUserName();id=c.getIDStr();steam=c.getSteamId();owner=c.getOwnerId();
         }
         boolean current() {
             return GameServer.udpEngine!=null&&GameServer.udpEngine.getActiveConnection(guid)==connection
-                &&!GameServer.isDelayedDisconnect(connection)&&Objects.equals(world,Core.gameSaveWorld)
+                &&!GameServer.isDelayedDisconnect(connection)&&Objects.equals(world,Core.gameSaveWorld())
                 &&Objects.equals(user,connection.getUserName())&&Objects.equals(id,connection.getIDStr())
                 &&steam==connection.getSteamId()&&owner==connection.getOwnerId();
         }

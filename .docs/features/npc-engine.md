@@ -1,4 +1,4 @@
-﻿# NPC actors, gameplay adapters and persistence
+# NPC actors, gameplay adapters and persistence
 
 Date: 2026-11-21. Status: **implementation in progress; the complete NPC port and runtime acceptance remain open**. The initial planner slice now connects the relocated factory/actor graph, native gameplay hooks and a durable NPC store path. Compilation and transformation do not establish full gameplay or database acceptance.
 
@@ -39,10 +39,446 @@ All installation contracts are declared in `hookChecks()` for automatic discover
 | `Hit.roll/process`, `BodyPart.ReduceHealth` | Retain rolled body-part/force data and pre-clamp NPC health scaling; bypass only delayed-disconnect handling. The separate PvP logging check remains native. Authored committed-hit subclasses retain no-reroll behavior. |
 | `NetworkZombieManager.updateAuth/moveZombie` | Acquire/retain NPC/corpse control using native ownership-list bookkeeping and reject conflicting reassignment. |
 | Packer `updateAuth/applyZombie/getZombieData`, `ZombiePacket.set`, character `hitConsequences` | Preserve frame ordering, accepted-owner receive handling and native packet preparation; append eligible controlled relays and NPC/corpse overlays. Frame relay selection is shared across viewers. |
+| `MovingObjectUpdateScheduler.startFrame()`, `IsoGameCharacter` and `IsoZombie` simulation guards | Schedule only the live NPC encounter's controlled zombie in the vanilla full-update bucket. Give it local pathfinding, a private animation variable source and full animation cadence on the simulation thread. |
+| `IsoZombie.setTarget/isTargetVisible`, `LungeState.execute`, `AttackState.enter/triggerPlayerReaction` | Limit targeting to the current encounter NPC, account for its detached line of sight, preserve facing at coincident positions and route the native attack animation's contact event through the NPC damage port once per attack. |
+| `IsoZombie.updateVisionRadius()` | A server-owned human NPC with player index `-1` uses vanilla's ambient-light branch. Other targets retain the native lighting lookup. Weather, vision modifiers, and spotting remain native. |
 
 `NpcChat` constructs native say/shout messages with original channel/member/range eligibility, without fake accounts or arbitrary broadcasts. Factory ticks reinstall trusted `ApocBRHumanAPI` version 5 and the seating facade when the Lua environment changes. Announcements use the existing agent Lua/events provider. These trusted server APIs do not authorize arbitrary client commands.
 
+## Indoor roaming routine
+
+Indoor wandering chooses a random reachable tile on the current floor, using
+the home building and any authored movement rectangle as the boundary. Loaded,
+enclosed and roofed tiles inside the building can be selected even if they have
+no room label. If the home has no building definition, local wandering uses
+the home's enclosed and roofed game region. Open courtyards stay outside the
+patrol scope.
+
+The background walk module waits four real seconds after each indoor walk.
+Other patterns use their configured pauseMs. For about one in three indoor
+walks, the NPC tries an adjacent floor. It chooses a direction, looks for a
+valid nearby stair flight, and pathfinds on its current floor to the bottom
+or top landing. The stair mover handles the change in Z. After using the
+stairs, the next walk favors a local destination on the new floor. A missing
+stair flight falls back to local walking, and a blocked approach can try
+another flight within the same scope.
+
+Emergency retreat uses its own movement grid and can leave the building.
+Corpse hauling uses its authored cleanup scope, which can include an outdoor
+drop-off.
+
+Profiles with `night-rest` follow the same 20:00–07:00 game clock. The module
+announces the shift once when it can speak to a nearby player, then reserves
+a free chair or a ground square on the actor's current floor. A shared
+square reservation keeps nearby NPCs apart. Defense and other higher-priority
+modules release the pose, and the indoor routine resumes in the morning.
+Profiles using the local night routine wait for a settled room tile. This lets
+an active walk continue through a stair flight or an area with no room
+instead of repeatedly cancelling the walk to attempt a seat there.
+
+Profiles with a positive `night-rest.homeRadiusTiles` return to their
+configured spawn floor at 20:00. Nearby furniture discovery can include
+rooms in the same building. Night rest filters seats to the spawn radius
+and uses the native checked approach, reservation and get-up sequence.
+The NPC waits and retries when no seat is usable. Defense can interrupt
+the return or release a seat.
+
+`assigned-task` profiles can set all three `corpseDropX`, `corpseDropY`
+and `corpseDropZ` coordinates alongside a `corpse-cleanup` walking slot
+and a configured night return. Three zero coordinates disable automatic
+cleanup. At safe daytime observations, the module
+uses the existing corpse executor to discover bodies within two tiles of
+the NPC, haul them and return to patrol. Explicit orders take precedence
+during the day. Nightfall pauses the task and releases the body and route.
+The simulation thread owns all movement and native state. The manager's
+V75 migration enables this routine for Ada and Jill using the existing
+outdoor drop-off and a 10-tile night radius.
+Focused tests cover discovery without an assigned order, release at nightfall,
+daytime resumption, the route to the spawn floor and seat selection at the
+radius boundary. NPC hook and shaded linkage checks passed against the
+original 42.23.0-RC1 archive. Connected-client validation on the authored map
+is still needed for the full day-to-night transition.
+
+The manager's V76 profile enables a 10-tile night return for Carlos Oliveira.
+With spawn-centered night rest configured, the regular `rest` module runs
+only during the day and releases its seat at 20:00. Night rest attempts the
+spawn tile before choosing furniture and can retry from a permitted nearby
+tile if the spawn tile cannot be reached. Daytime behavior resumes at 07:00.
+
+When dialogue releases the greeting module, its recovery action restores
+the recorded stopping position, including its actual floor. The authoritative
+network Z uses the same value. During checkpoint activation, the movement
+adapter can also repair a saved position over open air when a loaded, clear
+tile directly below is valid in the actor's walking scope. It runs on the
+simulation thread before behavior selection and publishes the corrected
+position through the existing movement transport. The dialogue regression
+uses the original game actor and checks that the action leaves an NPC on
+Z=0 when its spawn floor is Z=1.
+
+On checkpoint restore, the server seating adapter can move an NPC off a
+blocked furniture square. The live sprite must have native seating metadata
+and be the square's sole solid object. The adapter selects the nearest of up
+to four same-floor neighboring tile centers that pass the actor's movement
+scope, native edge and standability checks, and body clearance. It waits for
+streamed squares and retries once per second when the exit is blocked. The
+correction is applied before behavior selection and the ordinary checkpoint
+path records the resulting position. Recovery is scoped to the restored
+position and ends after movement or when that square no longer qualifies.
+`NpcAdaptersTest` checks the furniture classification with original game
+square and object classes and a supplied seating catalog. The focused NPC
+suite and shaded linkage smoke check passed against 42.23.0-RC1.
+Live acceptance requires restoring a seated NPC at the affected furniture
+and observing recovery and resumed walking with a connected client.
+
+## Human NPC locomotion
+
+Authored `MOVE_TO` accepts an optional `pace` of `walk`, `run` or
+`sprint`. Existing commands and roaming default to walking. The server
+resolves the permitted gait from health, endurance, stance and movement
+settings. A leg wound or recovery can reduce a fast request to a walk.
+Native damage imports the signed vanilla lower-body injury alongside health
+loss so subsequent movement can select a limp. The NPC physiology store
+continues to own injury persistence and treatment.
+
+The installed NPC tick in `GameServer.main` drives flat travel through
+`ServerHumanMovement`. While an actor is traveling, `ServerHumanStride`
+advances the native player `AdvancedAnimator` and nonvisual
+`AnimationPlayer` on the simulation thread. The resolved gait selects the
+native `movement`, `run` or `sprint` animation state. The loaded nodes and
+clips supply displacement, including the blend selected by `WalkInjury` and
+`WalkSpeed`. The route mover spends only the step length, with the existing
+scope, edge, occupancy, and collision checks. Prediction uses that step's
+speed and the collision-checked stretch before the next turn. Stairs retain
+the existing fractional-Z motor. Aiming, guarded movement, corpse dragging
+and traverse actions retain their existing movement paths.
+
+Set `-Dapocbr.npc.nativeHumanStride=false` to select the fixed-speed motor.
+It also covers unavailable animation resources. A ready animator gets a
+bounded transition window to produce displacement before the mover uses the
+fixed-speed fallback, and motion returns to native stride once the tracks
+produce usable displacement again. Stop, obstruction and traversal clear the
+flat animation state. Actor teardown releases the animation player used by
+the stride driver.
+
+The server sends the stock `PlayerUpdateReliable` movement flags and native
+`WalkInjury`/`WalkSpeed` variables from the same snapshot. Stock
+`PlayerInjuries` supplies the cached movement scales. The ordered native
+`State` packet carries the `PlayerMovementState` parameters `run` and
+`sprint` on announcement and gait changes, including stop. One delayed
+resend allows for a newly announced player joining the observer's cell.
+Stock clients already read these packet layouts.
+
+On December 10, 2026, the [isolated stride assertion](../validation/server-integration.md#human-npc-stride-and-player-packets)
+and north/west stair assertion passed with the shaded agent, Windows JDK
+25.0.1 and the installed original 42.23.0-RC4 JAR
+(`c01e7275185421bf7f772853fc33024b111f6dac51ff8d5fa7e2dfc02943cb16`).
+Run evidence is under `target/server-integration/run-5092165894644437198`.
+The 42.23.0-RC1 archive and rendered playback on a connected client remain
+to be validated.
+
+## NPC stair movement
+
+An authored `MOVE_TO` can request a loaded destination on another floor.
+The NPC owner submits a bounded request through the configured vanilla pathfinder
+using a per-actor mover. Vanilla owns its search worker and scratch state. The
+callback consumes a pooled result on the server owner and extracts the first
+standard north- or west-facing flight. ApocBR's ordinary mover handles the
+approach and the walk from the landing to the destination. The engine requests
+another route at a landing when more floors remain.
+
+Ordinary walking and stair movement allow live NPCs managed by the same engine
+to pass one another, including on a stair landing. Player and zombie bodies
+still participate in travel occupancy checks. Guarded movement, window and
+fence crossings, and seating retain their own occupancy rules and reservations.
+The stair step validates live squares, profile scope, occupancy and the native
+collision edge before committing X, Y, the native apparent height and current
+square. A failed step reports which check failed and the destination tile it
+tested. Its authoritative movement packet carries fractional Z. Flat
+extrapolation pauses on the flight. Cancellation or obstruction holds the last
+valid position, and another move order can resume the flight toward either
+landing. Checkpoints on the stairs retain the entry landing for restoration.
+Both explicit move tasks and the indoor roaming routine use this capability.
+Authored patrol circuits and combat keep their existing floor policies.
+
+An assigned `CLEAR_CORPSES` task can use an upstairs source and a downstairs
+dump tile, or the reverse. Approach, hauling and return requests use the
+existing floor router with the assigned `corpse-cleanup` walking slot, falling
+back to `background` when that slot is absent. Search still covers the configured
+radius on the source floor, or on the NPC's current floor for mobile discovery.
+Loaded landings and stair treads must pass the route's scope and collision checks.
+Cleanup travel and pickup alignment can pass other registered NPCs. A valid
+grapple-only corpse is nonblocking during ordinary NPC movement as well.
+Cleanup pass-through covers approach, hauling, return, stairs and traversal landings. World geometry,
+live zombies, player bodies, crossing reservations and exclusive corpse claims
+still apply. Live validation should exercise two haulers passing in a corridor
+and on a shared stair flight while both have independent claims.
+
+For each grapple the server reads the loaded player animation nodes for the
+selected head- or leg-end grip and the body's front or back pose.
+Grip selection follows the vanilla client's `pickUpBody` transitions. A
+bearing strictly between −90° and 90° selects the head end of a face-down
+body and the leg end of a face-up body. Both boundary angles use the opposite
+grip.
+`CorpseDragAnimation` uses the pickup clip's playback scale and its
+`SetSharedGrappleType` and target floor events to time the lift. The authored
+grapple type includes the face-down variants. Pickup alignment uses the
+node's signed offset, yaw and tween time, and stops at the last position that
+passes route scope and collision checks. During hauling the server samples
+the idle or walking node's body offset and yaw. The lay-down clip's
+`GrapplerLetGo` event supplies the release time and result, and the body
+settles on the task's drop tile. If the loaded nodes, clips or required
+events are unavailable, the grab fails before the native corpse conversion
+and uses the normal task retry policy.
+
+Once conversion starts, the cleanup task follows the drag session by its
+body token. Pickup alignment can cross a checked tile boundary before the
+lift. The task refreshes the converted body's position and waits for the
+session to report dragging before starting the haul route.
+
+The server-owned drag session keeps the body on the NPC's checked stair square
+at the same fractional height and waits for the NPC to finish the flight before
+dropping at the destination. A failed route releases the body at the last
+reached position and uses the existing retry policy. Flat hauling routes
+exclude windows and fences during both route planning and live traversal
+checks. Walking edges and doors the NPC can open remain eligible.
+
+The simulation thread sends native drag-state transitions to relevant viewers.
+The target ID resolves against the client's zombie map when the packet is
+decoded, so a transition can arrive before the client has the target. After
+entering the dragging phase, the session resends the current state twice, one
+second after the transition and two seconds after the first resend. Resends
+stop when putting the body down or releasing it. A viewer announcement still
+includes the current state. Bounded retries limit animation resets on clients
+that already attached the body. Verify late target arrival with a real client.
+
+Flat hauling legs, including the last leg from a stair landing, advance the
+existing weighted route search on the server thread. Each NPC brain update
+can advance a pending haul by up to 64 queued candidates, using one of the
+same four admissions shared with ordinary route captures. The NPC holds the
+corpse while searching. The search keeps its explored paths and remaining
+candidates until it succeeds, fails, is interrupted, or times out after five
+seconds. It is bounded to 2,048 discovered tiles and queue visits, with up to
+255 moves per leg. The mover still checks live squares and collision as the
+NPC walks. Each new haul uses current terrain and the configured cleanup scope.
+
+DEBUG leg rejections report the start, goal, floor, and reason. `blocked`
+means the allowed grid could not supply a route within the explored area.
+`search_limit` means a search bound was reached. `capture_limit` can still
+occur on ordinary flat legs that use the detached 256-tile snapshot. Planning
+timeouts, movement start rejections, and native stair discovery have separate
+diagnostics.
+
+The cleanup regression tests cover cross-floor delivery, return, landing
+completion and unreachable routes through the production task executor.
+Animation tests cover distinct face-up and face-down grapple types, clip event
+timing, signed offsets, pickup tweening and missing metadata. The drag debug
+line includes the original corpse object ID, replacement zombie ID and
+current grapple type for tracing client synchronization. NPC
+hook transformation and shaded linkage were checked against the original
+42.23.0-RC1 JAR. A dedicated-server run with a compatible client is still needed
+to verify live drag animation and body placement on stairs.
+
+## Combat rating and independent squads
+
+The NPC runtime resolves the published profile's `combat_rating` (0–100) and
+`melee_enabled` values when composing the actor. Rating 0 preserves the
+previous accuracy and timing. The first 30 points cover half of the gap to
+each capability's maximum, and ratings 31–100 cover the other half.
+Disabling melee excludes the crowbar from weapon selection while keeping
+the fixed, finite pistol loadout and the existing reload behavior.
+
+The shared server hit commitment blends the weapon's baseline chance
+toward 100% after regular target and attack-line validation. At rating 100,
+the pistol has a 320 ms windup and 280 ms recovery, compared to the
+previous 480–720 ms windup and 560–840 ms recovery. Timing excludes approach,
+initial equip, reload, and simulation-tick quantization. The rating also
+reduces equip delay, movement unlock, spacing reaction, approach replan,
+and survival retry and stall timings. Perception retains its scan and ray
+budgets and adds up to eight visual tiles with a ceiling of 32.
+A retreat keeps the route to its chosen fallback through target loss and
+keeps recent threat positions for a bounded retry. Firing still needs a
+current visual target. Arrival or route failure returns control to survival
+for recovery or replanning.
+
+The manager's V77 migration adds the combat fields and server-scoped
+`npc_engine.combat_squad_member` rows. Apply the migration before deploying
+the agent that reads the new schema. The migration grants the engine role
+`pz_server_01` access to the membership table under the existing
+`apocalipsebr` migration ownership and creator defaults. Combat-enabled members of existing
+patrols are copied into combat rosters. The `apoc-dev` trio shares
+`rpd-survivors` without a group patrol route. Jill has rating 40, Carlos 20,
+and Ada 90. Their new revisions add survival and preserve the existing
+walking, work, dialogue and rest configuration.
+
+Responders run toward the squad report, then continue closing at run pace
+until they can attack. A fresh report preempts night rest and waits for the
+seating service to finish standing before starting a route. If the report is
+on a different floor, helpers can use a validated stair route inside the
+bounded assist area. The responder must be off the stairs, on the threat
+floor, and acquire the target on its own before attacking. Patrol
+membership continues to control shared patrol routes and group recovery.
+Focused Windows/JDK 25 validation passed 30 agent tests, including the
+existing NPC transformations against the original 42.23.0-RC1 JAR, and
+built the shaded artifact. Manager validation passed 25 tests, including
+the V77 upgrade and engine-role queries on PostgreSQL 17. The full agent
+suite encountered signed-game-class and test-double conflicts in
+`PostgresHookTest` and `TelemetryWorldSnapshotTest`. The telemetry conflict
+also reproduced on the unchanged checkout. Live validation still needs a
+reported zombie around a corner, the run-to-combat handoff, and withdrawal
+through a temporary loss of sight.
+
+## Zombie combat outside patrol territory
+
+The zombie engagement module can engage a fresh, visible zombie while the NPC
+is outside its patrol area, including during outdoor corpse hauling. Combat
+can preempt cleanup according to the profile's module priorities. Ordinary
+zombie combat can approach or reposition on traversable tiles beyond the
+patrol boundary. Live perception still revalidates target identity, floor,
+range and visibility, and the weapon checks reach and the attack line before
+a hit. Survival retains priority where configured. When the target is lost,
+the engagement module uses its existing watch and cancellation behavior.
+
+The planner regression covers a visible zombie outside patrol territory, a
+closer player contact, and loss of zombie visibility. The focused tests and
+shaded linkage check passed against the original 42.23.0-RC1 archive. Live
+validation still needs a corpse-hauling encounter with a visible zombie.
+
+NPC fatal hits retain the target zombie's online ID through native corpse
+conversion. When that conversion broadcasts a death synchronously, the
+server sends the native `PlayerHit` first and then releases the matching
+`ZombieDeath` through the stock sender. There are no client packet changes.
+
+At NPC DEBUG level, `npc combat authority` lines correlate a zombie's
+client-reported NPC target with the server's strike result and actual NPC
+death. They include the NPC's presentation ID and the zombie ID. The
+vanilla server zombie target lookup keeps its connected-player lookup first
+and checks the active NPC registry for a detached player with the same
+online ID. A vanilla client does not report its local death presentation.
+
+The server uses attack presentation fields while building and applying each
+NPC hit packet and clears them when the commit exits, including an exception.
+Detached NPCs do not execute the vanilla swipe-state exit that normally clears
+`AttackType`. A stale value blocks frontal bites in the original
+`AttackState.animEvent` before the NPC contact advice can run. A standing hit deflects only frontal bites from the
+zombie incarnation that was hit, during the rating-scaled 150–350 ms
+follow-through. Other zombies, misses, floor attacks, and bites outside the
+window use ordinary damage handling. A dead NPC's logical or native state
+rejects outgoing commits.
+
+The legacy zombie driver can present windups to clients without entering a
+server Java attack state. When a legacy strike resolves, the server adds
+reachable, unexpired windups missing from vanilla's crowd count. The count
+honors vanilla drag-down settings, crawler eligibility, strength thresholds,
+and distance. The existing authoritative death path handles the result.
+
+The native attack collision event commits NPC bite damage on the server.
+After a damaging bite or drag-down, the server sends the stock
+`ZombieHitPlayer` packet to the NPC's relevant viewers. The client uses the
+packet for its hit reaction and does not apply server body damage. A
+nonfatal server bite reaction expires after 750 ms because a detached body
+does not run the player animation state that normally clears it. This lets
+an interrupted seat exit retry its normal geometry and occupancy checks.
+Drag-down and a newer, different reaction retain their own state.
+
+Combat spacing samples a 200–500 ms response delay. A nearby secondary
+threat can schedule a retreat without waiting on the ordinary spacing timer.
+If that threat clears before the response, the pending retreat is canceled.
+The route still uses normal collision checks and the existing retreat duration.
+
+## Native zombie simulation
+
+`apocbr.npc.zombieControl.nativeSimulation` defaults to `true` and requires
+`apocbr.npc.zombieControl`. Set it to `false` to use legacy steering and
+strike timing. Control belongs to the existing encounter session on the
+simulation thread. Admission requires a valid live zombie and an eligible
+NPC. Vanilla ownership bookkeeping clears the client connection before the
+session can use native simulation. When vanilla accepts and copies an update
+from the current owner, the server can take over in that same handler if the
+resolved target is the same live NPC on the same floor. This path has no tile
+radius, line-of-sight, or roaming cooldown requirement. Native reactions,
+traversal, and session capacity still constrain takeover. A distant encounter
+uses pathfinding and retains the stall timeout. It returns to the ordinary
+local perception budget once within 24 tiles. Damage still requires a current,
+validated contact. DEBUG logs label the admission `owner_reported_npc` and use
+the same zombie ID for `revocation_submitted` to the previous owner.
+
+The session installs the native character and zombie animation callbacks in
+its private variable source and handles the native animation's set and clear
+variable events there. It then refreshes the NPC pursuit intent and uses
+encounter geometry and accumulates native target-seen time because detached
+NPCs have no player visibility cache. The full scheduler bucket drives
+vanilla pathfinding, animation state transitions and
+root motion using the loaded animation assets. The native attack callback
+revalidates target identity and contact before applying NPC damage. Native
+mode supplies ordinary zombie movement and prediction fields to the bounded
+relay. A weapon hit cancels the current strike and pauses pursuit while the
+native reaction plays. The encounter keeps server ownership and relays the
+native state through stagger, knockdown and get-up. It resumes pursuit after
+the reaction. An existing native encounter also retains ownership while a
+seated zombie stands or a zombie thumps an obstacle. Sitting receives native
+movement intent to stand. The dedicated server dispatches the native
+`IsAlmostUp` callback to clear the floor and sitting flags, and thumping can
+finish before pursuit replans. These states do not broaden admission to new
+encounters. Invalid actors, range or target loss, incompatible states,
+native traversal and stalled pursuit can still release ownership. Release discards the
+animation variable source, clears pursuit, and returns reassignment to
+vanilla. When threaded debug animation is enabled, newly acquired encounters
+use the legacy driver, which hands weapon reactions back to vanilla.
+
+Detached humans have no player lighting slot. The NPC actor module routes
+their server-side zombie vision checks into the game's existing ambient
+calculation before it can request square lighting for index `-1`. The guard
+matches the server-owned actor by identity and also covers a sight update
+while zombie ownership is being handed back to vanilla.
+
+The [isolated zombie scenario](../validation/server-integration.md#npc-zombie-simulation)
+exercises movement, combat and release. Connected-client playback and
+reassignment to a real client require separate live validation.
+
 ## Furniture token lifetime
+
+The dedicated server initializes vanilla seating before it loads server mods.
+For enabled NPC actors, the agent reloads the native seating catalog on
+successful return from `GameServer.doMinimumInit()` when mods are loaded.
+The original startup call remains available to vanilla, and the reload
+clears its earlier catalog before rebuilding to avoid duplicate entries.
+
+For profiles with the `rest` module, the `GameServer.main` simulation hook
+captures nearby seating metadata before the actor update. Rest selects the
+nearest fresh, unoccupied seat on the actor's floor and tries its advertised
+entry sides in front, left, right order. The seating adapter resolves the
+token and validates the live room, occupancy, approach and exit before
+starting movement. A refused entry side is temporarily skipped so another
+side of the same seat can be tried. Profiles can keep walking when all
+observed seats are unavailable.
+
+The NPC seating planner samples the first and last deferred-bone frames
+from the loaded human sit-down and get-up nodes. It uses the native axis
+projection and caches the displacement for each entry side for the lifetime
+of that actor. Missing or unusable clip data rejects the request before a
+reservation or pose change. The existing approach, reservation, cancellation,
+and collision checks still own the seating lifecycle. The calculation does
+not run through vanilla player seating or change the server-wide animation
+guard. The seat animations still use the existing transition timing.
+
+Enable `-Dapocbr.npc.seatingDebug=true` to log the active profile revision,
+chair discovery and coverage, and the outcomes of seating requests and phase
+changes under `[ApocBR][NPC][Seating][DEBUG]`. Scan summaries are limited to
+one per NPC every five seconds. The flag defaults to `false` and is independent
+of the general NPC log level.
+
+The regression test covers the handoff from metadata-only observations to the
+seating request through the modular scheduler, including interruption of
+walking, retry on another side, and cancellation when threat observations
+become unavailable. On Windows with JDK 25, the 10 focused NPC tests and shaded
+NPC linkage smoke passed against the original 42.23.0-RC1 archive
+(`99e9d7c5f055ca66de6bdf8d415734b2dfa9b436fd17762dfd02763f3b5b98fc`).
+The [opt-in NPC chair scenario](../validation/server-integration.md#npc-chair-routine)
+also exercises a healthy actor's autonomous sit, stand and chair release in
+a disposable dedicated-server world.
+Live acceptance for Sargento G still needs his published
+`rest` profile loaded in the military tent, a reachable seat with native
+seating metadata, and an observing client to verify sitting and standing.
 
 The NPC observer creates a detached token after discovery finds a usable
 furniture candidate. The server-owned binding table indexes only issued
@@ -90,7 +526,21 @@ different agent builds.
 
 ## NPC persistence
 
-The five relocated `ApocBRNpc*` adapters hydrate profiles, instances, dialogues, relationships, speech and mortality through `PostgresRuntime.borrowBackground()`. Capture/application and JDBC remain separate. The store retains its scope advisory-lock connection and epoch fencing. Persistence requires at least three shared pool leases; the retained session must not consume the entire pool. This minimum is not a throughput sizing recommendation for all services.
+The store hydrates profiles, instances, dialogues, relationships, speech and
+mortality on a dedicated PostgreSQL session that holds the scope advisory lock.
+Journal replay uses the shared query pool. Capture/application and JDBC remain
+separate. Before acquiring the lock, the store sets PostgreSQL's idle session
+and idle-in-transaction timeouts to 15 seconds on that session. The worker
+normally verifies its epoch every second. If a connection drops without
+PostgreSQL seeing it close, the timeout releases the orphaned session's lock
+after it stops issuing SQL. This uses PostgreSQL 14 or newer.
+
+After losing its connection, the store retries acquisition every five seconds
+while the lock remains held and the epoch is unchanged. NPC activity resumes
+once the journal is reachable and the worker reacquires the same epoch.
+A changed or missing epoch stops the old worker and requires an NPC runtime
+reload. This keeps the old worker from resuming with stale actors or
+checkpoints. NPC persistence requires at least three shared pool leases.
 
 `features.postgres.NpcPersistence` owns a server/world-scoped durable journal and replay worker. Startup replay precedes store admission. Pending checkpoint/flag/relationship/speech values are removed only after durable journal capture. Receipt claim and SQL writes share a PostgreSQL transaction; acknowledgement follows commit. Unknown operations remain unacknowledged. Unhealthy persistence pauses activity/mutations. Store shutdown precedes journal shutdown and both precede shared-pool release.
 
@@ -99,6 +549,35 @@ Sales retain stable UUIDs, native item/bundle IDs and MoneyBundle conversion. Lo
 The decoder recognizes relocated legacy sales, including the older record without `bundleItemIds`; compatibility tests retain journal-entry and sale UUIDs. Legacy shared journals are not silently imported, drained or discarded. The existing legacy PostgreSQL cutover guard still applies: format compatibility does not establish completed cutover.
 
 The agent queries existing backend-owned tables; it performs no schema migration. The administrator bootstrap [grant script](../../src/main/resources/db/npc-engine-grants.sql) covers `public`, `player_rel`, `npc_engine`, existing tables/sequences and future objects created by `apocalipsebr`. Run only after objects exist, as an authorized grantor. Other object creators need their own default privileges. Grants do not confer ownership/DDL rights. No grants or database changes were applied in this session.
+
+## Kill quests
+
+The existing NPC actor lifecycle starts and stops the kill quest worker when
+NPC persistence and `-Dapocbr.npc.quests.enabled=true` are enabled. The v5
+server Lua bridge exposes additive quest calls. Offer, status and turn-in
+require the authenticated visitor, an arrived dialogue session, proximity,
+and an exact pending choice action. Use the stable scoped NPC key in the
+configuration and the Steam account ID for progress.
+
+ExtractionMapUtils forwards the original game `OnZombieDead` callback from
+`IsoZombie.onKilled` and clears pooled-zombie deduplication on
+`VirtualZombieManager`'s `OnZombieCreate`. The engine verifies the live
+owner of the attributed player and captures death coordinates before
+queuing detached values. The existing operation service remains independent.
+The periodic quest-area catalog filters ordinary deaths before JDBC work.
+The worker checks the accepted run's rectangle and floor again in PostgreSQL,
+and claims a death receipt in the same transaction as the increment.
+Committed counts survive process restart; evidence waiting in the bounded
+worker queue does not. Rejected jobs and database failures are logged. Test
+queue drain under the planned event load before deploying.
+
+Turn-in requires the live player's authoritative runtime character binding.
+PostgreSQL records the payout before the wallet bridge is called. The wallet
+receives the same `npc-quest:<run UUID>` key at each retry. The worker marks
+payment complete only on a matching successful wallet receipt. Offline pending
+payouts retry after the reservation expires. A paid run remains readable.
+
+See [manager setup and role grants](../../../apocalipsebr-manager/manager/docs/npc-kill-quests.md).
 
 ## Startup configuration
 
@@ -112,6 +591,7 @@ All settings are declared/read through `AgentConfiguration`.
 | `-Dapocbr.guide.enabled=true` | Guide bootstrap; default false. |
 | `apocbr.guide.name/x/y/z/facing/female/outfit/profile` | Legacy-compatible settings; defaults include profile `lobby-guide`, position `14294,11862,0`, facing `E`. |
 | `-Dapocbr.npc.persistence.enabled=true` | Default false; requires PostgreSQL, NPC schema/grants and pool budget. |
+| `-Dapocbr.npc.quests.enabled=true` | Default false; requires NPC persistence and V67 in the game-runtime database. Credit delivery also requires the server API bridge and a runtime character binding. |
 | `apocbr.npc.serverKey` | Native server name fallback; combined with native world name. |
 | `apocbr.npc.journalDirectory` | `<cache>/apocbr-agent/npc-journal`; SHA-256 server/world scope directory appended. |
 | `apocbr.npc.persistence.checkpointMs` | 30000, clamped to 1000–60000. |

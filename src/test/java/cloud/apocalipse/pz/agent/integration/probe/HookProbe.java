@@ -60,6 +60,14 @@ public final class HookProbe {
             }
         });
         if (Boolean.getBoolean(RoomRegistrationProbe.PROPERTY)) RoomRegistrationProbe.install(directory.getParent(), instrumentation);
+        if (Boolean.getBoolean(NpcSeatingProbe.PROPERTY)) NpcSeatingProbe.install(directory.getParent(), instrumentation);
+        if (Boolean.getBoolean(NpcZombieSimulationProbe.PROPERTY)) NpcZombieSimulationProbe.install(directory.getParent(), instrumentation);
+        if (Boolean.getBoolean(NpcStairsProbe.PROPERTY)) NpcStairsProbe.install(directory.getParent(), instrumentation);
+        if (Boolean.getBoolean(NpcHumanStrideProbe.PROPERTY)) NpcHumanStrideProbe.install(directory.getParent(), instrumentation);
+        if (Boolean.getBoolean(NpcIndoorRoutineProbe.PROPERTY)) NpcIndoorRoutineProbe.install(directory.getParent(),instrumentation);
+        if (Boolean.getBoolean(PlayerCaptureProbe.PROPERTY) || Boolean.getBoolean(PlayerCaptureProbe.ALLOCATION_PROPERTY)) {
+            PlayerCaptureProbe.install(directory.getParent(), instrumentation);
+        }
         if (Boolean.getBoolean("pz.it.streaming")) StreamingProbe.install(directory.getParent(), instrumentation);
     }
 

@@ -6,6 +6,8 @@ import static cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordan
 import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Area;
 import zombie.characters.IsoPlayer;
 import zombie.iso.*;
+import zombie.iso.SpriteDetails.IsoFlagType;
+import zombie.iso.SpriteDetails.IsoObjectType;
 import zombie.iso.sprite.IsoSprite;
 import zombie.network.ServerMap;
 import cloud.apocalipse.pz.agent.features.telemetry.OptimizationTelemetry;
@@ -102,7 +104,10 @@ final class ServerHumanFurnitureWorld {
             unloading = parent;
         }
     }
-    View view(IsoCell actorCell,int assignedZ,Area area){check();return new View(actorCell,assignedZ,area);}
+    View view(IsoCell actorCell,int assignedZ,Area area){return view(actorCell,assignedZ,area,false);}
+    View view(IsoCell actorCell,int assignedZ,Area area,boolean nearbyRooms){
+        check();return new View(actorCell,assignedZ,area,nearbyRooms);
+    }
     /** Resolve only on the server, then revalidate occupancy and approach at the actual effect boundary. */
     IsoObject resolve(Token token){
         check();var object=bindings.resolve(token);
@@ -120,26 +125,49 @@ final class ServerHumanFurnitureWorld {
     Candidate candidate(Token token,long now){
         check();var object=resolve(token);if(object==null)return null;
         var stamp=(Stamp)bindings.revision(token);
-        return new Candidate(token,Kind.SIT,List.of(),stamp.descriptor.facing(),!occupancyComplete||occupied.contains(object),now,stamp.descriptor.seat());
+        return new Candidate(token,Kind.SIT,stamp.descriptor.facing(),!occupancyComplete||occupied.contains(object),now,stamp.descriptor.seat());
+    }
+
+    boolean blockedBySeat(IsoGridSquare square) {
+        check();
+        var objects = square.getObjects();
+        if ((!square.isSolid() && !square.isSolidTrans()) || square.isFree(false)
+            || !square.has(IsoFlagType.solidfloor) || square.has(IsoObjectType.tree)
+            || square.HasStairs() || square.has(IsoFlagType.water) || objects.size() > 128) return false;
+        boolean seat = false;
+        for (int i = 0; i < objects.size(); i++) {
+            var object = objects.get(i);
+            if (!object.hasProperty(IsoFlagType.solid) && !object.hasProperty(IsoFlagType.solidtrans)) continue;
+            if (seat || object.getSquare() != square || catalog.describe(object.getSprite()) == null) return false;
+            seat = true;
+        }
+        return seat;
     }
     final class View implements FurnitureScanner.World {
         private final IsoCell actorCell;private final int assignedZ;private final Area area;
+        private final boolean nearbyRooms;
         private Object room;
+        private BuildingDef building;
         private IsoGridSquare square;
         private List<IsoObject> objects;
-        View(IsoCell actorCell,int assignedZ,Area area){this.actorCell=actorCell;this.assignedZ=assignedZ;this.area=area;}
-        void clear(){check();room=null;square=null;objects=null;}
+        View(IsoCell actorCell,int assignedZ,Area area,boolean nearbyRooms){
+            this.actorCell=actorCell;this.assignedZ=assignedZ;this.area=area;this.nearbyRooms=nearbyRooms;
+        }
+        void clear(){check();room=null;building=null;square=null;objects=null;}
         Object begin(int x,int y,int z){
             clear();
             var origin=actorCell==cell&&cell!=null&&z==assignedZ?cell.getGridSquare(x,y,z):null;
-            room=origin==null?null:origin.getRoom();return room;
+            room=origin==null?null:origin.getRoom();
+            building=room!=null&&nearbyRooms?origin.getBuildingDef():null;
+            return building!=null?building:room;
         }
         public int objectCount(int x,int y,int z){
             check();square=null;objects=null;
             if(cell==null||actorCell!=cell||z!=assignedZ||room==null)return -1;
             square=cell.getGridSquare(x,y,z);
             if(square==null)return -1;
-            if(square.getRoom()!=room||area!=null&&!area.contains(x,y))return 0;
+            if((building==null?square.getRoom()!=room:square.getRoom()==null||square.getBuildingDef()!=building)
+                ||area!=null&&!area.contains(x,y))return 0;
             objects=square.getObjects();return objects.size();
         }
         public long revision(int x,int y,int z){check();return UNTRACKED_REVISION;}
@@ -153,7 +181,7 @@ final class ServerHumanFurnitureWorld {
             if(description==null)return null;
             var token=bindings.bind(object,new Stamp(square,objects,index,object,description),area,x,y,z,description.facing());
             // Discovery exposes native entry-side metadata, not guessed animation/collision geometry.
-            return new Candidate(token,Kind.SIT,List.of(),description.facing(),!occupancyComplete||occupied.contains(object),now,description.seat());
+            return new Candidate(token,Kind.SIT,description.facing(),!occupancyComplete||occupied.contains(object),now,description.seat());
         }
     }
 }

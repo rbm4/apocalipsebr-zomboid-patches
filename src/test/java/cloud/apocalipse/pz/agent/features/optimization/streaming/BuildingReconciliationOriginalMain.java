@@ -11,7 +11,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import zombie.characters.IsoGameCharacter.Location;
-import zombie.core.random.RandStandard;
 import zombie.iso.BuildingDef;
 import zombie.iso.IsoChunk;
 import zombie.iso.WorldReuserThread;
@@ -29,7 +28,6 @@ final class BuildingReconciliationOriginalMain {
             check(Files.isSameFile(original, origin), type.getName() + " loaded from " + origin);
         }
         boolean enabled = Boolean.parseBoolean(args[1]);
-        RandStandard.INSTANCE.init();
         var root = new DataRoot();
         field(IsoRegions.class, "dataRoot").set(null, root);
         var reconciler = (WorldRegionToMetaGrid) field(DataRoot.class, "wrtmg").get(null);

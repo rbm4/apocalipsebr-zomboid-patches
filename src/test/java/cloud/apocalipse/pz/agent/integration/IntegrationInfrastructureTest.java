@@ -37,7 +37,7 @@ class IntegrationInfrastructureTest {
         var runner = new java.util.Properties();
         runner.setProperty("apocbr.postgres.enabled", "true");
         runner.setProperty("apocbr.postgres.url", "jdbc:postgresql://localhost/test_fixture");
-        runner.setProperty("apocbr.bridge.serverKey", "test-only-key");
+        runner.setProperty(AgentConfiguration.API_KEY_PROPERTY, "test-only-key");
         runner.setProperty("apocbr.telemetry.endpoint", "https://plataforma.apocalipse.cloud/api/v1/telemetry");
         runner.setProperty("apocbr.postgres.journalDirectory", "unrelated-journal");
         runner.setProperty("unrelated.setting", "ignored");
@@ -46,7 +46,8 @@ class IntegrationInfrastructureTest {
         assertEquals("true", isolated.get(HookProbe.VERIFY_STARTUP_HOOKS));
         assertEquals("false", isolated.get("apocbr.postgres.enabled"));
         assertFalse(isolated.containsKey("apocbr.postgres.url"));
-        assertEquals("integration-only", isolated.get("apocbr.telemetry.apiKey"));
+        assertEquals("integration-only", isolated.get(AgentConfiguration.API_KEY_PROPERTY));
+        assertEquals("false", isolated.get(AgentConfiguration.APOCBR_BRIDGE_API_ENABLED_PROPERTY));
         assertEquals("http://127.0.0.1:1234/api/v1/telemetry", isolated.get("apocbr.telemetry.endpoint"));
         runner.setProperty(IntegrationLaunchSettings.TASK_CONFIGURATION, "true");
         runner.setProperty(HookProbe.VERIFY_STARTUP_HOOKS, "false");
@@ -54,9 +55,8 @@ class IntegrationInfrastructureTest {
         assertEquals("false", configured.get(HookProbe.VERIFY_STARTUP_HOOKS));
         assertEquals("true", configured.get("apocbr.postgres.enabled"));
         assertEquals(runner.getProperty("apocbr.postgres.url"), configured.get("apocbr.postgres.url"));
-        assertEquals("test-only-key", configured.get("apocbr.bridge.serverKey"));
+        assertEquals("test-only-key", configured.get(AgentConfiguration.API_KEY_PROPERTY));
         assertEquals(runner.getProperty("apocbr.telemetry.endpoint"), configured.get("apocbr.telemetry.endpoint"));
-        assertFalse(configured.containsKey("apocbr.telemetry.apiKey"), "Use configured credential fallback");
         assertEquals(run.resolve("journal").toString(), configured.get("apocbr.postgres.journalDirectory"));
         assertFalse(configured.containsKey("unrelated.setting"));
     }
@@ -64,6 +64,7 @@ class IntegrationInfrastructureTest {
     @Test void onlyConfiguredServiceEnvironmentIsForwardedAndJavaInjectionRemainsRemoved() {
         var environment = java.util.Map.of("APOCBR_POSTGRES_URL", "jdbc:postgresql://localhost/fixture",
             "APOCBR_BRIDGE_API_KEY", "test-key", "JAVA_TOOL_OPTIONS", "-javaagent:unrelated.jar",
+            AgentConfiguration.BRIDGE_ENDPOINT_ENVIRONMENT, "https://manager.example/radio",
             "APOCBR_UNRELATED", "ignored", "PATH", "preserved");
         var child = new java.util.HashMap<>(environment);
         var runner = new java.util.Properties();
@@ -72,7 +73,9 @@ class IntegrationInfrastructureTest {
         runner.setProperty(IntegrationLaunchSettings.TASK_CONFIGURATION, "true");
         IntegrationLaunchSettings.configureEnvironment(child, environment, runner);
         assertEquals(environment.get("APOCBR_POSTGRES_URL"), child.get("APOCBR_POSTGRES_URL"));
-        assertEquals("test-key", child.get("APOCBR_BRIDGE_API_KEY"));
+        assertEquals(environment.get(AgentConfiguration.BRIDGE_ENDPOINT_ENVIRONMENT),
+            child.get(AgentConfiguration.BRIDGE_ENDPOINT_ENVIRONMENT));
+        assertFalse(child.containsKey("APOCBR_BRIDGE_API_KEY"));
         assertFalse(child.containsKey("JAVA_TOOL_OPTIONS"));
         assertFalse(child.containsKey("APOCBR_UNRELATED"));
     }

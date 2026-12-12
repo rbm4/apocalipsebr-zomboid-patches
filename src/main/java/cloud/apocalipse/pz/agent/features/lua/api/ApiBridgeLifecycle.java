@@ -1,5 +1,6 @@
 package cloud.apocalipse.pz.agent.features.lua.api;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import java.net.URI;
 import java.util.Map;
 import java.util.UUID;
@@ -23,12 +24,13 @@ public final class ApiBridgeLifecycle {
 
     public static synchronized void initialize() {
         if (!GameServer.server || instance != null
-                || !Boolean.parseBoolean(cloud.apocalipse.pz.agent.config.AgentConfiguration.systemProperty("apocbr.bridge.api.enabled", "true"))) return;
+                || !Boolean.parseBoolean(AgentConfiguration.systemProperty(AgentConfiguration.APOCBR_BRIDGE_API_ENABLED_PROPERTY, "true"))) return;
         ApiHttpTransport transport = null;
         try {
-            transport = new ApiHttpTransport(cloud.apocalipse.pz.agent.config.AgentConfiguration.systemProperty("apocbr.bridge.serverKey"));
+            transport = new ApiHttpTransport(AgentConfiguration.apiKey());
             ApiDispatcher dispatcher = new ApiDispatcher(transport,
-                    cloud.apocalipse.pz.agent.config.AgentConfiguration.longProperty("apocbr.bridge.api.requestIntervalMs", ApiDispatcher.MIN_INTERVAL_MS), System::nanoTime);
+                    AgentConfiguration.longProperty(AgentConfiguration.APOCBR_BRIDGE_API_REQUEST_INTERVAL_MS_PROPERTY,
+                            ApiDispatcher.MIN_INTERVAL_MS), System::nanoTime);
             ApiBridgeLifecycle bridge = new ApiBridgeLifecycle(dispatcher);
             dispatcher.start();
             instance = bridge;

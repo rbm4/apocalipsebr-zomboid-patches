@@ -13,33 +13,41 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TelemetryHttpClientTest {
     @Test
-    void defaultsToManagerEndpointAndBridgeCredential() {
+    void defaultsToManagerEndpoint() {
         withProfile("prod", () -> {
-            var configuration = TelemetryHttpClient.Configuration.fromSettings(null, null, "bridge-api-key");
+            var configuration = TelemetryHttpClient.Configuration.fromSettings(
+                AgentConfiguration.load(), null, "test-key");
 
             assertEquals(
                 URI.create("https://plataforma.apocalipse.cloud/api/v1/telemetry"),
                 configuration.endpoint()
             );
-            assertEquals("bridge-api-key", configuration.apiKey());
-
-            var override = TelemetryHttpClient.Configuration.fromSettings(
-                "https://manager.example/api/v1/telemetry",
-                "telemetry-api-key",
-                "bridge-api-key"
-            );
-            assertEquals("telemetry-api-key", override.apiKey());
         });
+    }
+
+    @Test
+    void readsTheSharedCredentialFromJvmConfiguration() {
+        String previous = System.getProperty(AgentConfiguration.API_KEY_PROPERTY);
+        try {
+            System.setProperty(AgentConfiguration.API_KEY_PROPERTY, "shared-test-key");
+            assertEquals("shared-test-key", TelemetryHttpClient.Configuration.fromProperties().apiKey());
+            System.clearProperty(AgentConfiguration.API_KEY_PROPERTY);
+            assertThrows(IllegalArgumentException.class, TelemetryHttpClient.Configuration::fromProperties);
+        } finally {
+            if (previous == null) System.clearProperty(AgentConfiguration.API_KEY_PROPERTY);
+            else System.setProperty(AgentConfiguration.API_KEY_PROPERTY, previous);
+        }
     }
 
     @Test
     void explicitIntegrationEndpointOverridesLocalProfile() {
         withProfile("local", () -> {
+            var profile = AgentConfiguration.load();
             assertEquals(URI.create("http://localhost:8080/api/v1/telemetry"),
-                TelemetryHttpClient.Configuration.fromSettings(null, null, "test-key").endpoint());
+                TelemetryHttpClient.Configuration.fromSettings(profile, null, "test-key").endpoint());
             assertEquals(URI.create("https://plataforma.apocalipse.cloud/api/v1/telemetry"),
                 TelemetryHttpClient.Configuration.fromSettings(
-                    "https://plataforma.apocalipse.cloud/api/v1/telemetry", null, "test-key").endpoint());
+                    profile, "https://plataforma.apocalipse.cloud/api/v1/telemetry", "test-key").endpoint());
         });
     }
 

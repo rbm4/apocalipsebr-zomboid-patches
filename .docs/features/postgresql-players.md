@@ -103,13 +103,18 @@ source server. Cross-server loading of generic payloads remains outside this
 contract. If encoding fails, the live save retains the last committed inventory
 and logs the failure while applying independent character changes.
 
-Progress and health reports are limited to one every 30 seconds during a steady
-state. The worker also logs startup, the first retry and recovery immediately.
-Reports include shared Hikari active, idle, total and waiting counts, and reuse
-the relational player's transaction, JDBC-call and changed-row metrics. These
-relational metrics cover initial and live graph writes. The pool gauges cover all
-users of the shared pool. Gathering metrics adds no database queries. A shutdown
-drain reports its starting, completed or timed-out backlog separately.
+Verbose persistence diagnostics are off by default. Set
+`-Dapocbr.postgres.verboseDiagnostics=true` on the server JVM at startup to
+collect and print the detailed player and chunk heartbeat at most once every
+30 seconds in steady state. In this mode the relational player path instruments
+JDBC calls and reports transaction, call, and changed-row metrics for initial
+and live graph writes. The heartbeat's Hikari gauges cover the shared pool.
+Collecting these metrics adds no database queries.
+
+The player journal logs startup, the first retry, recovery and shutdown drain
+outcomes in both modes. Repeated retry reports remain rate limited. The
+readiness probe and journal replay run in both modes. Server and Lua telemetry
+have their own settings.
 
 Creating a replacement while a dead character still occupies the slot first
 journals the final relational graph and the native mirror. After durable capture,
@@ -124,6 +129,28 @@ with that baseline and coalesces pending values by field. Routine dispatch
 respects queue eligibility and retry backoff. The worker groups scalar updates by
 row and projects full graph captures to relational deltas. Native saves and
 shutdown can force pending captures into the journal before the dispatch deadline.
+
+On 42.23, graph reconciliation snapshots both `PlayerCheats` sets. The
+existing `character_cheat` table uses `set.<CheatType>` for character flags
+and `extra.set.<CheatType>` for extra-info flags. A cleared flag removes its
+row. Reconstruction still reads the older `legacy.*` and `extra.*` rows,
+including the old ghost-mode alias for invisibility. The game derives the
+admin tag from its current player state.
+
+Base-item and food snapshots store their fixed scalar fields in indexed arrays
+with a shared schema layout. Capture still reads each item's live values, and
+mutable inventory and Lua data are detached through their existing copy paths.
+The snapshot budget charges the array and its references once per item, then
+charges captured scalar content separately. Journal serialization writes the
+existing named-field format. See the [capture measurements](../validation/server-integration.md#player-capture-measurements)
+for the original-JAR inventory and row-delta checks.
+Projected rows and JDBC-loaded mutation baselines store values in the pinned
+schema's column order. Delta comparison reads those positions directly, and
+queued scalar patches update cached rows by copying the affected row's array
+after commit. Column names still define the SQL contract and change metrics.
+The [allocation session report](../reports/2026-11-30-player-capture-allocation-session.md)
+and [allocation test plan and results](../reports/2026-11-30-player-jvm-allocation-test-plan.md)
+record the measurements and follow-up work.
 Native mirrors preserve account-side queries, while profile
 loading reconstructs from `player_rel`. The engine issues no schema DDL. Provision
 the existing backend player/dictionary/receipt schema and the engine role grants

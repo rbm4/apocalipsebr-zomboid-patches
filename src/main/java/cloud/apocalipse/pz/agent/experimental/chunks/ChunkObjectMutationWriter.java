@@ -1,6 +1,6 @@
 package cloud.apocalipse.pz.agent.experimental.chunks;
 
-import cloud.apocalipse.pz.agent.features.postgres.PostgresRuntime;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,7 +35,11 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
     private final Thread worker;
     private volatile boolean closing;
     private volatile int inFlight;
-    private long committed;
+    private volatile long accepted, committed, retries;
+    private final ChunkPersistenceMetrics.Timing borrow = new ChunkPersistenceMetrics.Timing();
+    private final ChunkPersistenceMetrics.Timing batchSql = new ChunkPersistenceMetrics.Timing();
+    private final ChunkPersistenceMetrics.Timing commit = new ChunkPersistenceMetrics.Timing();
+    private final ChunkPersistenceMetrics.BatchChanges dbChanges = new ChunkPersistenceMetrics.BatchChanges();
 
     ChunkObjectMutationWriter(String dataset) {
         this.dataset = dataset;
@@ -48,10 +52,20 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
 
     void offer(Change change) {
         if (closing || !queue.offer(change)) dropped.incrementAndGet();
+        else if (ChunkPersistenceMetrics.VERBOSE) accepted++;
     }
 
     void recordGap() {
         dropped.incrementAndGet();
+    }
+
+    String workerFields() {
+        return "; chunkObjectQueued=" + queue.size() + "; chunkObjectInFlight=" + inFlight
+            + "; chunkObjectCaptured=" + accepted
+            + "; chunkObjectCommitted=" + committed + "; chunkObjectDropped=" + dropped.get()
+            + "; chunkObjectRetries=" + retries
+            + borrow.fields("chunkObjectBorrow") + batchSql.fields("chunkObjectBatchSql")
+            + commit.fields("chunkObjectCommit") + dbChanges.fields("chunkObject");
     }
 
     private void run() {
@@ -63,7 +77,6 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
                     Change first = queue.poll(100, TimeUnit.MILLISECONDS);
                     if (first == null) continue;
                     batch.add(first);
-                    inFlight = batch.size();
                     long deadline = System.nanoTime() + BATCH_NANOS;
                     while (batch.size() < BATCH_SIZE) {
                         long remaining = deadline - System.nanoTime();
@@ -71,15 +84,16 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
                             ? queue.poll() : queue.poll(remaining, TimeUnit.NANOSECONDS);
                         if (next == null) break;
                         batch.add(next);
-                        inFlight = batch.size();
                     }
+                    if (ChunkPersistenceMetrics.VERBOSE) inFlight = batch.size();
                 }
                 try {
                     write(batch);
-                    committed += batch.size();
+                    if (ChunkPersistenceMetrics.VERBOSE) committed += batch.size();
                     batch.clear();
-                    inFlight = 0;
+                    if (ChunkPersistenceMetrics.VERBOSE) inFlight = 0;
                 } catch (SQLException | RuntimeException failure) {
+                    if (ChunkPersistenceMetrics.VERBOSE) retries++;
                     long now = System.nanoTime();
                     if (nextFailureLog == 0 || now - nextFailureLog >= 0) {
                         String state = failure instanceof SQLException sql ? sql.getSQLState() : null;
@@ -93,13 +107,18 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } finally {
-            System.out.println("[ApocBR-Agent][ChunkObjects] committed=" + committed
-                + " dropped=" + dropped.get() + " uncommitted=" + (inFlight + queue.size()));
+            int uncommitted = batch.size() + queue.size();
+            if (ChunkPersistenceMetrics.VERBOSE) {
+                System.out.println("[ApocBR-Agent][ChunkObjects] committed=" + committed
+                    + " dropped=" + dropped.get() + " uncommitted=" + uncommitted);
+            } else if (dropped.get() != 0 || uncommitted != 0) {
+                System.err.println("[ApocBR-Agent][ChunkObjects] dropped=" + dropped.get() + " uncommitted=" + uncommitted);
+            }
         }
     }
 
     private void write(List<Change> batch) throws SQLException {
-        try (var connection = PostgresRuntime.borrowBackground();
+        try (var connection = borrow.borrow(Connection.TRANSACTION_NONE);
              var query = connection.prepareStatement(UPSERT)) {
             for (Change change : batch) {
                 Location location = change.location();
@@ -115,8 +134,10 @@ final class ChunkObjectMutationWriter implements AutoCloseable {
                 query.setBytes(10, change.payload());
                 query.addBatch();
             }
-            query.executeBatch();
-            connection.commit();
+            int[] results = batchSql.batch(query);
+            long committing = ChunkPersistenceMetrics.measurementStart();
+            try { connection.commit(); } finally { commit.finish(committing); }
+            dbChanges.committed(results);
         }
     }
 

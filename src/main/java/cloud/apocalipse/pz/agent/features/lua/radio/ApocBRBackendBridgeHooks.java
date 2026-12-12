@@ -17,7 +17,8 @@ public final class ApocBRBackendBridgeHooks {
         ApocBRBackendBridge created = null;
         ApocBRBackendHttpDelivery delivery = null;
         try {
-            String key = AgentConfiguration.systemProperty("apocbr.bridge.serverKey", "").strip().toLowerCase(Locale.ROOT);
+            String key = AgentConfiguration.systemProperty(AgentConfiguration.RADIO_SERVER_KEY_PROPERTY, "")
+                .strip().toLowerCase(Locale.ROOT);
             if (!key.matches("[a-z0-9_-]{1,80}")) throw new IllegalArgumentException();
             created = new ApocBRBackendBridge(key, ApocBRBackendBridge.Settings.defaults());
             if (!Boolean.parseBoolean(AgentConfiguration.systemProperty("apocbr.bridge.captureOnly", "false"))) {

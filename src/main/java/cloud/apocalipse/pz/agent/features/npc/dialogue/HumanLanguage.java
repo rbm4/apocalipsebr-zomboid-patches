@@ -40,6 +40,7 @@ public final class HumanLanguage {
     }
     // Standalone operation without SQL uses the same shipped labels as the migration.
     private static final Map<String,Map<String,Object>> DEFAULTS=Map.ofEntries(
+        Map.entry("NPC_NightRest_Start",Map.of("PTBR",Map.of("text","Anoiteceu. Vou sentar um pouco, mas continuo de olho."),"EN",Map.of("text","It's dark. I'll sit for a bit and keep watch."))),
         Map.entry("NPC_Encounter_returning",Map.of("PTBR",Map.of("text","Ola de novo. Continue com as armas guardadas e podemos conversar."),"EN",Map.of("text","Hello again. Keep your weapons stowed and we can talk."))),
         Map.entry("NPC_Encounter_greeting",Map.of("PTBR",Map.of("text","Ola, sobrevivente. Mantenha as armas guardadas por aqui."),"EN",Map.of("text","Hello, survivor. Keep your weapons stowed here."))),
         Map.entry("NPC_Encounter_warning",Map.of("PTBR",Map.of("text","Guarde as armas das duas maos. Voce tem alguns segundos para obedecer."),"EN",Map.of("text","Put away the weapons in both hands. You have a few seconds to comply."))),

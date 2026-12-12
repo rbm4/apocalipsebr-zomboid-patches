@@ -23,14 +23,11 @@ public final class ChunkObjectMutationsModule implements AgentModule {
     @Override public String name() { return "experimental-chunk-object-mutations"; }
 
     @Override public void initialize() {
-        enabled = AgentConfiguration.chunkObjectMutationsEnabled();
+        enabled = AgentConfiguration.postgresChunksEnabled();
         if (!enabled) return;
-        if (!AgentConfiguration.postgresChunksEnabled()) {
-            throw new IllegalStateException("Chunk object mutations require experimental PostgreSQL chunks");
-        }
         HookPreflight.validate(TARGETS, hookChecks(), ChunkObjectMutationsModule::transform);
         PostgresMigrations.verifyChunkObjectSchema();
-        ChunkObjectMutations.initialize(AgentConfiguration.postgresChunkDataset());
+        ChunkObjectMutations.initialize(PostgresChunks.dataset());
     }
 
     @Override public String disabledReason() {

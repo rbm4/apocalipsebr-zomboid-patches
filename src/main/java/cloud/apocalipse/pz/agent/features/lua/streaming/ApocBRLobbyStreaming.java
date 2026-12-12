@@ -6,7 +6,7 @@ import zombie.gameStates.IngameState;
 import zombie.popman.LoadedAreas;
 import zombie.popman.ZombiePopulationManager;
 
-/** Server-thread-only, frame-local streaming requests for Lua startup cleanup. */
+/** Server-thread-only, frame-local streaming requests for server Lua. */
 public final class ApocBRLobbyStreaming {
     private ApocBRLobbyStreaming() {}
     private static Thread owner;
@@ -36,8 +36,8 @@ public final class ApocBRLobbyStreaming {
             throw new IllegalStateException("Lobby population activation requires a fully loaded server cell");
         }
         
-        populationX = x / 64 * 8;
-        populationY = y / 64 * 8;
+        populationX = Math.floorDiv(x, 64) * 8;
+        populationY = Math.floorDiv(y, 64) * 8;
         populationRenewed = System.nanoTime();
         populationActive = true;
         ZombiePopulationManager.instance.updateLoadedAreas();
@@ -58,14 +58,17 @@ public final class ApocBRLobbyStreaming {
 
     /** Tile coordinates; -1 invalid, 0 loading, 1 fully integrated. No retained lease. */
     public static int keepCellLoaded(int x, int y) {
-        if (!GameServer.server || x < 0 || y < 0 || x > 1000000 || y > 1000000) {
+        if (!GameServer.server || x < -1000000 || y < -1000000 || x > 1000000 || y > 1000000) {
             return -1;
         }
         guard();
         ServerMap map = ServerMap.instance;
-        int cx = x / 64 - map.getMinX();
-        int cy = y / 64 - map.getMinY();
-        if (map.isInvalidCell(cx, cy)) {
+        int worldCellX = map.worldSquareToServerCellXY(x);
+        int worldCellY = map.worldSquareToServerCellXY(y);
+        int cx = worldCellX - map.getMinX();
+        int cy = worldCellY - map.getMinY();
+        // Vanilla reserves this coordinate as the chunk worker's shutdown marker.
+        if ((worldCellX == -1 && worldCellY == -1) || map.isInvalidCell(cx, cy)) {
             return -1;
         }
         map.loadOrKeepRelevent(cx, cy);

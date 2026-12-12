@@ -1,5 +1,9 @@
 # Server cell streaming
 
+See the [production teleport report](../reports/2026-12-01-postgresql-cell-integration.md)
+for the PostgreSQL handoff, cell integration timings, and a proposed
+per-tick integration experiment.
+
 ## Frame relevance and unload
 
 The cell relevance hook reuses validated positions in the native frame relevance
@@ -11,6 +15,26 @@ See the [unload report](../reports/2026-11-23-unload-scan-and-async-review.md)
 for indexed bucket teardown, validation, and the async safety review.
 
 ## Server cell perimeter lookups
+
+On 42.23.0-RC1, `cell-perimeter` is enabled by default. The server owner
+reuses the default neighborhood getter's positive and negative results
+within the perimeter-neighbor pass of `ServerMap.ServerCell.RecalcAll2()`.
+It queues each affected square once, then calls vanilla's
+`setBlockedGridPointers()` before marking the chunks and activating them.
+The cache and pending references are cleared at the pass boundary and on
+exception. Auxiliary getters and callers outside this owner-thread scope use
+the original code. Disable with
+`-Dapocbr.optimization.cellPerimeter.enabled=false`.
+
+The [seeded perimeter fixture](../validation/server-integration.md#perimeter-lookup-and-pointer-ab)
+compares final seam state against vanilla on both sides of the cell border.
+`PRODUCTION` observes the installed agent's native hook. The original
+test-only variants disable the production module so their measurements
+still have a vanilla control. The combined fixture establishes parity for
+its streamed footprint. Connected players and the remote PostgreSQL workload
+remain separate runtime checks.
+
+### Optional outer lookup shortcut
 
 The `cell-border-lookup` module ports the same-cell lookup portion of the
 legacy 42.22.2 perimeter optimization to the original JAR. It uses the original
