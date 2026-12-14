@@ -76,6 +76,19 @@ receipt and which need separate investigation. Quarantined records stay on disk
 and are excluded from automatic replay. Inspect the PostgreSQL constraint before
 retrying one against newer player state.
 
+Worn equipment can contain several items at one native body location, such as
+`base:bandage`. The equipment row key includes the item UUID, and reconstruction
+uses the stored position to restore wear order. The PostgreSQL schema still
+enforces one item per hand or attached slot.
+
+Apply the manager's game-runtime migration V78 as the migration owner
+`apocalipsebr` before starting the upgraded agent. It replaces the equipment
+primary key in place and grants table privileges to `pz_server_01`. The role
+and schema grants in the PostgreSQL setup still apply. An equipment conflict
+on the pre-V78 primary key stays pending for retry. The existing journal
+payloads can replay with their original UUIDs and receipts. Keep the same
+journal directory, including its checkpoint and generations, through rollout.
+
 When a live capture can attribute its graph issues to carried items, replay
 commits the independent character rows and preserves the last committed
 inventory, equipment and graph counts. Inventory moves and removals cannot be

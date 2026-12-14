@@ -3,7 +3,7 @@ package cloud.apocalipse.pz.agent.features.postgres.player;
 import java.sql.*;
 import java.util.*;
 
-/** Worker-owned row comparison. Keys are pinned to V5, including its partial unique indexes. */
+/** Worker-owned row comparison using the relational schema's row identities. */
 final class PlayerDelta {
     static final Map<String,List<String>> KEYS;
     static {
@@ -14,7 +14,7 @@ final class PlayerDelta {
         add(keys,"character_id,position","descriptor_extra character_recipe character_book_progress character_read_book character_print_media character_media_line fitness_body_part");
         add(keys,"item_id,position","item_extra food_spice literature_recipe map_symbol radio_preset");
         add(keys,"character_id,body_part_key","body_part thermal_node");
-        add(keys,"character_id,kind,slot","equipment");
+        add(keys,"character_id,kind,slot,item_id","equipment");
         add(keys,"character_id,stat_key","character_stat");
         add(keys,"character_id,trait_key","character_trait");
         add(keys,"character_id,perk_key","character_perk");

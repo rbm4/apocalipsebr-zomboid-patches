@@ -171,6 +171,14 @@ public final class PlayerJournal {
             String state = failure.getSQLState();
             if (failure instanceof SQLTransientConnectionException || failure instanceof SQLRecoverableException
                 || state != null && (state.startsWith("08") || state.startsWith("57P"))) return null;
+            if ("23505".equals(state) && failure instanceof PSQLException postgres) {
+                var details = postgres.getServerErrorMessage();
+                // The legacy key rejects valid multi-item worn slots. Retry after schema migration.
+                if (details != null && "player_rel".equals(details.getSchema())
+                    && "equipment".equals(details.getTable()) && "equipment_pkey".equals(details.getConstraint())) {
+                    return null;
+                }
+            }
             if (failure instanceof StaleLife || state != null && (state.startsWith("22") || state.startsWith("23"))) {
                 if (rejected == null || failure instanceof PSQLException) rejected = failure;
             }

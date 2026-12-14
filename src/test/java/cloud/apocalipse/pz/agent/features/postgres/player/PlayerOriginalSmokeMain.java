@@ -196,6 +196,7 @@ public final class PlayerOriginalSmokeMain {
         player.getCheats().set(zombie.characters.CheatType.BUILD, true);
         player.getExtraInfoFlags().set(zombie.characters.CheatType.NO_CLIP, true);
         var origin = addHistoricalItem(player);
+        multipleWornItemsScenario(player);
         var snapshot = PlayerSnapshot.copyLive(player);
         var graph = new PlayerCapture(UUID.randomUUID(), Map.of(), Long.MAX_VALUE).capture(snapshot, List.of());
         PlayerCapture.requireComplete(graph, "fixture");
@@ -226,6 +227,50 @@ public final class PlayerOriginalSmokeMain {
         packetScenario(graph, args[0]);
         PlayerRuntime.discard(player);
         System.out.println("original relational reconstruction passed");
+    }
+
+    static void multipleWornItemsScenario(IsoPlayer player) throws Exception {
+        var location = zombie.scripting.objects.ItemBodyLocation.BANDAGE;
+        var worn = player.getWornItems();
+        var group = worn.getBodyLocationGroup();
+        group.getOrCreateLocation(location);
+        boolean wasMultiItem = group.isMultiItem(location);
+        group.setMultiItem(location, true);
+        var added = new ArrayList<zombie.inventory.InventoryItem>();
+        int first = player.getInventory().getItems().size();
+        try {
+            for (int i = 0; i < 14; i++) {
+                var item = zombie.inventory.InventoryItemFactory.CreateItem("Base.Fixture");
+                added.add(item);
+                player.getInventory().AddItem(item);
+                worn.setItem(location, item);
+            }
+            var graph = new PlayerCapture(UUID.randomUUID(), Map.of(), Long.MAX_VALUE)
+                .capture(PlayerSnapshot.copyLive(player), List.of());
+            PlayerCapture.requireComplete(graph, "multi_item_equipment");
+            var indexed = PlayerDelta.index(graph.rows());
+            check(indexed.keySet().stream().filter(key -> key.table().equals("equipment")).count() == 14,
+                "all fourteen bandage equipment rows must be indexed");
+
+            var restored = PlayerReconstruction.reconstruct(profile(graph), 0);
+            try {
+                var restoredWorn = restored.getWornItems();
+                check(restoredWorn.size() == 14, "all fourteen bandages must be restored");
+                for (int i = 0; i < 14; i++) {
+                    check(restoredWorn.get(i).getLocation().equals(location)
+                        && restoredWorn.get(i).getItem() == restored.getInventory().getItems().get(first + i),
+                        "bandage order and inventory identity must survive reconstruction");
+                }
+            } finally {
+                PlayerRuntime.discard(restored);
+            }
+        } finally {
+            for (var item : added) {
+                worn.remove(item);
+                player.getInventory().Remove(item);
+            }
+            group.setMultiItem(location, wasMultiItem);
+        }
     }
 
     static void historicalCheatSnapshot(IsoPlayer player) throws ReflectiveOperationException {

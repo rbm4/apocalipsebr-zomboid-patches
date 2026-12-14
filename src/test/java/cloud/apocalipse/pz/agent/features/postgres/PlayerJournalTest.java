@@ -35,6 +35,8 @@ class PlayerJournalTest {
         final AtomicInteger writes = new AtomicInteger();
         final AtomicBoolean loseCommit = new AtomicBoolean(true);
         final AtomicReference<SQLException> rejectWrite = new AtomicReference<>();
+        final AtomicInteger rejectedWrites = new AtomicInteger();
+        boolean repeatRejection;
         Connection open() throws SQLException {
             if (!online) throw new SQLException("fixture offline", "08006");
             UUID[] receipt = {null}; boolean[] wrote = {false};
@@ -46,8 +48,11 @@ class PlayerJournalTest {
                         if (method.getName().equals("executeQuery")) return Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{ResultSet.class}, (rows, read, args) -> zero(read.getReturnType()));
                         if (method.getName().equals("executeUpdate")) {
                             if (sql.contains("apocbr_persistence_receipt")) { receipt[0] = (UUID) bindings.get(1); return receipts.contains(receipt[0]) ? 0 : 1; }
-                            SQLException failure = rejectWrite.getAndSet(null);
-                            if (failure != null) throw failure;
+                            SQLException failure = repeatRejection ? rejectWrite.get() : rejectWrite.getAndSet(null);
+                            if (failure != null) {
+                                rejectedWrites.incrementAndGet();
+                                throw failure;
+                            }
                             wrote[0] = true; return 1;
                         }
                         return zero(method.getReturnType());
@@ -93,6 +98,39 @@ class PlayerJournalTest {
         } finally { PlayerJournal.shutdown(); PostgresRuntime.shutdown(); }
         assertEquals(Boolean.getBoolean(AgentConfiguration.POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY), reports.get() > 0,
             "the journal evaluates the verbose metrics supplier only when opted in");
+    }
+
+    @Test void legacyEquipmentKeyKeepsHeadAndSuccessorUntilRetrySucceeds() throws Exception {
+        var jdbc = new Jdbc();
+        jdbc.loseCommit.set(false);
+        jdbc.repeatRejection = true;
+        var batch = new BatchUpdateException("legacy constraint", "23505", new int[0]);
+        batch.setNextException(new org.postgresql.util.PSQLException(new org.postgresql.util.ServerErrorMessage(
+            "C23505\0splayer_rel\0tequipment\0nequipment_pkey\0")));
+        jdbc.rejectWrite.set(batch);
+        DataSource source = (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{DataSource.class},
+            (p, method, args) -> method.getName().equals("getConnection") ? jdbc.open() : zero(method.getReturnType()));
+        PostgresRuntime.installForTest(new PostgresSettings(true, true, "jdbc:postgresql://fixture/unused", 1, 5000, 3000),
+            new PostgresConnections(source, () -> { }));
+        var operation = snapshot();
+        try {
+            PlayerJournal.start(directory);
+            UUID head = PlayerJournal.submit(operation), successor = PlayerJournal.submit(operation);
+            jdbc.online = true;
+            long deadline = System.nanoTime() + 3_000_000_000L;
+            while (jdbc.rejectedWrites.get() < 2 && System.nanoTime() < deadline) Thread.sleep(10);
+            assertTrue(jdbc.rejectedWrites.get() >= 2);
+            assertTrue(jdbc.receipts.isEmpty());
+            assertFalse(PlayerJournal.readable(operation.playerKey()));
+            assertFalse(Files.exists(directory.resolve("quarantine").resolve(head + ".record")));
+
+            jdbc.rejectWrite.set(null);
+            PlayerJournal.drain();
+            assertEquals(List.of(head, successor), jdbc.commitOrder);
+            assertEquals(2, jdbc.writes.get());
+        } finally {
+            PlayerJournal.shutdown(); PostgresRuntime.shutdown();
+        }
     }
 
     @Test void restartArchivesTheRejectedHeadAndCommitsAllDurableSuccessorsInOrder() throws Exception {
