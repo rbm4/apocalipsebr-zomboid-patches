@@ -51,7 +51,10 @@ public final class LuaRuntime {
         return GameServer.server && !closed && Thread.currentThread() == owner;
     }
     public static void exposed() {
-        if(GameServer.server) PowerBankLuaBindings.install();
+        if (GameServer.server) {
+            PowerBankLuaBindings.install();
+            NpcMembershipLuaBindings.install();
+        }
     }
     public static void start() {
         if (!GameServer.server || started || closed) return;
