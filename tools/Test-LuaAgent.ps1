@@ -39,7 +39,7 @@ $classpath += [IO.Path]::PathSeparator + $testClasses
     scope = 'Original game classes with fake HTTP/JDBC/transport; no GameServer.main or real server startup'
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $run 'evidence.json') -Encoding UTF8
 
-function Invoke-Smoke([string]$Main, [bool]$Accounts, [string]$Marker, [string]$LogName, [string[]]$MainArguments = @(), [bool]$CellMembership = $false) {
+function Invoke-Smoke([string]$Main, [bool]$Accounts, [string]$Marker, [string]$LogName, [string[]]$MainArguments = @(), [bool]$CellMembership = $false, [bool]$ServerLua = $true) {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $Java
     $start.WorkingDirectory = $runtimeHome
@@ -52,7 +52,7 @@ function Invoke-Smoke([string]$Main, [bool]$Accounts, [string]$Marker, [string]$
         $start.EnvironmentVariables.Remove($key) | Out-Null
     }
     $featureArguments = if ($CellMembership) {
-        @('-Dapocbr.npc.enabled=true', '-Dapocbr.npc.actors.enabled=true', '-Dapocbr.optimization.animalPerception.enabled=true')
+        @('-Dapocbr.optimization.animalPerception.enabled=true')
     } else {
         @('-Dapocbr.npc.enabled=false')
     }
@@ -61,7 +61,7 @@ function Invoke-Smoke([string]$Main, [bool]$Accounts, [string]$Marker, [string]$
             '-Dapocbr.postgres.url=jdbc:postgresql://localhost/fixture',
             '-Dapocbr.postgres.serverDatabase.enabled=true',
             '-Dapocbr.postgres.async.enabled=true',
-            '-Dapocbr.lua.enabled=true',
+            ('-Dapocbr.lua.enabled=' + $ServerLua.ToString().ToLowerInvariant()),
             '-Dapocbr.postgres.loginHistory.enabled=false',
             '-Dapocbr.events.enabled=false',
             '-Dapocbr.bridge.enabled=false',
@@ -98,6 +98,7 @@ function Invoke-Smoke([string]$Main, [bool]$Accounts, [string]$Marker, [string]$
     } finally { $child.Dispose() }
 }
 Invoke-Smoke 'cloud.apocalipse.pz.agent.features.lua.CellMembershipLuaOriginalSmokeMain' $false 'ORIGINAL_CELL_MEMBERSHIP_LUA_PASS' 'cell-membership.log' @((Join-Path $run 'cache-cell-membership')) $true
+Invoke-Smoke 'cloud.apocalipse.pz.agent.features.lua.CellMembershipLuaOriginalSmokeMain' $false 'ORIGINAL_CELL_MEMBERSHIP_LUA_PASS' 'cell-membership-lua-disabled.log' @((Join-Path $run 'cache-cell-membership-lua-disabled')) $true $false
 if (-not $CellMembershipOnly) {
     Invoke-Smoke 'cloud.apocalipse.pz.agent.features.lua.LuaOriginalSmokeMain' $false 'ORIGINAL_LUA_SMOKE_PASS' 'lua.log'
     Invoke-Smoke 'cloud.apocalipse.pz.agent.features.lua.login.LoginOriginalSmokeMain' $true 'ORIGINAL_LOGIN_SMOKE_PASS' 'login.log'

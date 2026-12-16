@@ -53,7 +53,6 @@ public final class LuaRuntime {
     public static void exposed() {
         if (GameServer.server) {
             PowerBankLuaBindings.install();
-            NpcMembershipLuaBindings.install();
         }
     }
     public static void start() {

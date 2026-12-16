@@ -28,6 +28,7 @@ All installation contracts are declared in `hookChecks()` for automatic discover
 | `GameServer.getFreeSlot()` | Preserve slot ordering while excluding connection slots 192–255, including not-yet-issued NPC IDs. |
 | `PlayerDataRequestPacket.processServer(...)` | Consume known NPC requests and announce only to relevant connected recipients; otherwise continue ordinary lookup. |
 | `IsoCell.objectList` initialization | Wrap the original set before the constructor publishes the cell/starts workers. Direct, bulk and iterator mutations track membership tokens, including remove/re-add. The existing field/type remains unchanged. |
+| `LuaManager.Exposer.exposeAll()` | Register `contains`, `add` and `remove` for the wrapped cell set in each server Lua environment. The binding follows NPC actor activation, including when `apocbr.lua.enabled=false`. |
 | `ServerMap.ServerCell.Unload()` | Retire issued furniture tokens for the cell on the server owner before native detachment. Restore the retirement scope on return or exception. |
 | `IsoObject.setSquare/reset/addToWorld/removeFromWorld/removeFromSquare` | Invalidate an issued binding for an individual object change. Base `removeFromWorld` skips the binding lookup for objects in the retiring cell. Furniture scanning uses its supported untracked-list fallback. |
 | `PMMover.set(PathFindRequest)` | Handle only agent-owned walk-only movers, copy level/bound restrictions, disable crawl/thump/fence capabilities; retain ordinary requests and the other overload. |
@@ -585,7 +586,7 @@ All settings are declared/read through `AgentConfiguration`.
 
 | Setting | Default / purpose |
 | --- | --- |
-| `-Dapocbr.npc.enabled=true` | Master switch; default false. Disabled installs no NPC hooks/workers. |
+| `-Dapocbr.npc.enabled=true` | Master switch. Defaults to true. Disabling it skips NPC hooks and workers. |
 | `-Dapocbr.npc.actors.enabled=false` | Default true; false retains only planner lifecycle. |
 | `-Dapocbr.npc.async=false` | Default true; native authority stays server-owned in both modes. |
 | `-Dapocbr.guide.enabled=true` | Guide bootstrap; default false. |
@@ -622,6 +623,8 @@ java -Xverify:all -javaagent:target/apocbr-agent.jar -Dapocbr.npc.enabled=true -
 ```
 
 Packaging smoke checks all NPC helper signatures from the shaded artifact, rejects bundled game classes, executes its planner and preflights enabled actor hooks. The separate installed-agent fixture tests composition with telemetry and explicitly disables actor/Lua/account subpaths. Neither launches a real game or opens external services.
+
+On Windows, `tools/Test-LuaAgent.ps1 -CellMembershipOnly` checks Lua `contains`, `add` and `remove` on the transformed original cell with default NPC actor settings and animal perception enabled. It runs with the server Lua module both enabled and disabled and verifies membership tokens on remove and re-add.
 
 Executed on Windows/Java 25: 22 NPC-focused tests passed. Final `mvn package` reported 100 tests, zero failures/errors and one historical patched-runtime skip. Both packaged smoke commands passed. The tested shaded artifact SHA-256 was `f865e7ca865a352492becc1b68f1297eeb06c010638055797985d53869dded91`; it includes concurrent workspace feature work, not an NPC-only release. Evidence remains in `target/surefire-reports`, `target/npc-package-validation.log`, `target/npc-packaging-smoke.log`, `target/npc-pipeline-smoke.log`, `target/npc-default-hit.log` and `target/npc-hook-*.log`.
 

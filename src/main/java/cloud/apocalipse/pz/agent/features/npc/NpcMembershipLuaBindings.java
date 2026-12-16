@@ -1,19 +1,26 @@
-package cloud.apocalipse.pz.agent.features.lua;
+package cloud.apocalipse.pz.agent.features.npc;
 
-import cloud.apocalipse.pz.agent.features.npc.NpcMembershipSet;
+import net.bytebuddy.asm.Advice;
 import se.krka.kahlua.vm.JavaFunction;
 import se.krka.kahlua.vm.KahluaTable;
 import se.krka.kahlua.vm.KahluaUtil;
 import se.krka.kahlua.vm.LuaCallFrame;
 import zombie.Lua.LuaManager;
 import zombie.iso.IsoMovingObject;
+import zombie.network.GameServer;
 
 /** Preserves the vanilla cell object set methods used by server Lua mods. */
-final class NpcMembershipLuaBindings {
+public final class NpcMembershipLuaBindings {
     private NpcMembershipLuaBindings() {
     }
 
-    static void install() {
+    @Advice.OnMethodExit
+    static void onExposeAll() {
+        install();
+    }
+
+    public static void install() {
+        if (!GameServer.server) return;
         KahluaTable metatables = KahluaUtil.getClassMetatables(LuaManager.platform, LuaManager.env);
         if (metatables.rawget(NpcMembershipSet.class) != null) return;
 

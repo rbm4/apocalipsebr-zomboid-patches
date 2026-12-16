@@ -19,6 +19,7 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
 
 /** Original-JAR NPC lifecycle, identity, world, packet, authority and damage hook registrations. */
 public final class NpcModule implements AgentModule {
+    private static final String LUA_EXPOSER = "zombie.Lua.LuaManager$Exposer";
     private NpcSettings settings;
     static final List<String> ACTOR_TARGETS=List.of("zombie.iso.IsoCell","zombie.iso.IsoObject",
         "zombie.pathfind.PMMover","zombie.network.packets.character.PlayerDataRequestPacket",
@@ -30,7 +31,7 @@ public final class NpcModule implements AgentModule {
         "zombie.network.packets.hit.PlayerHitPlayerPacket","zombie.network.packets.hit.PlayerHitPacket",
         "zombie.network.packets.hit.HitCharacter","zombie.network.fields.hit.Hit","zombie.characters.BodyDamage.BodyPart","zombie.iso.IsoWorld","zombie.network.ServerMap$ServerCell",
         "zombie.MovingObjectUpdateScheduler","zombie.characters.IsoZombie","zombie.ai.states.AttackState","zombie.ai.states.LungeState",
-        "zombie.popman.NetworkZombieSimulator");
+        "zombie.popman.NetworkZombieSimulator", LUA_EXPOSER);
     @Override public String name() { return "npc-engine"; }
     @Override public String disabledReason() {
         if (settings == null) throw new IllegalStateException("NPC module not initialized");
@@ -50,6 +51,8 @@ public final class NpcModule implements AgentModule {
             checks.add(new HookCheck("npc-zombie-death-after-hit", "zombie.network.GameServer", "sendCharacterDeath",
                 ServerHumanCombatDeath.class.getName(), "defer", false));
             checks.add(new HookCheck("npc-membership","zombie.iso.IsoCell","<init>",NpcMembershipSet.class.getName(),"wrap",false));
+            checks.add(new HookCheck("npc-membership-lua", LUA_EXPOSER, "exposeAll",
+                NpcMembershipLuaBindings.class.getName(), "install", false));
             checks.add(new HookCheck("npc-world-reset","zombie.iso.IsoWorld","KillCell",runtime,"worldReset",false));
             checks.add(new HookCheck("npc-cell-dispose","zombie.iso.IsoCell","Dispose",runtime,"worldReset",false));
             String furniture = NpcFurnitureHooks.class.getName();
@@ -148,8 +151,16 @@ public final class NpcModule implements AgentModule {
                 for (String name : List.of("instance", "currentCell"))
                     if (pool.describe("zombie.iso.IsoWorld").resolve().getDeclaredFields().filter(named(name).and(isPublic())).size() != 1)
                         throw new IllegalStateException("Missing public NPC world field: " + name);
-                if(AgentConfiguration.npcActorsEnabled())for(String target:ACTOR_TARGETS)
-                    actorTransform(target,new ByteBuddy().redefine(pool.describe(target).resolve(),locator)).make();
+                if (AgentConfiguration.npcActorsEnabled()) {
+                    for (String target : ACTOR_TARGETS) {
+                        var type = pool.describe(target).resolve();
+                        if (target.equals(LUA_EXPOSER)
+                            && type.getDeclaredMethods().filter(named("exposeAll").and(hasDescriptor("()V"))).size() != 1) {
+                            throw new IllegalStateException("Missing NPC cell membership Lua exposure boundary");
+                        }
+                        actorTransform(target, new ByteBuddy().redefine(type, locator)).make();
+                    }
+                }
             } catch (Exception | LinkageError failure) {
                 throw new IllegalStateException("NPC original-JAR lifecycle preflight failed", failure);
             }
@@ -185,6 +196,8 @@ public final class NpcModule implements AgentModule {
                 .visit(Advice.to(NpcGameplayAdvice.SeatingAfterMods.class).on(named("doMinimumInit").and(isStatic()).and(hasDescriptor("()V"))));
             case "zombie.iso.IsoCell"->builder.visit(new NpcCellVisitor())
                 .visit(Advice.to(NpcGameplayAdvice.WorldReset.class).on(named("Dispose").and(takesArguments(0))));
+            case LUA_EXPOSER -> builder.visit(Advice.to(NpcMembershipLuaBindings.class)
+                .on(named("exposeAll").and(hasDescriptor("()V"))));
             case "zombie.iso.IsoWorld"->builder.visit(Advice.to(NpcGameplayAdvice.WorldReset.class).on(named("KillCell").and(takesArguments(0))));
             case "zombie.iso.IsoObject"->builder
                 .visit(Advice.to(NpcGameplayAdvice.SetSquare.class).on(named("setSquare").and(takesArguments(1))))
