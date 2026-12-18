@@ -2,7 +2,7 @@ name: Prepare Project Zomboid integration runtime
 description: Set up Maven and verify the exact original dedicated server build
 inputs:
   discover-runtime:
-    description: Record the current Steam prerelease build ID and JAR SHA-256 without supplied pins
+    description: Record the current build ID and JAR SHA-256 for the requested Steam branch
     default: 'false'
 outputs:
   steam-branch:
@@ -40,7 +40,7 @@ runs:
       run: |
         [[ "$STEAM_BRANCH" =~ ^[a-zA-Z0-9._-]+$ ]]
         if [[ "$DISCOVER_RUNTIME" == true ]]; then
-          [[ "$STEAM_BRANCH" == pre-release && -z "$EXPECTED_STEAM_BUILD_ID" && -z "$EXPECTED_JAR_SHA256" ]]
+          [[ -z "$EXPECTED_STEAM_BUILD_ID" && -z "$EXPECTED_JAR_SHA256" ]]
         elif [[ ! "$EXPECTED_STEAM_BUILD_ID" =~ ^[0-9]+$ || ! "$EXPECTED_JAR_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
           echo "::error::The expected Steam build ID and original Linux JAR SHA-256 must be set."
           exit 1

@@ -44,8 +44,6 @@ jobs:
     env:
       STEAM_BRANCH: ${{ inputs.prerelease && 'pre-release' || inputs.steam_branch || 'public' }}
       PZ_SERVER_HEAP: ${{ inputs.server_heap || '6g' }}
-      EXPECTED_JAR_SHA256: ${{ !inputs.prerelease && (vars.PZ_LINUX_JAR_SHA256 || '3c4a7c5f149d784758c6fb5f8fa85f3a21d572e38bc081400e89035f8120d287') || '' }}
-      EXPECTED_STEAM_BUILD_ID: ${{ !inputs.prerelease && (vars.PZ_STEAM_BUILD_ID || '26486687') || '' }}
 
     steps:
       - uses: actions/checkout@v6
@@ -73,7 +71,7 @@ jobs:
       - uses: ./.github/actions/setup-pz-integration
         id: runtime
         with:
-          discover-runtime: ${{ inputs.prerelease && 'true' || 'false' }}
+          discover-runtime: 'true'
 
       - name: Package integration build
         id: suite

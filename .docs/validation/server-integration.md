@@ -270,14 +270,12 @@ displacement. The left and right checks validate loaded animation data.
 
 Run **Project Zomboid server integration** from the repository's Actions tab.
 The [workflow](../../.github/workflows/server-integration.yml) downloads Steam
-app `380870` anonymously into a temporary Linux installation. It checks the
-original JAR digest and Steam build ID before building. The default is
-Steam build `26486687`. A fresh Linux download of that build matched the
-original 42.22.2 JAR digest used by the local benchmarks.
-If Steam advances the public branch, select a branch that serves the target
-build. For a deliberately updated or platform-specific baseline, set the
-`PZ_LINUX_JAR_SHA256` repository variable from a verified original Linux
-installation and `PZ_STEAM_BUILD_ID` to the corresponding server build ID.
+app `380870` anonymously into a temporary Linux installation. The build job
+uses the current runtime on the requested Steam branch (`public` by default)
+and records its Steam build ID and original Linux JAR SHA-256. Each scenario
+checks its download against those values. If Steam updates the branch during
+the workflow and a scenario reports a mismatch, start a new workflow run so
+the agent is built against the newer runtime.
 
 The build job runs Surefire and packages the agent once. Each
 [scenario job](../../.github/workflows/server-integration-scenario.yml) downloads
