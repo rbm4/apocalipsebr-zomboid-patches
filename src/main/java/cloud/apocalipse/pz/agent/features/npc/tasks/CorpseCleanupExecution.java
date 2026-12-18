@@ -27,6 +27,7 @@ public final class CorpseCleanupExecution {
     public String reason(){return reason;}
     public boolean ready(long now){return now>=retryAt;}
     public boolean hasWork(){return body!=null||returning;}
+    boolean dragInProgress(){return pickingUp||hauling;}
     /** Discovery only: may run alongside roaming/defense, never claims a body or touches physical movement. */
     public void poll(long now,HumanCorpsePort port,Point here){
         if(now<retryAt||hasWork())return;

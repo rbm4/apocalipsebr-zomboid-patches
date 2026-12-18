@@ -1,0 +1,17 @@
+module ApocBRNpcLighting
+{
+    item ChestLamp
+    {
+        ItemType = base:normal,
+        DisplayCategory = LightSource,
+        Icon = FlashlightAngled_Black,
+        Weight = 0.2,
+        Hidden = true,
+        ActivatedItem = true,
+        LightDistance = 6,
+        LightStrength = 1.5,
+        TorchCone = true,
+        TorchDot = 0.75,
+        StaticModel = Base.FlashLight_AngleHead,
+    }
+}

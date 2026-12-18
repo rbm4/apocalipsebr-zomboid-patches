@@ -19,6 +19,7 @@ final class ServerHumanSurvival implements SurvivalPort {
     }
     public boolean escape(List<Contact> threats,SurvivalSettings settings,long now,boolean elevated){
         human.walking.stop();
+        human.movement.retreatFromStairs(now);
         var scope=human.movement;if(!scope.available())return false;
         var positions=threats.stream().filter(c->(int)Math.floor(c.z())==human.player.getZi())
             .map(c->new RetreatPlanner.Threat(c.x(),c.y())).toList();

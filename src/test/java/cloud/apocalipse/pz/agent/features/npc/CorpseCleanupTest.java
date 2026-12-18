@@ -1,9 +1,16 @@
 package cloud.apocalipse.pz.agent.features.npc;
 
+import cloud.apocalipse.pz.agent.features.npc.brain.EngageZombiesModule;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator;
+import cloud.apocalipse.pz.agent.features.npc.brain.HumanCombat;
+import cloud.apocalipse.pz.agent.features.npc.brain.HumanEngagement;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanObservation;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanModuleRuntime;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanSenses;
+import cloud.apocalipse.pz.agent.features.npc.brain.WalkingModule;
+import cloud.apocalipse.pz.agent.features.npc.groups.SquadAssistModule;
+import cloud.apocalipse.pz.agent.features.npc.groups.SquadAssistPort;
+import cloud.apocalipse.pz.agent.features.npc.groups.SquadCombatCoordinator;
 import cloud.apocalipse.pz.agent.features.npc.tasks.AssignedTaskModule;
 import cloud.apocalipse.pz.agent.features.npc.tasks.HumanCorpsePort;
 import cloud.apocalipse.pz.agent.features.npc.tasks.HumanTaskCommand;
@@ -13,7 +20,10 @@ import cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -83,6 +93,82 @@ class CorpseCleanupTest {
         assertEquals(1, port.routes.size());
     }
 
+    @Test void jillReleasesTheCorpseAndBothRespondersCanDefendAfterBackingOff() {
+        var flight = new HumanStairFlight(DUMP, -1, 0);
+        var jill = new Port();
+        var task = new AssignedTaskModule();
+        task.assign(ORDER, null, SOURCE);
+        long second = 1_000_000_000L;
+        tick(task, jill, second);
+        assertTrue(jill.claimed);
+        jill.routeBlocked = true;
+        jill.settled = false;
+        jill.stairs.retreat(flight, 4, 3.6f, 3, 2 * second);
+        tick(task, jill, 2 * second);
+        assertFalse(jill.claimed);
+        assertEquals(0, jill.drops);
+        assertEquals(1, jill.stairs.direction());
+        assertEquals("cleanup_retrying", task.snapshot().reason());
+
+        var downstairs = new HumanSenses.Identity(HumanSenses.Kind.ZOMBIE, (short) 10, 20, 1);
+        var landingThreat = new HumanSenses.Identity(HumanSenses.Kind.ZOMBIE, (short) 11, 21, 1);
+        var board = new SquadCombatCoordinator();
+        var orders = board.update(2 * second, List.of(
+            new SquadCombatCoordinator.Member("jill", "1", 101, 200, 0, true,
+                new SquadCombatCoordinator.Threat(downstairs, 101, 200, 0, 2 * second), true),
+            new SquadCombatCoordinator.Member("ada", "1", 100, 200, 1, true, null),
+            new SquadCombatCoordinator.Member("carlos", "1", 100, 200, 1, true, null)), Set.of());
+        for (var helper : List.of("ada", "carlos")) {
+            var report = orders.get(helper);
+            assertNotNull(report, helper);
+            assertTrue(report.distress(), helper);
+            var responder = new Port();
+            var assist = new SquadAssistModule(new SquadAssistPort() {
+                public Order observe() { return new Order(responder.now, report); }
+                public boolean readyToEngage() { return responder.stairs.direction() == 0; }
+                public boolean approach(Order order, long now) {
+                    if (responder.stairs.refuses(flight, false, now)) return false;
+                    responder.approaches++;
+                    return true;
+                }
+                public HumanActuator.MotionStatus updateApproach(long now) {
+                    responder.stairs.retreat(flight, 4, 3.6f, 3, now);
+                    return HumanActuator.MotionStatus.FAILED;
+                }
+                public void stopApproach() { }
+            });
+            responder.now = 2 * second;
+            assist.update(safeObservation(responder.now), responder);
+            assertEquals(1, responder.approaches);
+            assertEquals(1, responder.stairs.direction());
+
+            responder.now += second / 2;
+            assist.update(observeThreat(responder.now, landingThreat), responder);
+            assertTrue(responder.attacks.isEmpty(), helper + " cannot fight from a tread");
+
+            responder.stairs.landed(responder.now);
+            responder.now = 4 * second;
+            assist.update(observeThreat(responder.now, landingThreat), responder);
+            assertEquals(List.of(new HumanCombat.Request(landingThreat, HumanCombat.Template.SQUAD_ASSIST)),
+                responder.attacks, helper);
+            assertEquals(1, responder.approaches, helper + " must not retry the blocked flight");
+            assertTrue(responder.stairs.refuses(flight, false, responder.now));
+            assertFalse(responder.stairs.refuses(flight, true, responder.now));
+            assertEquals(3, responder.stairs.occupiedStep(flight, false));
+            assertFalse(responder.stairs.refuses(flight, false, 8 * second));
+        }
+        jill.stairs.landed(4 * second);
+        assertEquals(0, jill.stairs.direction());
+        assertTrue(jill.stairs.refuses(flight, false, 4 * second));
+    }
+
+    private static HumanObservation observeThreat(long now, HumanSenses.Identity identity) {
+        var contact = new HumanSenses.Contact(identity, 101, 200, 1, 1, now, now, true);
+        var frame = new HumanSenses.Frame(true, now, List.of(contact), HumanSenses.Coverage.COMPLETE,
+            HumanSenses.Coverage.COMPLETE, false, new HumanSenses.Work(0, 0, 0, 0, 0));
+        return new HumanObservation(now, List.of(), true, cloud.apocalipse.pz.agent.features.npc.state.HumanState.INITIAL, frame);
+    }
+
     @Test void configuredCleanupFindsBodiesWithoutAnOrderAndPausesAtNight() {
         var port = new Port();
         var task = new AssignedTaskModule(DUMP,8);
@@ -105,6 +191,68 @@ class CorpseCleanupTest {
         assertEquals(1,port.drops);
         assertEquals(DUMP,port.body);
         assertEquals(SOURCE,port.here);
+    }
+
+    @Test void adaKeepsOnePickupAndDeliversDespiteIntermittentAwareness() {
+        var ada = new Port();
+        ada.pickupPasses = 3;
+        var runtime = cleanupWithCombatAndWalking();
+        long start = 1_000_000_000L, tick = 100_000_000L;
+
+        runtime.update(withoutAwareness(start - tick), ada);
+        assertEquals("walk", runtime.selectedModule());
+        assertEquals(0, ada.grabs);
+        runtime.update(safeObservation(start), ada);
+        assertEquals(1, ada.grabs);
+        assertTrue(ada.claimed);
+        for (int pass = 1; pass <= 5; pass++) {
+            long now = start + pass * tick;
+            runtime.update(pass % 2 == 0 ? safeObservation(now) : withoutAwareness(now), ada);
+            assertEquals("assigned-task", runtime.selectedModule());
+            assertEquals(1, ada.grabs);
+            assertTrue(ada.claimed);
+            assertEquals(0, ada.releases);
+        }
+        runtime.update(withoutAwareness(start + 6 * tick), ada);
+        assertEquals(DUMP, ada.body);
+        assertEquals(1, ada.drops);
+        assertEquals(1, ada.releases);
+        assertFalse(ada.claimed);
+        assertEquals(List.of(MovementRequest.To.corpseCleanup(DUMP, "background")), ada.routes);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void adaReleasesBeforeEngagingAVisibleZombieDuringPickupOrHauling(boolean hauling) {
+        var ada = new Port();
+        ada.pickupPasses = hauling ? 0 : 3;
+        ada.pendingPasses = 2;
+        var runtime = cleanupWithCombatAndWalking();
+        long start = 1_000_000_000L, tick = 100_000_000L;
+        var threat = new HumanSenses.Identity(HumanSenses.Kind.ZOMBIE, (short) 10, 20, 1);
+
+        runtime.update(safeObservation(start), ada);
+        runtime.update(withoutAwareness(start + tick), ada);
+        assertTrue(ada.claimed);
+        assertEquals(hauling ? 1 : 0, ada.routes.size());
+
+        runtime.update(observeThreat(start + 2 * tick, threat), ada);
+        assertEquals("engage-zombies", runtime.selectedModule());
+        assertEquals(List.of(new HumanCombat.Request(threat, HumanCombat.Template.GUARD_BASIC)), ada.attacks);
+        assertEquals(1, ada.releases);
+        assertFalse(ada.claimed);
+        assertEquals(0, ada.drops);
+    }
+
+    private static HumanModuleRuntime cleanupWithCombatAndWalking() {
+        return new HumanModuleRuntime(List.of(
+            new HumanModuleRuntime.Entry("engage-zombies", 100, 100, new EngageZombiesModule(HumanEngagement.Settings.DEFAULT)),
+            new HumanModuleRuntime.Entry("assigned-task", 400, 100, new AssignedTaskModule(DUMP, 8)),
+            new HumanModuleRuntime.Entry("walk", 500, 100, new WalkingModule(1_000_000_000L))));
+    }
+
+    private static HumanObservation withoutAwareness(long now) {
+        return new HumanObservation(now, List.of(), true, cloud.apocalipse.pz.agent.features.npc.state.HumanState.INITIAL);
     }
 
     @Test void managerDefaultDropOffLeavesAutomaticCleanupDisabled() {
@@ -174,9 +322,21 @@ class CorpseCleanupTest {
 
     private static final class Port implements HumanActuator, HumanTaskWorld, HumanCorpsePort {
         private final List<MovementRequest.To> routes = new ArrayList<>();
+        private final StairRecovery stairs = new StairRecovery();
+        private final List<HumanCombat.Request> attacks = new ArrayList<>();
         private Point here = SOURCE, body = SOURCE, goal;
         private boolean claimed, settled = true, routeBlocked, night;
-        private int drops, pendingPasses, pickupPasses, grabs;
+        private int drops, pendingPasses, pickupPasses, grabs, releases;
+        private int approaches;
+        private long now;
+
+        public HumanCombat.Port combat() {
+            return (request, time) -> {
+                assertFalse(claimed, "Combat must start after releasing the corpse");
+                attacks.add(request);
+                return HumanCombat.UNSUPPORTED.begin(request, time);
+            };
+        }
 
         public HumanTaskWorld taskWorld() { return this; }
         public HumanCorpsePort corpses() { return this; }
@@ -200,7 +360,10 @@ class CorpseCleanupTest {
             return HumanCorpsePort.super.updateDrag(token,point,now);
         }
         public boolean move(long token, Point point) { assertTrue(claimed); body = point; return true; }
-        public void release(long token) { claimed = false; }
+        public void release(long token) {
+            if (claimed) releases++;
+            claimed = false;
+        }
         public DragStatus endDrag(long token, long now) {
             assertTrue(settled);
             assertEquals(DUMP, here);

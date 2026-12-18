@@ -125,6 +125,14 @@ that a visible zombie cannot be resolved as an attack target mid-flight.
 A second detached NPC occupies the first upper landing while the mover
 completes the ascent. The probe checks that both NPCs reach or remain at that
 landing without the moving NPC having to retry. Evidence is written to `npc-stairs-trace.csv`.
+The probe then puts a live zombie on the upper landing during ascent. It
+checks that the blocked order fails, the NPC walks back down and settles on
+the entry landing, and the occupied flight stays unavailable after the retry
+cooldown. The focused corpse-cleanup regression separately exercises Jill
+releasing a claim and each of Ada and Carlos selecting a nearby threat after
+recovery. That regression uses world and combat doubles.
+The blocked-flight probe passed on Windows with JDK 25 and game revision
+`42.23.0 bda9fe80f6`. The disposable server shut down cleanly.
 The fixture uses the default Java pathfinder and has no observing client.
 With peer pass-through enabled, the Windows run on JDK 25 and game build
 `42.23.0-RC4 07fd1381b1` completed both orientations, including the ascent

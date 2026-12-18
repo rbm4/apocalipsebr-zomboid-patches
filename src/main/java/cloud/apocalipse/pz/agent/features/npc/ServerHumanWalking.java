@@ -143,10 +143,10 @@ final class ServerHumanWalking implements WalkingPattern.World {
     }
     private boolean startWanderStairs(String slot,long now) {
         boolean up=ThreadLocalRandom.current().nextBoolean();
-        var selected=indoorFlight(slot,up,null);
+        var selected=indoorFlight(slot,up,null,now);
         if (selected==null) {
             up=!up;
-            selected=indoorFlight(slot,up,null);
+            selected=indoorFlight(slot,up,null,now);
         }
         if (selected==null) return false;
 
@@ -235,7 +235,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
         floorRequest=request;
         if (held!=null) {
             flight=held;
-            if (startFlight(now)) return true;
+            if (!human.movement.refusesStairs(flight,ascending(),now) && startFlight(now)) return true;
             stop();
             return false;
         }
@@ -273,11 +273,11 @@ final class ServerHumanWalking implements WalkingPattern.World {
 
     /** Indoor routes may need a door interaction before or after the stairs.
      * Use the loaded flight between flat legs, which already know how to open doors. */
-    private HumanStairFlight indoorFlight(Point goal) {
-        return indoorFlight(floorRequest.slot(),goal.z()>human.player.getZi(),goal);
+    private HumanStairFlight indoorFlight(Point goal, long now) {
+        return indoorFlight(floorRequest.slot(),goal.z()>human.player.getZi(),goal,now);
     }
 
-    private HumanStairFlight indoorFlight(String slot,boolean up,Point goal) {
+    private HumanStairFlight indoorFlight(String slot,boolean up,Point goal,long now) {
         var pattern=patterns.get(slot);
         if (pattern==null || !pattern.indoor() || refusedFlights.size()>=4) return null;
         var body=human.player;
@@ -294,7 +294,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
                 var square=cell.getGridSquare(sx,sy,up?z:z-1);
                 if (square==null || !square.HasStairs()) continue;
                 var candidate=HumanStairFlight.atTop(cell,square);
-                if (candidate==null || refusedFlights.contains(candidate)) continue;
+                if (candidate==null || refusedFlights.contains(candidate) || human.movement.refusesStairs(candidate,up,now)) continue;
                 var entry=candidate.point(up?0:4);
                 var exit=candidate.point(up?4:0);
                 long cost=Math.abs((long)x-entry.x())+Math.abs((long)y-entry.y());
@@ -319,8 +319,8 @@ final class ServerHumanWalking implements WalkingPattern.World {
                 if (now>=floorDeadline) return MotionStatus.FAILED;
                 if (floorPath.pending()) return MotionStatus.RUNNING;
                 flight=floorPath.flight();
-                if (flight==null) {
-                    flight=indoorFlight(goal);
+                if (flight==null || human.movement.refusesStairs(flight,ascending(),now)) {
+                    flight=indoorFlight(goal,now);
                     HumanLog.log(HumanLog.Level.DEBUG,()->"indoor stair route key="+human.definition.key()+"; flight="+flight);
                 }
                 if (flight==null || flight.point(ascending()?0:4).z()!=human.player.getZi()
@@ -331,7 +331,7 @@ final class ServerHumanWalking implements WalkingPattern.World {
                 var status=updateLeg(now);
                 if (status==MotionStatus.FAILED) {
                     refusedFlights.add(flight);
-                    flight=indoorFlight(goal);
+                    flight=indoorFlight(goal,now);
                     return flight!=null && approachFlight(now)?MotionStatus.RUNNING:MotionStatus.FAILED;
                 }
                 if (status!=MotionStatus.SUCCEEDED) return status;

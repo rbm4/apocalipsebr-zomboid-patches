@@ -42,7 +42,7 @@ final class ServerHumanSquadAssist implements SquadAssistPort {
     public Order observe(){return closed?null:order;}
     public boolean readyToRespond(){return human.motionAllowed();}
     public boolean readyToEngage(){
-        return human.movement.heldStairs()==null&&human.player.getZi()==order.report().threat().z();
+        return human.movement.heldStairs()==null;
     }
     void publish(long now,SquadCombatCoordinator.Report report){
         order=report!=null&&withinApproach(report,human.player.getX(),human.player.getY(),human.player.getZi())
@@ -53,7 +53,7 @@ final class ServerHumanSquadAssist implements SquadAssistPort {
         &&now>=order.report().threat().observedAt()&&now-order.report().threat().observedAt()<=SquadCombatCoordinator.MEMORY_NANOS;}
     boolean contains(float x,float y,int floor){return order!=null&&contains(order.report(),x,y,floor);}
     private boolean contains(SquadCombatCoordinator.Report report,float x,float y,int floor){
-        return floor==report.threat().z()&&withinApproach(report,x,y,floor);
+        return withinApproach(report,x,y,floor);
     }
     private boolean withinApproach(SquadCombatCoordinator.Report report,float x,float y,int floor){
         if(!Float.isFinite(x)||!Float.isFinite(y)||x<0||y<0
@@ -65,10 +65,12 @@ final class ServerHumanSquadAssist implements SquadAssistPort {
         if(!fresh(now)||target.kind()!=HumanSenses.Kind.ZOMBIE)return false;
         var shared=order.report().threat().identity();
         var zombie=human.perception.resolveZombie(target);
-        return zombie!=null&&contains(human.player.getX(),human.player.getY(),human.player.getZi())
+        return zombie!=null&&zombie.getZi()==human.player.getZi()
+            &&contains(human.player.getX(),human.player.getY(),human.player.getZi())
             &&contains(zombie.getX(),zombie.getY(),zombie.getZi())
             &&Math.hypot(zombie.getX()-human.player.getX(),zombie.getY()-human.player.getY())<=
-                (target.onlineId()==shared.onlineId()&&target.instanceId()==shared.instanceId()?SquadCombatCoordinator.ASSIST_RANGE:1.5);
+                (zombie.getZi()==order.report().threat().z()&&target.onlineId()==shared.onlineId()
+                    &&target.instanceId()==shared.instanceId()?SquadCombatCoordinator.ASSIST_RANGE:1.5);
     }
     public boolean approach(Order requested,long now){
         if(!fresh(now)||!requested.equals(order)){problem="stale_order";return false;}

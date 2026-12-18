@@ -46,6 +46,46 @@ All installation contracts are declared in `hookChecks()` for automatic discover
 
 `NpcChat` constructs native say/shout messages with original channel/member/range eligibility, without fake accounts or arbitrary broadcasts. Factory ticks reinstall trusted `ApocBRHumanAPI` version 5 and the seating facade when the Lua environment changes. Announcements use the existing agent Lua/events provider. These trusted server APIs do not authorize arbitrary client commands.
 
+## NPC chest lamps
+
+The [ApocBR NPC Lighting mod](../../mods/ApocBRNpcLighting) supplies a
+battery-free item for both the dedicated server and its clients. Include the
+`ApocBRNpcLighting` folder in the server's mod distribution and add its ID to
+the server's `Mods` list. Restart with the updated agent. For a local test,
+place the folder in `Zomboid/mods` on the server and client. Both sides need
+the same item definition. The NPC engine and its actor runtime
+must be enabled. If the mod item is unavailable, the server logs the first
+failed mount in the NPC session and continues running the actors.
+
+Each active NPC uses the stock black angle-head model on the right chest
+attachment point, with the left point as a fallback if the right is occupied.
+These are player-model attachments. The lamp keeps both hands free and
+leaves worn equipment alone. Its directional beam is six tiles with strength
+1.5, matching the vanilla angle-head's strength, and a cone dot threshold of
+0.75. It turns on at 20:00 and off at 07:00 on the
+server game clock. The item has no drainable battery. The server derives its
+state at activation and checks it twice a second on the simulation thread.
+This equipment capability runs independently of NPC behavior and planning.
+
+The installed `GameServer.main(String[])` NPC tick drives the schedule.
+`GameServer.sendPlayerConnected` publishes the attachment and active state to
+new viewers. Established viewers receive the vanilla `SyncItemActivated`
+packet at transitions. A returning or late viewer gets one follow-up of the
+current state because the connection and activation packets use different
+ordered channels. The client discovers the emitting attachment through
+`IsoGameCharacter.getActiveLightItems` and aims it using the remote player's
+look vector in `LightingJNI`. The lamp is derived state. Actor teardown
+detaches it before corpse creation or world disposal and the ordinary
+`PlayerTimeout` removes the remote presentation.
+
+`NpcLightTest` uses the original JAR's item parser, attached-item and
+activation-packet APIs to check after-dark activation, the dawn cutoff,
+the announcement retry and teardown. On Windows with JDK 25, the 12 focused
+NPC tests, shaded packaging and NPC linkage smoke passed against the original
+42.23.0-RC1 archive. A connected-client run is still needed to verify the
+chest model orientation, beam and visual overlap, late joins and despawn
+cleanup in the rendered game.
+
 ## Indoor roaming routine
 
 Indoor wandering chooses a random reachable tile on the current floor, using
@@ -91,6 +131,9 @@ cleanup. At safe daytime observations, the module
 uses the existing corpse executor to discover bodies within two tiles of
 the NPC, haul them and return to patrol. Explicit orders take precedence
 during the day. Nightfall pauses the task and releases the body and route.
+Once pickup starts, the task keeps the drag through hauling and set-down,
+including brief gaps in awareness. Higher-priority combat and survival can
+interrupt it and release the body before acting.
 The simulation thread owns all movement and native state. The manager's
 V75 migration enables this routine for Ada and Jill using the existing
 outdoor drop-off and a 10-tile night radius.
@@ -195,9 +238,19 @@ The stair step validates live squares, profile scope, occupancy and the native
 collision edge before committing X, Y, the native apparent height and current
 square. A failed step reports which check failed and the destination tile it
 tested. Its authoritative movement packet carries fractional Z. Flat
-extrapolation pauses on the flight. Cancellation or obstruction holds the last
-valid position, and another move order can resume the flight toward either
-landing. Checkpoints on the stairs retain the entry landing for restoration.
+extrapolation pauses on the flight. Ordinary cancellation holds the last valid
+position for a later move order. A failed step or a survival escape request
+hands the flight back to the movement engine, which backs the NPC toward its
+entry landing on the server simulation tick. It revalidates each tread and
+collision edge on the way back. If the return is blocked, it waits at the last
+valid position and checks again at a bounded cadence. The abandoned direction
+has a five-second cooldown after landing and remains unavailable while the
+recorded step is occupied. Checkpoints on the stairs retain the entry landing
+for restoration.
+After reaching a landing, a squad helper can engage a locally visible zombie
+within immediate defense range on its own floor even when the shared threat
+is on another floor. Mid-flight combat still requires a landing. Corpse cleanup
+owns claim release and route retry, while the movement engine owns the backoff.
 Both explicit move tasks and the indoor roaming routine use this capability.
 Authored patrol circuits and combat keep their existing floor policies.
 

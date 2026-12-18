@@ -51,7 +51,10 @@ final class ServerHumanMovement implements MovementGrid {
     private boolean moving;
     private HumanStairFlight stairs;
     private Point stairEntry;
+    private final StairRecovery stairRecovery = new StairRecovery();
     private Predicate<Point> stairScope;
+    private long recoveryStep;
+    private long recoveryRetryAt;
     private int stairDirection;
     private float stairProgress;
     private Position restoredFloorOrigin;
@@ -92,7 +95,7 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     @Override
-    public boolean available() { return walkable(new Tile(human.player.getXi(), human.player.getYi())); }
+    public boolean available() { return stairs == null && walkable(new Tile(human.player.getXi(), human.player.getYi())); }
 
     /** Physical traversal only; callers can supply any bounded cardinal route. */
     boolean start(List<Tile> route, long now) { return start(route, this, now); }
@@ -107,7 +110,7 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     boolean start(List<Tile> requested, MovementGrid policy, Pace pace, boolean passNpcBodies, long now) {
-        if(!human.motionAllowed())return false;
+        if(stairs != null || !human.motionAllowed())return false;
         stop();
         Objects.requireNonNull(requested);
         Objects.requireNonNull(policy);
@@ -219,7 +222,7 @@ final class ServerHumanMovement implements MovementGrid {
         double elapsed = Math.max(0, Math.min(0.15, (now - lastStep) / 1_000_000_000.0));
         lastStep = Math.max(lastStep, now);
         refresh(now);
-        if (stairDirection!=0) return stepStairs(elapsed);
+        if (stairDirection!=0) return stepStairs(elapsed, stairDirection, now, false);
         if (!available() || !policy.available()) return fail("scope_or_origin_unavailable");
         if (traversal.active()) {
             if (resolved.speed() == 0) return fail("traversal_immobile");
@@ -396,7 +399,11 @@ final class ServerHumanMovement implements MovementGrid {
         if(traversal.clearForTravel(destination))return true;
         // Permit separation from bodies that still block travel.
         if((int)Math.floor(x)!=destination.x||(int)Math.floor(y)!=destination.y)return false;
-        var bodies=destination.getMovingObjects();
+        return separatesFromBodies(destination,x,y,nx,ny);
+    }
+
+    private boolean separatesFromBodies(IsoGridSquare square,float x,float y,float nx,float ny) {
+        var bodies=square.getMovingObjects();
         if(bodies.isEmpty()||bodies.size()>64)return false;
         for(var body:bodies){
             if(!traversal.blocksTravel(body))continue;
@@ -537,12 +544,21 @@ final class ServerHumanMovement implements MovementGrid {
 
     HumanStairFlight heldStairs() { return stairs; }
     int stairDestinationFloor() {
-        return stairDirection == 0 ? human.player.getZi() : stairs.lower().z() + (stairDirection > 0 ? 1 : 0);
+        int direction = stairRecovery.direction() != 0 ? stairRecovery.direction() : stairDirection;
+        return direction == 0 ? human.player.getZi() : stairs.lower().z() + (direction > 0 ? 1 : 0);
     }
     Point stairCheckpoint() { return stairEntry; }
 
+    boolean refusesStairs(HumanStairFlight flight, boolean ascending, long now) {
+        if (stairRecovery.refuses(flight, ascending, now)) return true;
+        int occupied = stairRecovery.occupiedStep(flight, ascending);
+        if (occupied < 0) return false;
+        var square = flight.square(human.player.getCell(), occupied);
+        return square == null || !traversal.clearForTravel(square);
+    }
+
     boolean startStairs(HumanStairFlight flight, boolean ascending, Predicate<Point> scope, boolean passNpcBodies, long now) {
-        if (!human.motionAllowed() || stairs!=null && !stairs.equals(flight)) return false;
+        if (refusesStairs(flight, ascending, now) || !human.motionAllowed() || stairs!=null && !stairs.equals(flight)) return false;
         int entry=ascending?0:4;
         if (stairs==null) {
             Point point=flight.point(entry);
@@ -560,33 +576,68 @@ final class ServerHumanMovement implements MovementGrid {
         return true;
     }
 
-    private HumanActuator.MotionStatus stepStairs(double elapsed) {
+    void retreatFromStairs(long now) {
+        retreatFromStairs(now, -1);
+    }
+
+    private void retreatFromStairs(long now, int occupiedStep) {
+        if (stairs == null || stairRecovery.direction() != 0) return;
+        int entry = stairEntry.equals(stairs.point(0)) ? 0 : 4;
+        stairRecovery.retreat(stairs, entry, stairProgress, occupiedStep, now);
+        if (stairRecovery.direction() == 0) {
+            stairs = null;
+            stairEntry = null;
+        }
+        recoveryStep = recoveryRetryAt = now;
+        stop();
+    }
+
+    /** The server owner advances recovery even after the blocked activity has been cancelled. */
+    void updateStairRecovery(long now) {
+        if (stairRecovery.direction() == 0 || !human.motionAllowed() || now < recoveryRetryAt) return;
+        double elapsed = Math.clamp((now - recoveryStep) / 1_000_000_000.0, 0, .15);
+        recoveryStep = now;
+        refresh(now);
+        stepStairs(elapsed, stairRecovery.direction(), now, true);
+    }
+
+    private HumanActuator.MotionStatus stepStairs(double elapsed, int direction, long now, boolean recovering) {
         if (resolved.speed()==0) return HumanActuator.MotionStatus.RUNNING;
         var body=human.player;
         // Keep each validation within one boundary, including after a delayed server tick.
         float step=(float)Math.min(.25,resolved.speed()*elapsed);
         stepSpeed=elapsed>0?(float)(step/elapsed):0;
-        float next=Math.clamp(stairProgress+stairDirection*step,0,4);
+        float next=Math.clamp(stairProgress+direction*step,0,4);
+        if (next == stairProgress) return HumanActuator.MotionStatus.RUNNING;
         int from=Math.round(stairProgress), to=Math.round(next);
         var a=stairs.square(body.getCell(),from);
         var b=stairs.square(body.getCell(),to);
+        float x=stairs.lower().x()+.5f+stairs.dx()*next;
+        float y=stairs.lower().y()+.5f+stairs.dy()*next;
+        if (b != null) {
+            // Keep fractional placement on the square validated for this step.
+            x=Math.clamp(x,(float)b.x,Math.nextDown(b.x+1f));
+            y=Math.clamp(y,(float)b.y,Math.nextDown(b.y+1f));
+        }
         String failure = null;
         if (a == null || b == null) failure = "stairs_invalid_square";
-        else if (!stairScope.test(stairs.point(to))) failure = "stairs_out_of_scope";
-        else if (!traversal.clearForTravel(b)) failure = "stairs_destination_blocked";
+        else if (!recovering && !stairScope.test(stairs.point(to))) failure = "stairs_out_of_scope";
+        else if (!traversal.clearForTravel(b)
+            && !(recovering && a == b && separatesFromBodies(b,body.getX(),body.getY(),x,y)))
+            failure = "stairs_destination_blocked";
         else if (from != to && a.testCollideAdjacentAdvanced(b.x-a.x,b.y-a.y,b.z-a.z,false))
             failure = "stairs_edge_blocked";
         if (failure != null) {
+            if (recovering) {
+                recoveryRetryAt = now + 250_000_000L;
+                stop();
+                return HumanActuator.MotionStatus.RUNNING;
+            }
             var target = stairs.point(to);
-            if (stairProgress==0 || stairProgress==4) { stairs=null; stairEntry=null; }
             var tile = new Tile(target.x(), target.y());
+            retreatFromStairs(now, failure.equals("stairs_destination_blocked") ? to : -1);
             return fail(failure, tile, tile, b);
         }
-        float x=stairs.lower().x()+.5f+stairs.dx()*next;
-        float y=stairs.lower().y()+.5f+stairs.dy()*next;
-        // An exact tile boundary belongs to the square in the direction of the current sample.
-        x=Math.clamp(x,(float)b.x,Math.nextDown(b.x+1f));
-        y=Math.clamp(y,(float)b.y,Math.nextDown(b.y+1f));
         float z=b.getApparentZ(x-b.x,y-b.y);
         body.setX(x);
         body.setY(y);
@@ -596,9 +647,10 @@ final class ServerHumanMovement implements MovementGrid {
         body.realy=y;
         body.realz=z;
         stairProgress=next;
-        travelDirection=(float)Math.atan2(stairs.dy()*stairDirection,stairs.dx()*stairDirection);
+        travelDirection=(float)Math.atan2(stairs.dy()*direction,stairs.dx()*direction);
         body.setDirectionAngle((float)Math.toDegrees(travelDirection+(dragging?Math.PI:0)));
         if (next==0 || next==4) {
+            if (recovering) stairRecovery.landed(now);
             stairs=null;
             stairEntry=null;
             stop();

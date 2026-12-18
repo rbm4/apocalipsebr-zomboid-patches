@@ -59,6 +59,8 @@ public final class ServerHumanFactory {
     private static int nextId = FIRST_ID;
     private long nextUpdate;
     private long nextBrainUpdate;
+    private long nextLightingUpdate;
+    private boolean lampUnavailableLogged;
     private record PendingMutation(String key,int activation,long revision,HumanMutation mutation,
                                    java.util.concurrent.CompletableFuture<HumanStateStore.Result> result) { }
     private final java.util.concurrent.ArrayBlockingQueue<PendingMutation> mutations=new java.util.concurrent.ArrayBlockingQueue<>(1024);
@@ -172,6 +174,13 @@ public final class ServerHumanFactory {
             if(!ASYNC)DebugLog.log("[ApocBR][NPC] simulation=sync; targetHz=10; thread="+owner.getName());
         }
         requireOwner();
+        if (!humans.isEmpty() && now >= nextLightingUpdate) {
+            nextLightingUpdate = now + UPDATE_NANOS;
+            float hour = zombie.GameTime.getInstance().getTimeOfDay();
+            for (var human : humans.values()) {
+                if (human.light != null) human.light.tick(human.viewers, hour, now);
+            }
+        }
         HumanFloorPath.updateResultsIfPending();
         ServerHumanDialogue.install();
         ServerHumanSeatingCommands.install();
@@ -277,6 +286,7 @@ public final class ServerHumanFactory {
                     iterator.remove();
                     human.movementPresentation.remove(connection);
                     human.equipmentPresentation.remove(connection);
+                    if (human.light != null) human.light.forget(connection);
                 }
             }
             for (UdpConnection connection : GameServer.udpEngine.connections) {
@@ -287,6 +297,7 @@ public final class ServerHumanFactory {
             ServerHumanTrading.update(human, now);
             ServerHumanDialogue.update(human, now);
             human.activity.update(now, human.actuator::observe, human.actuator,human.state.snapshot());
+            human.movement.updateStairRecovery(now);
             human.speech.update(now);
             human.actuator.updateCorpseDrag(now);
             human.movement.refresh(now);
@@ -344,6 +355,10 @@ public final class ServerHumanFactory {
             short id = allocateId();
             if(instance.physiology().snapshot().dead())throw new IllegalStateException("Dead NPC physical state cannot activate");
             ServerHuman human = new ServerHuman(definition,id,IsoWorld.instance.currentCell,instance.physiology(),traversalWorld);
+            if (human.light == null && !lampUnavailableLogged) {
+                lampUnavailableLogged = true;
+                DebugLog.log("[ApocBR][NPC] Chest lamp unavailable; check the ApocBRNpcLighting mod and chest attachment slots");
+            }
             try{human.attachPlanning(planner);}catch(RuntimeException failure){human.dispose();throw failure;}
             try{groups.register(human);}catch(RuntimeException failure){human.dispose();throw failure;}
             var restored=checkpoints.get(key);

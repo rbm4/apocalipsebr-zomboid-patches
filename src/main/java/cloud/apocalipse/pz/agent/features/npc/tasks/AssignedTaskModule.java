@@ -63,8 +63,13 @@ public final class AssignedTaskModule implements HumanModule {
     public boolean eligible(HumanObservation observation){
         if(stopped||suspended||night)return false;
         if(active())return cleanup==null||cleanup.ready(observation.nowNanos())&&cleanup.hasWork();
-        return automaticCleanup!=null&&HealingModule.safe(observation,safetyRadius)
-            &&automaticCleanup.ready(observation.nowNanos())&&automaticCleanup.hasWork();
+        if(automaticCleanup==null||!automaticCleanup.hasWork()||!automaticCleanup.ready(observation.nowNanos()))return false;
+        // Awareness admits new work. Combat and survival still arbitrate ahead of a drag in progress.
+        if(automaticCleanup.dragInProgress()){
+            var state=observation.state();
+            return !state.dead()&&!state.injuries().downed()&&!state.injuries().immobile();
+        }
+        return HealingModule.safe(observation,safetyRadius);
     }
     public boolean available(){return !stopped;}
     @Override public void monitor(HumanObservation observation,HumanActuator actuator){

@@ -33,13 +33,18 @@ final class ServerHumanTransport {
     }
 
     static void announce(ServerHuman human, UdpConnection connection) {
+        long now = System.nanoTime();
+        if (human.light != null) {
+            human.light.tick(human.viewers, zombie.GameTime.getInstance().getTimeOfDay(), now);
+        }
         GameServer.sendPlayerConnected(human.player, connection);
         human.viewers.add(connection);
+        if (human.light != null) human.light.announced(connection, now);
         human.equipmentPresentation.remove(connection);
         equipment(human,connection);
         if(human.aiming)new ServerHumanAimPacket(human,true).sendToClient(PacketTypes.PacketType.State,connection);
         human.movementPresentation.remove(connection);
-        movementPresentation(human, connection, human.movement.snapshot(), System.nanoTime());
+        movementPresentation(human, connection, human.movement.snapshot(), now);
         // Also clear a previously interrupted emote when a known client reloads.
         emote(human, connection, human.emote != null);
         human.movement.announceTraversal(connection);

@@ -32,6 +32,7 @@ final class ServerHuman {
     final ServerHumanTerritory territory;
     final ServerHumanCombat combat;
     final ServerHumanInventory inventory;
+    final ServerHumanLight light;
     final ServerHumanSpeech speech;
     ServerHumanPlanning planning;
     private ServerHumanFurniture furnitureOwner;
@@ -156,6 +157,7 @@ final class ServerHuman {
         // Native Safety starts enabled. A combatant must advertise safety off to
         // stock clients, or two safety-on actors are filtered before any hit packet.
         if(ServerHumanRetaliation.module(this)!=null)this.player.getSafety().setEnabled(false);
+        this.light = ServerHumanLight.mount(player);
         } catch(RuntimeException|LinkageError failure){
             cleanupPartial(failure);
             throw failure;
@@ -196,7 +198,10 @@ final class ServerHuman {
         perception.clear();
         } finally {
             try{if(furnitureOwner!=null){furnitureOwner.remove(this);furnitureOwner=null;furniture=null;}}
-            finally{if(planning!=null)planning.close();}
+            finally{
+                try{if(planning!=null)planning.close();}
+                finally{if(light!=null)light.close();}
+            }
         }
     }
     void dispose() {

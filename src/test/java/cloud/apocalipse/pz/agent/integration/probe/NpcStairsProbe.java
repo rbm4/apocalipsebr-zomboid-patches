@@ -67,6 +67,9 @@ public final class NpcStairsProbe {
     private static Method senses, resolve;
     private static IsoZombie visibleZombie, occludedZombie;
     private static boolean sawBeforeLanding;
+    private static IsoZombie stairObstruction;
+    private static boolean testingRecovery, reversed, retriedAfterCooldown;
+    private static long settledAt;
 
     private record Flight(IsoGridSquare lower,IsoGridSquare upper,IsoDirections direction) { }
     private NpcStairsProbe() { }
@@ -108,6 +111,10 @@ public final class NpcStairsProbe {
             trace.add(flight.direction()+","+(up?"up":"down")+","+status+","+player.getX()+","+player.getY()+","+z
                 +","+(square==null?"":square.getZ())+","+packetZ);
             require(packetZ==z,"Movement packet lost fractional Z");
+            if (testingRecovery) {
+                checkRecovery(flight,z,square,status);
+                return;
+            }
             require(status!=AssignedTaskModule.Status.FAILED,"MOVE_TO failed: "+task.snapshot().reason());
             if (pausedFrames>0) {
                 require(z==previousZ,"Cancelled stair motion kept moving");
@@ -164,14 +171,49 @@ public final class NpcStairsProbe {
             } else {
                 require(sawBeforeLanding,"NPC never saw the visible lower-floor zombie from the stairs");
                 clearStairTargets();
-                require(ServerHumanFactory.getInstance().remove(actor),"Failed to remove stair fixture");
-                actor=null;
-                if (++index==flights.size()) finish(null);
-                else start();
+                if (index+1==flights.size()) {
+                    testingRecovery=true;
+                    up=true;
+                    assign(flight.upper());
+                } else {
+                    require(ServerHumanFactory.getInstance().remove(actor),"Failed to remove stair fixture");
+                    actor=null;
+                    index++;
+                    start();
+                }
             }
         } catch (Exception | AssertionError | LinkageError failure) {
             finish(failure);
         }
+    }
+
+    private static void checkRecovery(Flight flight,float z,IsoGridSquare square,AssignedTaskModule.Status status) {
+        require(Math.abs(z-previousZ)<.30f,"Blocked flight recovery jumped between floors");
+        if (stairObstruction==null && z>flight.lower().z+.25f)
+            stairObstruction=spawnStairTarget(flight.upper());
+        if (stairObstruction!=null) {
+            require(stairObstruction.getCurrentSquare()==flight.upper(),"Zombie left the blocked landing");
+            require(z<flight.upper().z,"NPC crossed into the occupied landing");
+            if (z<previousZ) reversed=true;
+            if (reversed && square==flight.lower() && z==flight.lower().z) {
+                boolean centered=Math.abs(player.getX()-square.x-.5f)<.01f && Math.abs(player.getY()-square.y-.5f)<.01f;
+                require(centered || settledAt==0,"NPC left the entry landing for the refused flight");
+                if (!centered) { previousZ=z; return; }
+                if (settledAt==0) {
+                    require(status==AssignedTaskModule.Status.FAILED,"Blocked order survived its retreat");
+                    settledAt=System.nanoTime();
+                    trace.add("# backed off blocked flight and settled on entry landing");
+                    assign(flight.upper());
+                } else if (!retriedAfterCooldown && System.nanoTime()-settledAt>=6_000_000_000L) {
+                    require(status==AssignedTaskModule.Status.FAILED,"Immediate retry did not fail");
+                    retriedAfterCooldown=true;
+                    assign(flight.upper());
+                } else if (retriedAfterCooldown && status==AssignedTaskModule.Status.FAILED) {
+                    finish(null);
+                }
+            } else require(settledAt==0,"NPC reentered the occupied flight");
+        }
+        previousZ=z;
     }
 
     private static void start() throws ReflectiveOperationException {
@@ -314,6 +356,7 @@ public final class NpcStairsProbe {
         done=true;
         try {
             clearStairTargets();
+            if (stairObstruction!=null) VirtualZombieManager.instance.removeZombieFromWorld(stairObstruction);
             if (blocker) ServerHumanFactory.getInstance().remove(BLOCKER);
             if (actor!=null) ServerHumanFactory.getInstance().remove(actor);
         } catch (RuntimeException cleanup) {
