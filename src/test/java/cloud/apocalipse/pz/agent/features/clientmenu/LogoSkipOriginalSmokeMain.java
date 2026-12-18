@@ -2,10 +2,15 @@ package cloud.apocalipse.pz.agent.features.clientmenu;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import java.lang.instrument.Instrumentation;
+import java.nio.file.Path;
 import java.util.List;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
+import se.krka.kahlua.luaj.compiler.LuaCompiler;
+import se.krka.kahlua.vm.KahluaThread;
 import zombie.GameWindow;
+import zombie.Lua.LuaManager;
+import zombie.ZomboidFileSystem;
 import zombie.core.fonts.AngelCodeFont;
 import zombie.core.raknet.UdpConnection;
 import zombie.core.raknet.UdpEngine;
@@ -49,6 +54,41 @@ public final class LogoSkipOriginalSmokeMain {
         System.out.println("Client-menu startup logo hook passed");
         checkWarning();
         checkProxySession();
+        checkProfileStatus(Path.of(args[0]));
+    }
+
+    private static void checkProfileStatus(Path directory) throws Exception {
+        ZomboidFileSystem.instance.setCacheDir(directory.resolve("cache").toString());
+        ZomboidFileSystem.instance.init();
+        LuaManager.class.getMethod("init").invoke(null);
+        String profileProperty = AgentConfiguration.LAUNCHER_PROFILE_MODS_PROPERTY;
+        try {
+            System.clearProperty(profileProperty);
+            expectCustomMenu(true);
+            System.setProperty(profileProperty, "ZombieBuddy,apocalipsebr_peer_to_peer_protocol");
+            System.setProperty(AgentConfiguration.ASYNC_LUA_MODS_TO_WARM_PROPERTY, "APOCALISEBR_PACK");
+            expectCustomMenu(false);
+            System.setProperty(profileProperty, "ZombieBuddy, APOCALISEBR_PACK ,apocalipsebr_peer_to_peer_protocol");
+            expectCustomMenu(true);
+            System.setProperty(profileProperty, "");
+            expectCustomMenu(false);
+            System.setProperty(profileProperty, "APOCALISEBR_PACK_EXTRA");
+            expectCustomMenu(false);
+        } finally {
+            ClientMenuRuntime.shutdown();
+            System.clearProperty(profileProperty);
+            System.clearProperty(AgentConfiguration.ASYNC_LUA_MODS_TO_WARM_PROPERTY);
+        }
+        System.out.println("Client-menu profile Lua status passed");
+    }
+
+    private static void expectCustomMenu(boolean expected) throws Exception {
+        var closure = LuaCompiler.loadstring("return ApocBRClientApi.status().customMenuEnabled", "profile-menu", LuaManager.env);
+        var thread = (KahluaThread) LuaManager.class.getField("thread").get(null);
+        Object[] result = thread.pcall(closure, new Object[0]);
+        if (!Boolean.TRUE.equals(result[0]) || !Boolean.valueOf(expected).equals(result[1])) {
+            throw new AssertionError("Unexpected Lua menu profile status: " + java.util.Arrays.toString(result));
+        }
     }
 
     private static void checkProxySession() throws Exception {

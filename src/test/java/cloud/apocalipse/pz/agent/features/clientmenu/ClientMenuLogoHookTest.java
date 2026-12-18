@@ -35,6 +35,10 @@ class ClientMenuLogoHookTest {
         assertHook("steam-callback-pump");
     }
 
+    @Test void registeredLuaHookPublishesClientMenuStatus() throws Exception {
+        assertHook("client-lua-api");
+    }
+
     @Test void registeredProxySessionHookTransformsOriginalRconSignature() throws Exception {
         var module = AgentModules.all().stream().filter(value -> value instanceof ProxySessionModule)
                 .findFirst().orElseThrow();
@@ -78,11 +82,16 @@ class ClientMenuLogoHookTest {
         manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
         manifest.getMainAttributes().putValue("Premain-Class", LogoSkipOriginalSmokeMain.class.getName());
         try (var output = new JarOutputStream(Files.newOutputStream(agent), manifest)) { }
+        Files.createFile(directory.resolve("stdlib.lua"));
+        Path defines = directory.resolve("media/lua/shared/defines.lua");
+        Files.createDirectories(defines.getParent());
+        Files.createFile(defines);
         Path log = directory.resolve("logo-fixture.log");
         String classpath = originalJar() + File.pathSeparator + System.getProperty("java.class.path");
         Process process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-            "-Xverify:all", "-javaagent:" + agent, "-cp", classpath, LogoSkipOriginalSmokeMain.class.getName())
-            .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            "-Xverify:all", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
+            "-javaagent:" + agent, "-cp", classpath, LogoSkipOriginalSmokeMain.class.getName(), directory.toString())
+            .directory(directory.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             assertTrue(process.waitFor(30, TimeUnit.SECONDS), "logo fixture did not exit");
             String output = Files.readString(log);
@@ -90,6 +99,7 @@ class ClientMenuLogoHookTest {
             assertTrue(output.contains("Client-menu startup logo hook passed"), output);
             assertTrue(output.contains("Client-menu startup warning hook passed"), output);
             assertTrue(output.contains("Proxy session RCON hook passed"), output);
+            assertTrue(output.contains("Client-menu profile Lua status passed"), output);
         } finally {
             if (process.isAlive()) process.destroyForcibly();
         }

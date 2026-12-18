@@ -538,6 +538,8 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     /** Client menu API bridge; JVM argument {@code -Dapocbr.clientMenu.enabled=false} disables it. Defaults enabled. */
     public static final String CLIENT_MENU_ENABLED_PROPERTY = "apocbr.clientMenu.enabled";
+    /** Client menu profile selection from {@code -Dapocbr.launcher.mods=ModA,ModB}. */
+    public static final String LAUNCHER_PROFILE_MODS_PROPERTY = "apocbr.launcher.mods";
     /** Local client menu testing via {@code -Dapocbr.development=true}. Defaults to false. */
     public static final String DEVELOPMENT_MODE_PROPERTY = "apocbr.development";
     /** Client menu quality-of-life: JVM argument {@code -Dapocbr.clientMenu.skipLogos=false} keeps the startup logos. Defaults enabled. */
@@ -584,6 +586,15 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
 
     public static boolean clientMenuEnabled() {
         return Boolean.parseBoolean(systemProperty(CLIENT_MENU_ENABLED_PROPERTY, "true"));
+    }
+
+    public static boolean customClientMenuEnabled() {
+        String profileMods = systemProperty(LAUNCHER_PROFILE_MODS_PROPERTY);
+        if (profileMods == null) return true;
+        for (String id : profileMods.split(",")) {
+            if ("APOCALISEBR_PACK".equals(id.strip())) return true;
+        }
+        return false;
     }
 
     public static boolean developmentMode() {

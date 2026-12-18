@@ -42,6 +42,14 @@ peer is the requested proxy IPv4. Other RCON commands continue through vanilla.
 
 ## Local development
 
+`ApocBRClientApi.status().customMenuEnabled` reports whether the selected launcher
+profile explicitly includes `APOCALISEBR_PACK` in `-Dapocbr.launcher.mods`.
+The pack can still be loaded as part of the pre-warmup list or a dependency.
+Its main-menu script returns before registering customization callbacks when
+the flag is false. The client API remains available for other mod features.
+Without a launcher profile property, the flag defaults to true for direct
+client launches.
+
 Launch the client JVM with `-Dapocbr.development=true`. The Lua bridge exposes
 this setting as `ApocBRClientApi.status().development`. ApocalisebrPack shows
 one localhost card targeting `127.0.0.1:16261`, the game port of the local
