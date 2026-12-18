@@ -135,13 +135,16 @@ public final class ClientStartupScreen {
         Startup current = startup;
         if (current == null) {
             releaseArtwork();
-        } else if (current.ready) {
+        } else if (Display.isCloseRequested()) {
+            clear();
+        } else {
+            boolean ready = current.ready;
             long now = System.nanoTime();
-            if (fadeStart == 0) fadeStart = now;
-            float alpha = 1f - (float) (now - fadeStart) / HANDOFF;
-            if (alpha <= 0 || Display.isCloseRequested()) {
+            if (ready && fadeStart == 0) fadeStart = now;
+            float alpha = vanillaFrameOpacity(current.luaFinished, ready, now - fadeStart);
+            if (ready && alpha <= 0) {
                 clear();
-            } else {
+            } else if (alpha > 0) {
                 try {
                     draw(current, now, alpha);
                 } catch (RuntimeException | LinkageError failure) {
@@ -149,8 +152,14 @@ public final class ClientStartupScreen {
                 }
             }
         }
-        // Startup frames produced by vanilla itself (including the warning, if enabled) have priority.
         Display.update(processEvents);
+    }
+
+    static float vanillaFrameOpacity(boolean luaFinished, boolean ready, long fadeElapsed) {
+        if (ready) return Math.max(0f, 1f - (float) fadeElapsed / HANDOFF);
+        // Preserve the early vanilla warning. After Lua, ModelManager submits empty UI
+        // frames while waiting for animation meshes, which must remain covered until handoff.
+        return luaFinished ? 1f : 0f;
     }
 
     private static boolean draw(Startup current, long now, float alpha) {
@@ -183,9 +192,9 @@ public final class ClientStartupScreen {
         private final long started;
         private volatile boolean ready;
         private volatile String status = PREPARING;
+        private volatile boolean luaFinished;
         // The remaining fields are game-thread-only.
         private boolean luaStarted;
-        private boolean luaFinished;
         private int luaDepth;
         private String lastLuaMod;
         private String lastLuaStatus;

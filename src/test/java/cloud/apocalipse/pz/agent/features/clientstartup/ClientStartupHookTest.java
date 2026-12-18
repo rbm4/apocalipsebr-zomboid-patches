@@ -4,6 +4,7 @@ import cloud.apocalipse.pz.agent.AgentModules;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.concurrent.TimeUnit;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.dynamic.ClassFileLocator;
 import net.bytebuddy.jar.asm.ClassReader;
@@ -15,6 +16,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClientStartupHookTest {
+    @Test void intermediateModelLoadingFramesStayCoveredUntilTheNormalFrameHandoff() {
+        assertEquals(0f, ClientStartupScreen.vanillaFrameOpacity(false, false, 0));
+        assertEquals(1f, ClientStartupScreen.vanillaFrameOpacity(true, false, 0));
+        assertEquals(1f, ClientStartupScreen.vanillaFrameOpacity(true, false, TimeUnit.SECONDS.toNanos(10)));
+        assertEquals(1f, ClientStartupScreen.vanillaFrameOpacity(true, true, 0));
+        assertEquals(0.5f, ClientStartupScreen.vanillaFrameOpacity(true, true, TimeUnit.MILLISECONDS.toNanos(325)));
+        assertEquals(0f, ClientStartupScreen.vanillaFrameOpacity(true, true, TimeUnit.MILLISECONDS.toNanos(650)));
+        assertEquals(0f, ClientStartupScreen.vanillaFrameOpacity(true, true, TimeUnit.SECONDS.toNanos(1)));
+    }
+
     @Test void registeredModuleTransformsTheOriginalBootLuaAndDisplayMethods() throws Exception {
         var module = AgentModules.all().stream().filter(ClientStartupModule.class::isInstance).findFirst().orElseThrow();
         var builder = new AgentBuilder.Default().disableClassFormatChanges();

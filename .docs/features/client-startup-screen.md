@@ -41,7 +41,13 @@ reset. The startup loading screen does not depend on that feature.
 During startup, `RenderThread.lockStepRenderStep()` continues to pump window
 events when vanilla has no frame ready. The hook submits up to 30 loading
 frames per second from that branch. The hook on the normal display update
-composites the fade after vanilla draws and before it swaps buffers. The game
+composites the artwork after vanilla draws and before it swaps buffers. Before
+Lua finishes, vanilla can still present the initial photosensitivity warning.
+After Lua finishes, the artwork stays opaque over the intermediate UI frames
+submitted by `ModelManager.initAnimationMeshes(false)` while meshes load. This
+prevents those frames alternating with the idle loading screen. Once
+`GameWindow.mainThreadStart()` completes, the existing 650 ms fade begins on
+the first normal frame. The game
 thread publishes only status. The render thread draws the text and spinner in a
 centered texture at one texture pixel per framebuffer pixel. It draws the
 surrounding background separately, so a larger window does not enlarge or blur
@@ -65,3 +71,12 @@ status transition from `NestedSmoke` back to `StartupSmoke` after a nested
 Lua `require` returned.
 The production launcher mod set and a direct handoff to the main menu remain
 to be validated.
+
+The model-loading flicker fix adds a regression check for the opacity of early,
+intermediate, and normal handoff frames. The focused startup and logo Maven
+package run passed all seven tests on JDK 25 and the original archive above.
+A separate JVM with the shaded agent and original JAR verified class linkage
+and the opaque intermediate-frame decision without opening a window.
+The production mod-set visual check
+should cover the period between `UI_Loading_ModelsAnimations` and
+`UI_Loading_OnGameBoot` with the real client.
