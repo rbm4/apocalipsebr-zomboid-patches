@@ -540,6 +540,19 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     /** Client menu API base URL; defaults to the auth endpoint and accepts an origin override. */
     public static final String CLIENT_MENU_API_BASE_URL_PROPERTY = "apocbr.clientMenu.apiBaseUrl";
 
+    /** Client startup screen, enabled by default. Disable with {@code -Dapocbr.clientStartupScreen.enabled=false}. */
+    public static final String CLIENT_STARTUP_SCREEN_PROPERTY = "apocbr.clientStartupScreen.enabled";
+    /** Client startup prototype delay via {@code -Dapocbr.clientStartupScreen.delayMillis=0}, limited to 120 seconds. */
+    public static final String CLIENT_STARTUP_DELAY_PROPERTY = "apocbr.clientStartupScreen.delayMillis";
+
+    public static boolean clientStartupScreenEnabled() {
+        return Boolean.parseBoolean(systemProperty(CLIENT_STARTUP_SCREEN_PROPERTY, "true"));
+    }
+
+    public static long clientStartupDelayMillis() {
+        return Math.clamp(longProperty(CLIENT_STARTUP_DELAY_PROPERTY, 0), 0, 120_000);
+    }
+
     /** Experimental Steam peer rendezvous and in-game probe, enabled by default. Use -Dapocbr.steamPeer.enabled=false to disable. */
     public static final String STEAM_PEER_ENABLED_PROPERTY = "apocbr.steamPeer.enabled";
 

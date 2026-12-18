@@ -17,8 +17,8 @@ contains `ok`, `status`, and `body`. On an HTTP response, `body` contains the ra
 response text. A bridge or ticket failure returns a diagnostic string instead.
 
 New player-facing endpoints use `/api/v1/client-menu/player/...`. The bridge
-also accepts the existing username and proxy status and activation routes.
-For those older routes it supplies the current user's Steam ID automatically.
+also accepts the username and proxy status, activation and renewal routes.
+For these routes it supplies the current user's Steam ID automatically.
 
 Java acquires Steam tickets on the Steam callback thread, shares an in-flight
 exchange across concurrent API calls, and caches the resulting bearer in
@@ -26,6 +26,19 @@ memory for the current Steam user. The existing game login exchange uses its
 own credential because it is redeemed at login. A server authentication
 challenge (`401` with `WWW-Authenticate: Bearer`) allows one exchange and
 retry. Transport failures and other HTTP responses go back to Lua as results.
+
+## Proxy lease bindings
+
+`ApocBRClientApi.requestProxyLease()` and
+`ApocBRClientApi.requestProxyRenewal(activationId, expiryVersion, hours, credits)`
+use the shared Steam authorization flow. Read results with `pollProxy(id)`.
+An active lease includes its ID as a string, the opaque expiry version and the
+time remaining in milliseconds. `proxyGameAddress()` reports the current
+multiplayer destination when a game connection exists.
+
+The dedicated server handles the Manager's `apocbr_proxy_online` command on
+the vanilla RCON path. It confirms a fully connected Steam account whose UDP
+peer is the requested proxy IPv4. Other RCON commands continue through vanilla.
 
 ## Local development
 

@@ -19,6 +19,7 @@ Each session selects one bounded feature; no migration queue is authorized here.
 - [Local client frame telemetry](features/client-frame-telemetry.md)
 - [Opt-in client building reconciliation](features/client-building-reconciliation.md)
 - [Client startup skips](features/client-menu-startup-logo-skip.md)
+- [Client startup loading screen prototype](features/client-startup-screen.md)
 - [Steam-authenticated client Lua API](features/client-menu-authenticated-api.md)
 - [Steam peer messaging and dedicated server probe](features/steam-peer-messaging.md)
 - [Java game events and local zombie updates](features/java-events.md)

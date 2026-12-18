@@ -22,6 +22,7 @@ import zombie.core.znet.SteamUser;
 import zombie.core.znet.SteamUtils;
 import zombie.debug.DebugLog;
 import zombie.network.GameServer;
+import zombie.network.GameClient;
 
 /** Client-owned Lua bindings and Steam identity snapshot. Worker threads never access Lua or Steam. */
 public final class ClientMenuRuntime {
@@ -156,6 +157,10 @@ public final class ClientMenuRuntime {
         bind(api, "requestProxyActivation", 4, frame -> requestProxyActivation(text(frame, 0), text(frame, 1),
                 frame.get(2), frame.get(3)));
         bind(api, "pollProxy", 1, frame -> pollProxy(text(frame, 0)));
+        bind(api, "requestProxyLease", 0, frame -> requestAuthenticated("GET", PROXY_PATH + "/status", null));
+        bind(api, "requestProxyRenewal", 4, frame -> requestProxyRenewal(text(frame, 0), text(frame, 1),
+                frame.get(2), frame.get(3)));
+        bind(api, "proxyGameAddress", 0, frame -> GameClient.connection == null ? null : GameClient.ip);
         bind(api, "releaseProxyQuery", 2, frame -> {
             String ip = text(frame, 0);
             if (frame.get(1) instanceof Double port && validQuoteNumber(port, 1) && port <= 65535) {
@@ -211,7 +216,7 @@ public final class ClientMenuRuntime {
             return path;
         }
         if (!route.equals(USERNAME_PATH) && !route.equals(PROXY_PATH + "/status")
-                && !route.equals(PROXY_PATH + "/activate")) return null;
+                && !route.equals(PROXY_PATH + "/activate") && !route.equals(PROXY_PATH + "/renew")) return null;
         String query = queryIndex < 0 ? "" : "&" + path.substring(queryIndex + 1);
         return route + "?steamId=" + (steamId == null ? "" : steamId) + query;
     }
@@ -231,6 +236,18 @@ public final class ClientMenuRuntime {
                 || !validQuoteNumber(duration, 1) || !validQuoteNumber(cost, 0)) return null;
         return requestSteamMenu("POST", PROXY_PATH + "/activate", steamId, token,
                 JSON.toJson(new ProxyActivationQuote(duration.intValue(), cost.intValue())));
+    }
+
+    private Object requestProxyRenewal(String activationId, String expiryVersion, Object hours, Object credits) {
+        if (!activationId.matches("[1-9][0-9]{0,18}") || !expiryVersion.matches("[0-9T:.-]{16,29}")
+                || !(hours instanceof Double duration) || !(credits instanceof Double cost)
+                || !validQuoteNumber(duration, 1) || !validQuoteNumber(cost, 0)) return null;
+        try {
+            return requestAuthenticated("POST", PROXY_PATH + "/renew", JSON.toJson(
+                    new ProxyRenewalQuote(Long.parseLong(activationId), expiryVersion, duration.intValue(), cost.intValue())));
+        } catch (NumberFormatException invalidId) {
+            return null;
+        }
     }
 
     private static boolean validQuoteNumber(double value, int minimum) {
@@ -403,6 +420,12 @@ public final class ClientMenuRuntime {
                 value.rawset("credits", (double) response.credits());
                 if ("ACTIVE".equals(response.state()) && response.ip() != null) {
                     value.rawset("ip", Inet4Address.ofLiteral(response.ip()).getHostAddress());
+                }
+                if (response.activationId() != null && response.expiryVersion() != null
+                        && response.remainingMillis() != null && response.remainingMillis() >= 0) {
+                    value.rawset("activationId", response.activationId().toString());
+                    value.rawset("expiryVersion", response.expiryVersion());
+                    value.rawset("remainingMillis", response.remainingMillis().doubleValue());
                 }
                 value.rawset("ok", true);
             }
@@ -608,7 +631,9 @@ public final class ClientMenuRuntime {
         }
     }
     private record SteamUsernameResponse(String username) {}
-    private record ProxyStatusResponse(String state, int hours, int credits, String ip) {}
+    private record ProxyStatusResponse(String state, int hours, int credits, String ip, Long activationId,
+            String expiryVersion, Long remainingMillis) {}
+    private record ProxyRenewalQuote(long activationId, String expiryVersion, int hours, int credits) {}
     private record ProxyActivationQuote(int hours, int credits) {}
     private record SteamAuthorizationAttempt(String id, CompletableFuture<SteamAuthorization> result) {}
     private record AuthorizationExchange(String steamId, CompletableFuture<SteamAuthorization> result) {}

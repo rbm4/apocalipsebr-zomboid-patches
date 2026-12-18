@@ -1,5 +1,7 @@
 package cloud.apocalipse.pz.agent.features.clientmenu;
 
+import cloud.apocalipse.pz.agent.AgentModule;
+import cloud.apocalipse.pz.agent.AgentModules;
 import cloud.apocalipse.pz.agent.HookCheck;
 import java.io.File;
 import java.nio.file.Files;
@@ -33,8 +35,19 @@ class ClientMenuLogoHookTest {
         assertHook("steam-callback-pump");
     }
 
+    @Test void registeredProxySessionHookTransformsOriginalRconSignature() throws Exception {
+        var module = AgentModules.all().stream().filter(value -> value instanceof ProxySessionModule)
+                .findFirst().orElseThrow();
+        assertHook(module, "proxy-online-rcon");
+        assertNull(ProxySessionModule.proxyOnline("players"));
+        assertEquals("APOCBR_PROXY_OFFLINE", ProxySessionModule.proxyOnline("apocbr_proxy_online invalid"));
+    }
+
     private void assertHook(String id) throws Exception {
-        ClientMenuModule module = new ClientMenuModule();
+        assertHook(new ClientMenuModule(), id);
+    }
+
+    private void assertHook(AgentModule module, String id) throws Exception {
         module.initialize();
         var transformer = module.configure(new AgentBuilder.Default().disableClassFormatChanges()).makeRaw();
         HookCheck check = module.hookChecks().stream().filter(value -> value.id().equals(id))
@@ -76,6 +89,7 @@ class ClientMenuLogoHookTest {
             assertEquals(0, process.exitValue(), output);
             assertTrue(output.contains("Client-menu startup logo hook passed"), output);
             assertTrue(output.contains("Client-menu startup warning hook passed"), output);
+            assertTrue(output.contains("Proxy session RCON hook passed"), output);
         } finally {
             if (process.isAlive()) process.destroyForcibly();
         }

@@ -48,6 +48,8 @@ import cloud.apocalipse.pz.agent.features.telemetry.MovingObjectTelemetryModule;
 import cloud.apocalipse.pz.agent.features.workshop.WorkshopModule;
 import cloud.apocalipse.pz.agent.features.workshop.AsyncWorkshopModule;
 import cloud.apocalipse.pz.agent.features.clientmenu.ClientMenuModule;
+import cloud.apocalipse.pz.agent.features.clientstartup.ClientStartupModule;
+import cloud.apocalipse.pz.agent.features.clientmenu.ProxySessionModule;
 import cloud.apocalipse.pz.agent.features.steampeer.SteamPeerModule;
 import cloud.apocalipse.pz.agent.features.javaEvents.JavaEventsModule;
 import java.util.List;
@@ -58,8 +60,8 @@ public final class AgentModules {
         new OptionalAnimationFoldersModule(),
         new AssetLogModule(),
         new XmlCaseModule(), new WorkshopModule(), new TelemetryModule(), new PostgresModule(), new cloud.apocalipse.pz.agent.features.postgres.dictionary.DictionaryModule(), new cloud.apocalipse.pz.agent.features.postgres.dictionary.DictionaryDecodeModule(), new NpcModule(), new cloud.apocalipse.pz.agent.features.lua.LuaModule(), new cloud.apocalipse.pz.agent.features.postgres.player.PlayerModule(), new cloud.apocalipse.pz.agent.features.lua.login.AsyncAccountsModule(),
-        new ServerShutdownModule(), new AsyncWorkshopModule(), new ClientMenuModule(), new SteamPeerModule(),
-        new JavaEventsModule(), new LuaCallbackTelemetryModule(), new ClientFrameTelemetryModule(),
+        new ServerShutdownModule(), new AsyncWorkshopModule(), new ClientMenuModule(), new ProxySessionModule(), new SteamPeerModule(),
+        new ClientStartupModule(), new JavaEventsModule(), new LuaCallbackTelemetryModule(), new ClientFrameTelemetryModule(),
         new ServerPhaseTelemetryModule(), new MovingObjectTelemetryModule(), new JavaPathfindingModule(),
         new ZombieCullingModule(), new LuaDispatchModule(), new PlayerNearVehicleModule(),
         new ZombiePacketPreparationModule(), new ThermalClothingModule(), new CharacterStatsModule(),
