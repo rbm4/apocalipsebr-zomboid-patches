@@ -109,6 +109,14 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
         return systemProperty(ASYNC_LUA_MODS_TO_WARM_PROPERTY, "");
     }
 
+    /** Client startup XML/script parser reuse. Set {@code -Dapocbr.clientAssetPrewarm.enabled=false} to disable. */
+    public static final String CLIENT_ASSET_PREWARM_PROPERTY = "apocbr.clientAssetPrewarm.enabled";
+
+    public static boolean clientAssetPrewarmEnabled() {
+        return Boolean.parseBoolean(systemProperty(CLIENT_ASSET_PREWARM_PROPERTY,
+            Boolean.toString(systemProperty(LAUNCHER_PROFILE_MODS_PROPERTY) != null)));
+    }
+
     /** Opt-in scoped mod room commits. Enable with {@code -Dapocbr.optimization.scopedRoomCommit.enabled=true}. */
     public static final String SCOPED_ROOM_COMMIT = "apocbr.optimization.scopedRoomCommit.enabled";
 

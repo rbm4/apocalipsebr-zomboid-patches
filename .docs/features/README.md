@@ -18,6 +18,7 @@ No runtime performance improvement is established by this catalog.
 | [Room ID validation](room-id-validation.md) | `features/optimization/building` | Independent default-off indexed checks and scoped Lua commits, with a dedicated-server A/B fixture. |
 | [Client building reconciliation](client-building-reconciliation.md) | `features/optimization/streaming` | Opt-in synchronous region traversal and chunk membership indexes. |
 | [Experimental client Lua preparation](async-client-lua-preparation.md) | `experimental/luapreparation` | Opt-in background file reads for multiplayer Lua reloads. Live client timings are pending. |
+| [Client animation XML and script prewarm](client-asset-prewarm.md) | `experimental/assetprewarm` | Startup XML preparation and bounded reuse of detached XML and script parser results on client reload. Live timings are pending. |
 | [Async chunk replies](chunk-async-send.md) | `features/optimization/streaming` | Dedicated-server download worker handles inline status replies. Disconnect retires the worker without joining it. |
 | [Chunk integration and detachment](../reports/2026-11-22-chunk-lifecycle.md) | `features/optimization/streaming` | Synchronous container and adjacency changes with independent startup switches and a paired real-server comparison. |
 | [Parked vehicle cadence](parked-vehicle-cadence.md) | `features/optimization/vehicle` | Original dedicated-server scheduler bucket selection, enabled by default with an independent startup flag. |

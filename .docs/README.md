@@ -24,6 +24,7 @@ Each session selects one bounded feature; no migration queue is authorized here.
 - [Steam peer messaging and dedicated server probe](features/steam-peer-messaging.md)
 - [Java game events and local zombie updates](features/java-events.md)
 - [Experimental client Lua preparation](features/async-client-lua-preparation.md)
+- [Client animation XML and script prewarm](features/client-asset-prewarm.md)
 - [BeyondMastery Strength encumbrance experiment](features/beyond-mastery.md)
 
 - [Agent architecture and original-JAR development](architecture/README.md)
