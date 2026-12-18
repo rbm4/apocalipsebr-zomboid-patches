@@ -71,7 +71,8 @@ class AsyncLuaPreparationHookTest {
         Path log = directory.resolve("client.log");
         String classpath = originalJar() + File.pathSeparator + System.getProperty("java.class.path");
         Process client = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-            "-Xverify:all", "-D" + AgentConfiguration.ASYNC_LUA_PREPARATION_PROPERTY + "=true", "-javaagent:" + jar,
+            "-Xverify:all", "-D" + AgentConfiguration.ASYNC_LUA_PREPARATION_PROPERTY + "=true",
+            "-D" + AgentConfiguration.ASYNC_LUA_MODS_TO_WARM_PROPERTY + "=MissingMod;Warm.Mod", "-javaagent:" + jar,
             "-cp", classpath, AsyncLuaPreparationSmokeMain.class.getName())
             .directory(directory.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {

@@ -15,6 +15,7 @@ import zombie.ZomboidFileSystem;
 import zombie.core.Core;
 import zombie.core.IndieFileLoader;
 import zombie.core.network.ByteBufferReader;
+import zombie.core.znet.SteamUtils;
 import zombie.gameStates.ConnectToServerState;
 import zombie.network.GameClient;
 
@@ -27,11 +28,15 @@ public final class AsyncLuaPreparationSmokeMain {
     private static Path reloadProbe;
     private static final RuntimeException STOP_BEFORE_GRAPHICS = new RuntimeException("Fixture stops the reload before graphics");
 
-    public static void premain(String ignored, Instrumentation instrumentation) {
-        var module = new AsyncLuaPreparationModule();
-        module.initialize();
-        module.configure(new AgentBuilder.Default().disableClassFormatChanges()
-            .with(AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly()))
+    public static void premain(String mode, Instrumentation instrumentation) {
+        AgentBuilder builder = new AgentBuilder.Default().disableClassFormatChanges()
+            .with(AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly());
+        if (!"observe".equals(mode)) {
+            var module = new AsyncLuaPreparationModule();
+            module.initialize();
+            builder = module.configure(builder);
+        }
+        builder
             .type(named("zombie.ZomboidFileSystem"))
             .transform((dynamic, type, loader, javaModule, domain) -> dynamic.visit(Advice.to(VanillaReader.class)
                 .on(named("validatePrefix").and(hasDescriptor("(Ljava/lang/String;)V")))))
@@ -45,23 +50,33 @@ public final class AsyncLuaPreparationSmokeMain {
         Path path = Path.of("media", "lua", "shared", "prepared.lua");
         Files.createDirectories(path.getParent());
         Files.writeString(path, "return 'olá'");
+        Path common = Path.of("cache", "mods", "FolderDifferentFromId", "common");
+        Path modLua = common.resolve("media/lua/client/warm.lua");
+        Files.createDirectories(modLua.getParent());
+        Files.writeString(common.resolve("mod.info"), "name=Warm mod\nid=Warm.Mod\n");
+        Files.writeString(modLua, "return 'warm'");
         ZomboidFileSystem.instance.setCacheDir(Path.of("cache").toAbsolutePath().toString());
+        ZomboidFileSystem.instance.setModFoldersOrder("mods");
         ZomboidFileSystem.instance.init();
         GameClient.client = true;
         var connection = new ConnectToServerState(new ByteBufferReader(ByteBuffer.allocate(0)));
-        connection.enter();
+        // Use Steam join discovery with a local-only mod folder and no native Steam initialization.
+        var steamEnabled = SteamUtils.class.getDeclaredField("steamEnabled");
+        steamEnabled.setAccessible(true);
+        steamEnabled.setBoolean(null, true);
+        try {
+            connection.enter();
+        } finally {
+            steamEnabled.setBoolean(null, false);
+        }
+        require(ZomboidFileSystem.instance.getModIDs().isEmpty(), "warm hints activated a mod");
         expectRead(path, "return 'olá'", true);
+        expectRead(modLua, "return 'warm'", true);
 
         // Enter the same production adapter scope as Core.ResetLua without starting a graphics context.
         require(AsyncLuaPreparation.beginReload("ConnectedToServer"), "join preparation was not started");
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (true) {
-            int before = vanillaReads;
-            require(read(path).equals("return 'olá'"), "prepared or vanilla content changed");
-            if (vanillaReads == before) break;
-            require(System.nanoTime() < deadline, "worker result never reached the original loader");
-            Thread.sleep(10);
-        }
+        awaitPrepared(path, "return 'olá'");
+        awaitPrepared(modLua, "return 'warm'");
         AsyncLuaPreparation.endReload(true);
 
         reloadProbe = path;
@@ -79,6 +94,8 @@ public final class AsyncLuaPreparationSmokeMain {
         require(AsyncLuaPreparation.beginReload("ConnectedToServer"), "failed reload leaked its reader scope");
         Files.writeString(path, "return 'updated content'");
         expectRead(path, "return 'updated content'", true);
+        Files.writeString(modLua, "return 'updated mod'");
+        expectRead(modLua, "return 'updated mod'", true);
         Path uncached = path.resolveSibling("uncached.lua");
         Files.writeString(uncached, "return true");
         expectRead(uncached, "return true", true);
@@ -86,7 +103,19 @@ public final class AsyncLuaPreparationSmokeMain {
         connection.exit();
         require(!AsyncLuaPreparation.beginReload("ConnectedToServer"), "join leaked across connection exit");
         expectRead(path, "return 'updated content'", true);
+        expectRead(modLua, "return 'updated mod'", true);
         System.out.println("Client Lua preparation smoke passed");
+    }
+
+    private static void awaitPrepared(Path path, String expected) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (true) {
+            int before = vanillaReads;
+            require(read(path).equals(expected), "prepared or vanilla content changed");
+            if (vanillaReads == before) return;
+            require(System.nanoTime() < deadline, "worker result never reached the original loader for " + path);
+            Thread.sleep(10);
+        }
     }
 
     private static void expectRead(Path path, String expected, boolean vanilla) throws Exception {

@@ -1,5 +1,6 @@
 package cloud.apocalipse.pz.agent.experimental.luapreparation;
 
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import java.io.InputStreamReader;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -7,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import zombie.ZomboidFileSystem;
+import zombie.core.znet.SteamUtils;
 import zombie.gameStates.ChooseGameInfo;
 import zombie.network.GameClient;
 import zombie.network.GameServer;
@@ -26,6 +28,7 @@ public final class AsyncLuaPreparation {
         Join join = new Join(owner);
         JOIN.set(join);
         join.files.prepare(List.of(ZomboidFileSystem.instance.getMediaFile("lua").toPath()));
+        prepareEarlyMods(join);
     }
 
     public static void prepareRequiredMods(List<String> requested, List<String> resolved, String missing) {
@@ -44,6 +47,26 @@ public final class AsyncLuaPreparation {
         List<Path> roots = new ArrayList<>();
         for (String id : ids) {
             ChooseGameInfo.Mod mod = ChooseGameInfo.getAvailableModDetails(id);
+            if (mod == null) continue;
+            addModRoot(roots, mod.getCommonDir());
+            addModRoot(roots, mod.getVersionDir());
+        }
+        join.files.prepare(roots);
+    }
+
+    private static void prepareEarlyMods(Join join) {
+        String configured = AgentConfiguration.asyncLuaModsToWarm();
+        if (configured.isBlank()) return;
+        ZomboidFileSystem fileSystem = ZomboidFileSystem.instance;
+        boolean refreshesModCaches = SteamUtils.isSteamModeEnabled();
+        List<Path> roots = new ArrayList<>();
+        for (String entry : configured.split(";")) {
+            String id = entry.strip();
+            if (id.isEmpty()) continue;
+            String dir = fileSystem.getModDir(id);
+            // Steam joins refresh discovery after Workshop checks. On other joins only use known directories.
+            ChooseGameInfo.Mod mod = dir != null ? fileSystem.getModInfoForDir(dir)
+                : refreshesModCaches ? ChooseGameInfo.getModDetails(id) : null;
             if (mod == null) continue;
             addModRoot(roots, mod.getCommonDir());
             addModRoot(roots, mod.getVersionDir());

@@ -102,6 +102,13 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
         return Boolean.parseBoolean(systemProperty(ASYNC_LUA_PREPARATION_PROPERTY, "false"));
     }
 
+    /** Client Lua prefetch hints from the launcher. Set {@code -Dapocbr.experimental.asyncLuaPreparation.modsToWarm=ModA;ModB}. */
+    public static final String ASYNC_LUA_MODS_TO_WARM_PROPERTY = "apocbr.experimental.asyncLuaPreparation.modsToWarm";
+
+    public static String asyncLuaModsToWarm() {
+        return systemProperty(ASYNC_LUA_MODS_TO_WARM_PROPERTY, "");
+    }
+
     /** Opt-in scoped mod room commits. Enable with {@code -Dapocbr.optimization.scopedRoomCommit.enabled=true}. */
     public static final String SCOPED_ROOM_COMMIT = "apocbr.optimization.scopedRoomCommit.enabled";
 
