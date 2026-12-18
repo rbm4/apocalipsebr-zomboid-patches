@@ -16,6 +16,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClientStartupHookTest {
+    @Test void finalizationFadesToStaticArtworkAndStaysThere() {
+        long start = TimeUnit.SECONDS.toNanos(5);
+        var finalization = new ClientStartupScreen.Finalization(start);
+        assertEquals(0f, finalization.progress(start));
+        assertEquals(0.5f, finalization.progress(start + TimeUnit.MILLISECONDS.toNanos(175)));
+        assertEquals(1f, finalization.progress(start + TimeUnit.MILLISECONDS.toNanos(350)));
+        assertEquals(1f, finalization.progress(start + TimeUnit.SECONDS.toNanos(30)));
+    }
+
     @Test void intermediateModelLoadingFramesStayCoveredUntilTheNormalFrameHandoff() {
         assertEquals(0f, ClientStartupScreen.vanillaFrameOpacity(false, false, 0));
         assertEquals(1f, ClientStartupScreen.vanillaFrameOpacity(true, false, 0));

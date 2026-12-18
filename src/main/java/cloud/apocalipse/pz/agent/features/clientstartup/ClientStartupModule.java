@@ -35,6 +35,7 @@ public final class ClientStartupModule implements AgentModule {
         String startup = ClientStartupScreen.class.getName();
         return List.of(
             new HookCheck("startup-screen-begin", WINDOW, "init", startup, "begin", false),
+            new HookCheck("startup-screen-finalizing", WINDOW, "enter", startup, "beforeFinalization", false),
             new HookCheck("startup-screen-ready", WINDOW, "mainThreadStart", startup, "finish", false),
             new HookCheck("startup-screen-mod-files", FILE_SYSTEM, "loadMod", startup, "preparingMod", false),
             new HookCheck("startup-screen-mod-pack", WINDOW, "LoadTexturePack", startup, "preparingMod", false),
@@ -52,6 +53,7 @@ public final class ClientStartupModule implements AgentModule {
         if (!enabled) return builder;
         return builder.type(named(WINDOW)).transform((type, description, loader, module, domain) -> type
                 .visit(Advice.to(Begin.class).on(named("init").and(hasDescriptor("()V"))))
+                .visit(Advice.to(Finalizing.class).on(named("enter").and(hasDescriptor("()V"))))
                 .visit(Advice.to(PreparePack.class).on(named("LoadTexturePack").and(hasDescriptor("(Ljava/lang/String;ILjava/lang/String;)V"))))
                 .visit(Advice.to(Finish.class).on(named("mainThreadStart").and(hasDescriptor("()V")))))
             .type(named(FILE_SYSTEM)).transform((type, description, loader, module, domain) -> type
@@ -145,6 +147,11 @@ public final class ClientStartupModule implements AgentModule {
     public static final class Begin {
         @Advice.OnMethodEnter(suppress = RuntimeException.class)
         public static void enter() { ClientStartupScreen.begin(); }
+    }
+
+    public static final class Finalizing {
+        @Advice.OnMethodEnter(suppress = RuntimeException.class)
+        public static void enter() { ClientStartupScreen.beforeFinalization(); }
     }
 
     public static final class BeforeLua {

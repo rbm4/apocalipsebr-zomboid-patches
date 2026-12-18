@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.clientstartup;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.lwjglx.LWJGLException;
 import org.lwjglx.opengl.Display;
@@ -11,6 +12,8 @@ import zombie.network.GameServer;
 public final class ClientStartupScreen {
     private static final long FRAME_INTERVAL = TimeUnit.SECONDS.toNanos(1) / 30;
     private static final long HANDOFF = TimeUnit.MILLISECONDS.toNanos(650);
+    private static final long FINALIZATION_FADE = TimeUnit.MILLISECONDS.toNanos(350);
+    private static final long FINALIZATION_WAIT = TimeUnit.MILLISECONDS.toNanos(900);
     private static final String PREPARING = "Preparando mods…";
     private static final String GAME_SCRIPTS = "Carregando scripts do jogo…";
     private static volatile Startup startup;
@@ -102,6 +105,26 @@ public final class ClientStartupScreen {
         }
     }
 
+    /** GameWindow.enter follows startup parsing and optional XML prewarm, before final asset initialization. */
+    public static void beforeFinalization() {
+        Startup current = startup;
+        if (current == null || current.ready || current.finalization != null) return;
+        Finalization finalization = new Finalization(System.nanoTime());
+        current.finalization = finalization;
+        // Allow the render thread to present the completed transition before starting
+        // the remaining vanilla work. A busy or closed display must never hold up startup indefinitely.
+        long deadline = finalization.started + FINALIZATION_WAIT;
+        try {
+            long remaining;
+            while (startup == current && !RenderThread.isCloseRequested()
+                    && (remaining = deadline - System.nanoTime()) > 0) {
+                if (finalization.presented.await(Math.min(remaining, FRAME_INTERVAL), TimeUnit.NANOSECONDS)) return;
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     public static void finish(Throwable failure) {
         Startup current = startup;
         if (current == null) return;
@@ -125,7 +148,12 @@ public final class ClientStartupScreen {
         if (lastIdleFrame != 0 && now - lastIdleFrame < FRAME_INTERVAL) return;
         lastIdleFrame = now;
         try {
-            if (draw(current, now, 1f)) Display.swapBuffers();
+            Finalization finalization = current.finalization;
+            float transition = finalization == null ? 0f : finalization.progress(now);
+            if (draw(current, now, 1f, transition)) {
+                Display.swapBuffers();
+                if (transition == 1f) finalization.presented.countDown();
+            }
         } catch (LWJGLException | RuntimeException | LinkageError failure) {
             disable(failure);
         }
@@ -133,6 +161,7 @@ public final class ClientStartupScreen {
 
     public static void present(boolean processEvents) {
         Startup current = startup;
+        Finalization completed = null;
         if (current == null) {
             releaseArtwork();
         } else if (Display.isCloseRequested()) {
@@ -146,13 +175,16 @@ public final class ClientStartupScreen {
                 clear();
             } else if (alpha > 0) {
                 try {
-                    draw(current, now, alpha);
+                    Finalization finalization = current.finalization;
+                    float transition = finalization == null ? 0f : finalization.progress(now);
+                    if (draw(current, now, alpha, transition) && transition == 1f) completed = finalization;
                 } catch (RuntimeException | LinkageError failure) {
                     disable(failure);
                 }
             }
         }
         Display.update(processEvents);
+        if (completed != null) completed.presented.countDown();
     }
 
     static float vanillaFrameOpacity(boolean luaFinished, boolean ready, long fadeElapsed) {
@@ -162,12 +194,12 @@ public final class ClientStartupScreen {
         return luaFinished ? 1f : 0f;
     }
 
-    private static boolean draw(Startup current, long now, float alpha) {
+    private static boolean draw(Startup current, long now, float alpha, float transition) {
         int width = Display.getFramebufferWidth();
         int height = Display.getFramebufferHeight();
         if (width <= 0 || height <= 0) return false;
         if (artwork == null) artwork = new StartupArtwork();
-        artwork.draw(width, height, now - current.started, current.status, alpha);
+        artwork.draw(width, height, now - current.started, current.status, alpha, transition);
         return true;
     }
 
@@ -193,6 +225,7 @@ public final class ClientStartupScreen {
         private volatile boolean ready;
         private volatile String status = PREPARING;
         private volatile boolean luaFinished;
+        private volatile Finalization finalization;
         // The remaining fields are game-thread-only.
         private boolean luaStarted;
         private int luaDepth;
@@ -200,5 +233,16 @@ public final class ClientStartupScreen {
         private String lastLuaStatus;
 
         private Startup(long started) { this.started = started; }
+    }
+
+    static final class Finalization {
+        private final long started;
+        private final CountDownLatch presented = new CountDownLatch(1);
+
+        Finalization(long started) { this.started = started; }
+
+        float progress(long now) {
+            return Math.clamp((float) (now - started) / FINALIZATION_FADE, 0f, 1f);
+        }
     }
 }

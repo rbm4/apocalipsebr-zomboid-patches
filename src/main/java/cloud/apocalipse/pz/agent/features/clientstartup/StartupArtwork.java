@@ -1,5 +1,6 @@
 package cloud.apocalipse.pz.agent.features.clientstartup;
 
+import java.awt.AlphaComposite;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
@@ -51,6 +52,7 @@ final class StartupArtwork {
     private int texture;
     private int textureWidth;
     private int textureHeight;
+    private boolean finalRaster;
 
     StartupArtwork() {
         var tips = new ArrayList<>(List.of(
@@ -62,20 +64,25 @@ final class StartupArtwork {
         messages = tips.toArray(String[]::new);
     }
 
-    void draw(int framebufferWidth, int framebufferHeight, long elapsed, String status, float alpha) {
+    void draw(int framebufferWidth, int framebufferHeight, long elapsed, String status, float alpha, float transition) {
         // Each raster pixel lands on one framebuffer pixel. Only the central artwork needs a texture.
         int width = Math.min(MAX_WIDTH, framebufferWidth);
         int height = Math.min(MAX_HEIGHT, framebufferHeight);
         if (canvas == null || canvas.getWidth() != width || canvas.getHeight() != height) {
             canvas = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+            finalRaster = false;
         }
-        paint(width, height, elapsed, status);
-        pixels.clear();
-        pixels.put(((DataBufferInt) canvas.getRaster().getDataBuffer()).getData()).flip();
-        present(framebufferWidth, framebufferHeight, width, height, alpha);
+        boolean repaint = transition < 1f || !finalRaster;
+        if (repaint) {
+            paint(width, height, elapsed, status, transition);
+            pixels.clear();
+            pixels.put(((DataBufferInt) canvas.getRaster().getDataBuffer()).getData()).flip();
+        }
+        present(framebufferWidth, framebufferHeight, width, height, alpha, repaint);
+        finalRaster = transition == 1f;
     }
 
-    private void paint(int width, int height, long elapsed, String status) {
+    private void paint(int width, int height, long elapsed, String status, float transition) {
         Graphics2D graphics = canvas.createGraphics();
         try {
             graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -84,30 +91,44 @@ final class StartupArtwork {
             graphics.fillRect(0, 0, width, height);
             int centre = width / 2;
             int middle = height / 2;
-            int spinnerFrame = (int) (elapsed / TimeUnit.MILLISECONDS.toNanos(65) % SPINNER.length);
-            for (int i = 0; i < SPINNER.length; i++) {
-                double angle = i * Math.PI * 2 / SPINNER.length;
-                graphics.setColor(SPINNER[Math.floorMod(i - spinnerFrame, SPINNER.length)]);
-                graphics.fillOval(centre + (int) (18 * Math.cos(angle)) - 3,
-                    middle - 69 + (int) (18 * Math.sin(angle)) - 3, 6, 6);
+            if (transition < 1f) {
+                graphics.setComposite(AlphaComposite.SrcOver.derive(1f - transition));
+                paintLoading(graphics, width, centre, middle, elapsed, status);
             }
-            graphics.setFont(TITLE_FONT);
-            long afterWelcome = elapsed - WELCOME_TIME;
-            long slot = afterWelcome < 0 ? -1 : afterWelcome / MESSAGE_TIME;
-            long position = slot < 0 ? elapsed : afterWelcome % MESSAGE_TIME;
-            long duration = slot < 0 ? WELCOME_TIME : MESSAGE_TIME;
-            float visibility = Math.min(1f, (float) (duration - position) / TEXT_FADE);
-            if (slot >= 0) visibility = Math.min(visibility, (float) position / TEXT_FADE);
-            graphics.setColor(new Color(246, 242, 230, Math.round(visibility * 255)));
-            String message = slot < 0 ? WELCOME : slot == 0 ? WAIT : messages[(int) ((slot - 1) % messages.length)];
-            drawTitle(graphics, message, centre, middle - 30, Math.max(1, width - 64));
-
-            graphics.setFont(STATUS_FONT);
-            graphics.setColor(STATUS);
-            drawCentred(graphics, fit(graphics.getFontMetrics(), status, Math.max(1, width - 48)), centre, middle + 69);
+            if (transition > 0f) {
+                graphics.setComposite(AlphaComposite.SrcOver.derive(transition));
+                graphics.setFont(TITLE_FONT);
+                graphics.setColor(new Color(246, 242, 230));
+                FontMetrics metrics = graphics.getFontMetrics();
+                drawCentred(graphics, "Iniciando...", centre, middle + (metrics.getAscent() - metrics.getDescent()) / 2);
+            }
         } finally {
             graphics.dispose();
         }
+    }
+
+    private void paintLoading(Graphics2D graphics, int width, int centre, int middle, long elapsed, String status) {
+        int spinnerFrame = (int) (elapsed / TimeUnit.MILLISECONDS.toNanos(65) % SPINNER.length);
+        for (int i = 0; i < SPINNER.length; i++) {
+            double angle = i * Math.PI * 2 / SPINNER.length;
+            graphics.setColor(SPINNER[Math.floorMod(i - spinnerFrame, SPINNER.length)]);
+            graphics.fillOval(centre + (int) (18 * Math.cos(angle)) - 3,
+                middle - 69 + (int) (18 * Math.sin(angle)) - 3, 6, 6);
+        }
+        graphics.setFont(TITLE_FONT);
+        long afterWelcome = elapsed - WELCOME_TIME;
+        long slot = afterWelcome < 0 ? -1 : afterWelcome / MESSAGE_TIME;
+        long position = slot < 0 ? elapsed : afterWelcome % MESSAGE_TIME;
+        long duration = slot < 0 ? WELCOME_TIME : MESSAGE_TIME;
+        float visibility = Math.min(1f, (float) (duration - position) / TEXT_FADE);
+        if (slot >= 0) visibility = Math.min(visibility, (float) position / TEXT_FADE);
+        graphics.setColor(new Color(246, 242, 230, Math.round(visibility * 255)));
+        String message = slot < 0 ? WELCOME : slot == 0 ? WAIT : messages[(int) ((slot - 1) % messages.length)];
+        drawTitle(graphics, message, centre, middle - 30, Math.max(1, width - 64));
+
+        graphics.setFont(STATUS_FONT);
+        graphics.setColor(STATUS);
+        drawCentred(graphics, fit(graphics.getFontMetrics(), status, Math.max(1, width - 48)), centre, middle + 69);
     }
 
     private static void drawTitle(Graphics2D graphics, String message, int centre, int top, int maxWidth) {
@@ -145,7 +166,7 @@ final class StartupArtwork {
         graphics.drawString(text, centre - graphics.getFontMetrics().stringWidth(text) / 2, y);
     }
 
-    private void present(int framebufferWidth, int framebufferHeight, int width, int height, float alpha) {
+    private void present(int framebufferWidth, int framebufferHeight, int width, int height, float alpha, boolean repaint) {
         int program = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
         int drawFramebuffer = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
         int unpackBuffer = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
@@ -204,7 +225,8 @@ final class StartupArtwork {
             rectangle(0, bottom, framebufferWidth, framebufferHeight);
             GL11.glEnd();
 
-            upload(width, height);
+            if (repaint) upload(width, height);
+            else GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
             GL11.glEnable(GL11.GL_TEXTURE_2D);
             GL11.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE);
             GL11.glColor4f(1f, 1f, 1f, alpha);

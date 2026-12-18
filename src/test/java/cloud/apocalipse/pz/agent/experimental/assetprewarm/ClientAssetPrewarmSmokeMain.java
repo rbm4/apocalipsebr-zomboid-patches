@@ -1,6 +1,8 @@
 package cloud.apocalipse.pz.agent.experimental.assetprewarm;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.agent.features.clientstartup.ClientStartupModule;
+import cloud.apocalipse.pz.agent.features.clientstartup.ClientStartupScreen;
 import cloud.apocalipse.pz.agent.features.hotfixes.XmlCaseModule;
 import java.lang.instrument.Instrumentation;
 import java.nio.file.Files;
@@ -8,11 +10,13 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
 import org.w3c.dom.Element;
 import zombie.GameWindow;
 import zombie.ZomboidFileSystem;
+import zombie.core.opengl.RenderThread;
 import zombie.network.GameClient;
 import zombie.network.GameServer;
 import zombie.scripting.ScriptBucket;
@@ -28,10 +32,12 @@ public final class ClientAssetPrewarmSmokeMain {
     public static void premain(String args, Instrumentation instrumentation) {
         var module = new ClientAssetPrewarmModule();
         module.initialize();
+        var startupScreen = new ClientStartupModule();
+        startupScreen.initialize();
         var builder = new XmlCaseModule().configure(new AgentBuilder.Default().disableClassFormatChanges())
             .with(AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly());
-        module.configure(builder).type(named("zombie.GameWindow")).transform((dynamic, type, loader, domain, protection) -> dynamic
-            .visit(Advice.to(SkipNativeStartup.class).on(named("init").and(hasDescriptor("()V")))))
+        module.configure(startupScreen.configure(builder)).type(named("zombie.GameWindow")).transform((dynamic, type, loader, domain, protection) -> dynamic
+            .visit(Advice.to(SkipNativeStartup.class).on(named("init").or(named("enter")).and(hasDescriptor("()V")))))
             .installOn(instrumentation);
     }
 
@@ -60,6 +66,7 @@ public final class ClientAssetPrewarmSmokeMain {
         startup.invoke(null);
         require(ClientAssetPrewarm.beginReload("ConnectedToServer").xml().entries() == (enabled ? 4 : 0),
             "startup hook did not prepare the effective XML paths");
+        checkFinalization();
 
         var context = ScriptBucket.class.getDeclaredField("currentScriptObject");
         context.setAccessible(true);
@@ -128,6 +135,33 @@ public final class ClientAssetPrewarmSmokeMain {
         GameClient.client = false;
         context.set(null, null);
         System.out.println("ORIGINAL_ASSET_PREWARM_PASS enabled=" + enabled);
+    }
+
+    private static void checkFinalization() throws Exception {
+        var initialized = RenderThread.class.getDeclaredField("isInitialized");
+        initialized.setAccessible(true);
+        var active = ClientStartupScreen.class.getDeclaredField("startup");
+        active.setAccessible(true);
+        Object screen = active.get(null);
+        require(screen != null, "startup screen did not begin on transformed init");
+        var phase = screen.getClass().getDeclaredField("finalization");
+        phase.setAccessible(true);
+        require(phase.get(screen) == null, "finalization began before prewarm completed");
+        var enter = GameWindow.class.getDeclaredMethod("enter");
+        enter.setAccessible(true);
+        try {
+            // Simulate an initialized renderer that never acknowledges a frame. No native display is opened.
+            initialized.setBoolean(null, true);
+            long started = System.nanoTime();
+            enter.invoke(null);
+            long waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            require(phase.get(screen) != null, "transformed enter did not start finalization");
+            require(waited >= 350 && waited < 3000, "finalization wait was not bounded: " + waited);
+        } finally {
+            initialized.setBoolean(null, false);
+            ClientStartupScreen.finish(new IllegalStateException("fixture cleanup"));
+        }
+        require(active.get(null) == null, "failed startup retained its screen state");
     }
 
     private static String text(Element root, String name) { return root.getElementsByTagName(name).item(0).getTextContent(); }

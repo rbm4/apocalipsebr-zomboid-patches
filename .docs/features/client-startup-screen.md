@@ -55,6 +55,19 @@ the text or require a full-window texture. The render thread releases the
 texture at handoff or cancellation. The artificial delay
 ends early when the window reports a close request or the thread is interrupted.
 
+The entry to `GameWindow.enter()` starts a 350 ms crossfade from the spinner,
+headline, and status to a centered static `Iniciando...` message. This boundary
+follows the successful return of `GameWindow.init()`, including the optional
+[animation XML prewarm](client-asset-prewarm.md), and precedes the final texture
+pack, model, tile depth, and game-boot initialization. The game thread gives
+the render thread up to 900 ms to complete and present the transition; the
+wait ends on acknowledgement, cancellation, interruption, or timeout. Both
+display paths acknowledge the completed transition after their buffer swap.
+The message stays visible even during render queue stalls if the final frame
+was presented, and its texture is reused until resize or handoff. The normal
+650 ms overlay fade still starts on the first frame after startup readiness.
+The startup screen does not change the prewarm caches or multiplayer reloads.
+
 The focused Maven package run passed eight startup, logo, and Lua preparation
 tests. The startup test transforms the original 42.23.0-RC1 classes and
 verifies startup, Lua status, and both display calls. The original JAR SHA-256
@@ -80,3 +93,9 @@ and the opaque intermediate-frame decision without opening a window.
 The production mod-set visual check
 should cover the period between `UI_Loading_ModelsAnimations` and
 `UI_Loading_OnGameBoot` with the real client.
+
+The static-message transition passed 12 focused startup, prewarm, and menu
+tests on the original archive, including the transformed `GameWindow.init()`
+and `enter()` calls with prewarm enabled and disabled, the bounded wait without
+a renderer, and failure cleanup. The graphical transition and its exact timing
+relative to render stalls in the production client remain to be checked.
