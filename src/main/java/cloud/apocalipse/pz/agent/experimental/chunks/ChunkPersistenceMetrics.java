@@ -36,6 +36,7 @@ public final class ChunkPersistenceMetrics {
     static final Counter DOWNLOAD_BATCH_KEYS = new Counter();
     static final Counter DOWNLOAD_NATIVE_BATCH_KEYS = new Counter();
     static final Counter DOWNLOAD_BATCH_FAILURES = new Counter();
+    static final Counter DOWNLOAD_INDEX_SKIPS = new Counter();
     static final Timing LOAD_RETURN = new Timing();
     static final Timing SAVE_BORROW = new Timing();
     static final Timing SAVE_RETURN = new Timing();
@@ -117,6 +118,7 @@ public final class ChunkPersistenceMetrics {
             + DOWNLOAD_NATIVE_BATCH_QUERY.fields("chunkDownloadNativeBatchQuery")
             + "; chunkDownloadNativeBatchKeys=" + DOWNLOAD_NATIVE_BATCH_KEYS.sum()
             + "; chunkDownloadBatchFailures=" + DOWNLOAD_BATCH_FAILURES.sum()
+            + "; chunkDownloadIndexSkips=" + DOWNLOAD_INDEX_SKIPS.sum()
             + SAVE_BORROW.fields("chunkSaveBorrow") + SAVE_RETURN.fields("chunkSaveLeaseReturn")
             + "; chunkSaveMaxWritesPerLease=" + ChunkSaveConnection.maxWritesPerLease()
             + SAVE_UPSERT.fields("chunkSaveUpsert")

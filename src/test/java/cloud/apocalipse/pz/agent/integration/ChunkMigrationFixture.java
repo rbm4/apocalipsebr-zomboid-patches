@@ -64,8 +64,9 @@ public final class ChunkMigrationFixture {
                     && metric(line, "chunkLoadFallbackQueryCount") == 0
                     && metric(line, "chunkDownloadBatchQueryCount") == 30
                     && metric(line, "chunkDownloadBatchKeys") == 240
-                    && metric(line, "chunkDownloadNativeBatchQueryCount") == 2
-                    && metric(line, "chunkDownloadNativeBatchKeys") == 17
+                    && metric(line, "chunkDownloadNativeBatchQueryCount") == 1
+                    && metric(line, "chunkDownloadNativeBatchKeys") == 16
+                    && metric(line, "chunkDownloadIndexSkips") == 1
                     && metric(line, "chunkDownloadNativeQueryCount") == 0
                     && metric(line, "chunkDownloadBatchFailures") == 0
                     && metric(line, "chunkDownloadCombinedQueryCount") == 0

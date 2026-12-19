@@ -73,12 +73,22 @@ storage key and requires no rewrite of the chunk rows.
   coordinate again on invalidation, query failure, or budget overflow.
   An unavailable or incomplete index, a failed commit with uncertain
   outcome, or an index over one million cells restores individual database
-  reads. The index assumes exclusive chunk writes for the active dataset.
+  reads. A dedicated worker attempts to rebuild an unavailable index every
+  30 seconds. Recovery takes a fresh SQL snapshot after a transaction barrier
+  on the chunk and square-mutation tables, with a one-second lock timeout.
+  Readers continue through the ordinary SQL path during the rebuild. Confirmed
+  checkpoint commits during the rebuild are merged into the new index before
+  publication; a further uncertain commit discards that rebuild. A confirmed
+  capacity overflow stops rebuild attempts until restart. The index
+  assumes exclusive chunk writes for the active dataset.
   Imports from another process require a restart to rebuild it.
 - Both loaded and unloaded native save tasks still serialize the chunk. The
   save worker hands off detached bytes and square offsets before the native
   task completes. The loader can use a pending copy until commit. Snapshots
-  of the same coordinate persist in submission order.
+  of the same coordinate persist in submission order. The native queue keeps
+  a coordinate index of its latest queued or active chunk tasks, maintained
+  under the vanilla task lock. Pending lookups use that index, then the
+  detached pending-copy lookup, preserving the newest native task's precedence.
 - Virtual threads borrow shared-pool leases and transact across up to 16
   chunks or 8 MiB at a time. Oversized payloads run in their own transaction.
   The writer count is one quarter of the configured pool size, rounded down
@@ -88,7 +98,11 @@ storage key and requires no rewrite of the chunk rows.
   individually. The native save worker drains detached work before exiting.
 - The native map-download worker accepts a database hit through its existing
   buffer branch when an in-memory request buffer is absent. Misses continue
-  through the original fallback. The async reply lane preserves all four
+  through the original fallback. Both array and large-area requests consult
+  the committed coordinate index before querying PostgreSQL, and filter known
+  absent coordinates out of batch windows. Prepared native buffers retain
+  precedence, and an in-flight checkpoint keeps its coordinate eligible for
+  a database read until publication. The async reply lane preserves all four
   native chunk result values and uses the vanilla enum encoding. The 42.23
   original-JAR preflight checks the PostgreSQL download and buffer-release
   hooks. PostgreSQL-backed delivery to a connected 42.23 client still needs
@@ -137,7 +151,9 @@ cell with database reads. It also reports `chunkLoadIndexWarm*`,
 `chunkLoadIndexSkips`, and `chunkLoadBatch*` for warming, avoided misses,
 batch size, and invalidations. `chunkLoadReadCount` counts loader decisions,
 including skips. The SQL statement totals are the batch and combined query
-counters. Query time is
+counters. `chunkLoadIndexWarmCount` includes recovery attempts and
+`chunkDownloadIndexSkips` counts requests that avoided SQL using confirmed
+chunk absence. Query time is
 measured at the JDBC call and includes transport and result receipt.
 `Assembly` covers consuming the square result and rebuilding bytes. The
 load total also includes statement cleanup.
@@ -182,6 +198,20 @@ The 64-row replay timings cover a different query shape and exclude save
 commits and native codecs.
 
 ## Validation
+
+On Windows with JDK 25 and the original 42.23.0-RC1 archive (SHA-256
+`88987df1947615122ef2e565f16ea61ad8c090e32107efed7511416ca45e436f`),
+`mvn package -Dtest=PostgresChunkHookTest -Dmaven.jar.forceCreation=true`
+passed all five tests. The original-JAR fixture executes the transformed
+`SaveChunkThread.addTask`, `takeTask`, `finishTask`, and
+`getPendingChunkData` paths for duplicate coordinates, unloaded tasks,
+request reuse and non-chunk tasks. It also exercises both transformed
+download worker commands against missing coordinates, including the native
+array requeue, with no database borrows. Index tests cover commit merging
+and rejection of a rebuild invalidated by an uncertain commit. The same
+fixture passed with the shaded agent and JVM bytecode verification enabled.
+A real PostgreSQL recovery after an interrupted commit and a matched
+post-wipe multiplayer workload remain runtime validation work.
 
 The [live storage comparison](../validation/server-integration.md#live-chunk-storage-ab-benchmark)
 runs matched disk and PostgreSQL arms for generation, migration, and

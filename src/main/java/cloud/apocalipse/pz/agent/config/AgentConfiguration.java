@@ -131,6 +131,9 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
         return Boolean.parseBoolean(systemProperty(ROOM_ID_VALIDATION_OPTIMIZATION, "false"));
     }
 
+    /** Missing building region assignment hotfix. Disable with {@code -Dapocbr.hotfixes.buildingRegionDiscard.enabled=false}. Defaults on. */
+    public static final String BUILDING_REGION_DISCARD_HOTFIX = "apocbr.hotfixes.buildingRegionDiscard.enabled";
+
     /** Opt-in local building reconciliation indexes. Enable with {@code -Dapocbr.optimization.clientBuildingReconciliation.enabled=true}. */
     public static final String CLIENT_BUILDING_RECONCILIATION_OPTIMIZATION =
         "apocbr.optimization.clientBuildingReconciliation.enabled";

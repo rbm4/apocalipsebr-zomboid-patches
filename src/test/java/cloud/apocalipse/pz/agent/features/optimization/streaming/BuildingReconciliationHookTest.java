@@ -28,7 +28,7 @@ class BuildingReconciliationHookTest {
     @TempDir Path directory;
 
     @ParameterizedTest
-    @ValueSource(strings = {"default", "false", "true"})
+    @ValueSource(strings = {"default", "false", "true", "hotfix-disabled", "optimization-only"})
     void executesOriginalLocalReconciliation(String setting) throws Exception {
         String main = BuildingReconciliationOriginalMain.class.getName();
         String classFile = main.replace('.', '/') + ".class";
@@ -57,11 +57,14 @@ class BuildingReconciliationHookTest {
         var command = new ArrayList<>(List.of(
             Path.of(System.getProperty("java.home"), "bin", "java").toString(),
             "-Xverify:all", "-javaagent:" + agent, "-Dapocbr.postgres.enabled=false", "-Dapocbr.lua.enabled=false"));
+        boolean optimize = setting.equals("true") || setting.equals("optimization-only");
+        boolean hotfix = !setting.equals("hotfix-disabled") && !setting.equals("optimization-only");
         if (!setting.equals("default")) {
-            command.add("-D" + AgentConfiguration.CLIENT_BUILDING_RECONCILIATION_OPTIMIZATION + "=" + setting);
+            command.add("-D" + AgentConfiguration.CLIENT_BUILDING_RECONCILIATION_OPTIMIZATION + "=" + optimize);
+            command.add("-D" + AgentConfiguration.BUILDING_REGION_DISCARD_HOTFIX + "=" + hotfix);
         }
         command.addAll(List.of("-cp", fixture + File.pathSeparator + dependencies,
-            main, original.toString(), setting));
+            main, original.toString(), Boolean.toString(optimize), Boolean.toString(hotfix)));
         Path log = directory.resolve("run.log");
         var child = new ProcessBuilder(command).directory(directory.toFile())
             .redirectErrorStream(true).redirectOutput(log.toFile()).start();

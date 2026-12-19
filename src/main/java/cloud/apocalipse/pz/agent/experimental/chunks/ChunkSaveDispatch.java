@@ -87,6 +87,10 @@ public final class ChunkSaveDispatch {
 
     public static boolean hasPending() { return !pending.isEmpty(); }
 
+    static boolean hasPending(int wx, int wy) {
+        return pending.containsKey(ChunkPresence.key(wx, wy));
+    }
+
     private void makeRoom() {
         inFlight.removeIf(CompletableFuture::isDone);
         if (inFlight.size() >= concurrency) inFlight.removeFirst().join();

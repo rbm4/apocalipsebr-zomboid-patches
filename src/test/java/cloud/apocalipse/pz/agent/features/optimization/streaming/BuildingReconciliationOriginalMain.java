@@ -2,6 +2,7 @@ package cloud.apocalipse.pz.agent.features.optimization.streaming;
 
 import gnu.trove.set.hash.TLongHashSet;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,10 +14,15 @@ import java.util.Map;
 import zombie.characters.IsoGameCharacter.Location;
 import zombie.iso.BuildingDef;
 import zombie.iso.IsoChunk;
+import zombie.iso.IsoMetaCell;
+import zombie.iso.IsoMetaGrid;
+import zombie.iso.IsoWorld;
+import zombie.iso.RoomDef;
 import zombie.iso.WorldReuserThread;
 import zombie.iso.areas.isoregion.IsoRegions;
 import zombie.iso.areas.isoregion.data.DataRoot;
 import zombie.iso.areas.isoregion.metagrid.WorldRegionToMetaGrid;
+import zombie.iso.areas.isoregion.metagrid.Pools;
 import zombie.iso.areas.isoregion.regions.IsoRegionManager;
 import zombie.iso.areas.isoregion.regions.IsoWorldRegion;
 
@@ -39,7 +45,58 @@ final class BuildingReconciliationOriginalMain {
         checkTraversal(reconciler, enabled);
         checkMembership(reconciler, processed);
         checkDirtyChunks(reconciler, root, dirty, processed);
+        checkDiscard(reconciler, processed, args.length < 3 || Boolean.parseBoolean(args[2]));
         System.out.println("ORIGINAL_BUILDING_RECONCILIATION_PASS");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void checkDiscard(WorldRegionToMetaGrid reconciler, Collection<?> processed, boolean hotfix)
+            throws Exception {
+        var assignments = (Map<BuildingDef, ArrayList<IsoWorldRegion>>)
+            field(WorldRegionToMetaGrid.class, "buildingToRegions").get(reconciler);
+        var discard = method("discardBuilding", BuildingDef.class, boolean.class);
+        var tracked = new BuildingDef(true);
+        var region = region(true, 2);
+        region.setBuildingDef(tracked);
+        assignments.put(tracked, new ArrayList<>(List.of(region)));
+        discard.invoke(reconciler, tracked, true);
+        check(region.getBuildingDef() == null && !assignments.containsKey(tracked) && !processed.contains(region),
+            "tracked discard did not disassociate the region");
+
+        // The editor can publish a user-defined building without a reconciliation map entry.
+        IsoMetaGrid grid = (IsoMetaGrid) IsoWorld.class.getMethod("getMetaGrid").invoke(IsoWorld.instance);
+        grid.minX = grid.minY = grid.maxX = grid.maxY = 0;
+        field(IsoMetaGrid.class, "width").setInt(grid, 1);
+        field(IsoMetaGrid.class, "height").setInt(grid, 1);
+        var cell = new IsoMetaCell(0, 0);
+        field(IsoMetaGrid.class, "grid").set(grid, new IsoMetaCell[][] {{cell}});
+        var untracked = new BuildingDef(true);
+        untracked.x = untracked.y = 1;
+        untracked.x2 = untracked.y2 = 2;
+        var room = new RoomDef();
+        room.building = untracked;
+        untracked.getRooms().add(room);
+        cell.buildings.add(untracked);
+        cell.buildingByMetaId.put(untracked.metaId, untracked);
+        cell.roomList.add(room);
+        cell.rooms.put(room.id, room);
+        var remove = method("removeUserDefinedBuildingsFromCell", int.class, int.class);
+        try {
+            check((int) remove.invoke(reconciler, 0, 0) == 1, "building removal count changed");
+            check(hotfix, "vanilla missing assignment unexpectedly succeeded");
+        } catch (InvocationTargetException failure) {
+            check(!hotfix && failure.getCause() instanceof NullPointerException,
+                "unexpected discard failure: " + failure.getCause());
+            return;
+        }
+        check(cell.buildings.isEmpty() && cell.buildingByMetaId.isEmpty() && cell.roomList.isEmpty()
+            && cell.rooms.isEmpty(), "building or room still published");
+        check(untracked.getRooms().isEmpty() && room.building == null && !assignments.containsKey(untracked),
+            "vanilla room cleanup did not finish");
+        check(Pools.buildingDef.alloc() == tracked && Pools.buildingDef.alloc() == untracked,
+            "discarded buildings were not returned to the pool");
+        check(Pools.roomDef.alloc() == room, "discarded room was not returned to the pool");
+        check((int) remove.invoke(reconciler, 0, 0) == 0, "building was removed twice");
     }
 
     private static void checkTraversal(WorldRegionToMetaGrid reconciler, boolean enabled) throws Exception {

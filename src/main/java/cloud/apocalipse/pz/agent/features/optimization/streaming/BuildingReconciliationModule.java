@@ -7,6 +7,7 @@ import cloud.apocalipse.pz.agent.features.optimization.OptimizationVisitor;
 import gnu.trove.set.hash.TLongHashSet;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -23,6 +24,7 @@ import net.bytebuddy.jar.asm.FieldVisitor;
 import net.bytebuddy.jar.asm.MethodVisitor;
 import net.bytebuddy.pool.TypePool;
 import zombie.core.math.PZMath;
+import zombie.iso.BuildingDef;
 import zombie.iso.IsoChunk;
 import zombie.iso.areas.isoregion.regions.IsoWorldRegion;
 
@@ -45,32 +47,78 @@ public final class BuildingReconciliationModule implements AgentModule {
     private static final String CONNECTED = "getConnectedRegions";
     private static final String MARK = "markChunkDirty";
     private static final String QUERY = "chunkIsDirty";
+    private static final String DISCARD = "discardBuilding";
 
     @Override public String name() { return "client-building-reconciliation"; }
 
     @Override
     public String disabledReason() {
-        return AgentConfiguration.clientBuildingReconciliationOptimizationEnabled() ? null
-            : "Enable with -D" + AgentConfiguration.CLIENT_BUILDING_RECONCILIATION_OPTIMIZATION + "=true";
+        return AgentConfiguration.clientBuildingReconciliationOptimizationEnabled() || discardHotfixEnabled() ? null
+            : "Building reconciliation optimization and discard hotfix are disabled";
     }
 
     @Override
     public List<HookCheck> hookChecks() {
         String helper = getClass().getName();
-        return List.of(
+        var checks = new ArrayList<HookCheck>();
+        if (discardHotfixEnabled() || disabledReason() != null) {
+            checks.add(new HookCheck("building-region-discard", TARGET, DISCARD, helper, "regionsForDiscard", false));
+        }
+        if (AgentConfiguration.clientBuildingReconciliationOptimizationEnabled() || disabledReason() != null) checks.addAll(List.of(
             new HookCheck("building-region-set", TARGET, "<init>", helper, "newRegionSet", false),
             new HookCheck("building-dirty-set", TARGET, "<init>", helper, "newDirtySet", false),
             new HookCheck("building-dirty-reset", TARGET, PROCESS, helper, "clearDirtyChunks", false),
             new HookCheck("building-connected-regions", TARGET, CONNECTED, helper, "collectConnectedRegions", false),
             new HookCheck("building-dirty-mark", TARGET, MARK, helper, "markDirtyChunk", false),
-            new HookCheck("building-dirty-query", TARGET, QUERY, helper, "isDirtyChunk", false));
+            new HookCheck("building-dirty-query", TARGET, QUERY, helper, "isDirtyChunk", false)));
+        return List.copyOf(checks);
     }
 
     @Override
     public AgentBuilder configure(AgentBuilder builder) {
         if (disabledReason() != null) return builder;
+        boolean optimize = AgentConfiguration.clientBuildingReconciliationOptimizationEnabled();
+        boolean fixDiscard = discardHotfixEnabled();
         return builder.type(named(TARGET)).and((type, loader, module, redefining, domain) -> redefining == null)
-            .transform((dynamic, type, loader, module, domain) -> dynamic.visit(new ReconciliationVisitor()));
+            .transform((dynamic, type, loader, module, domain) -> {
+                if (optimize) dynamic = dynamic.visit(new ReconciliationVisitor());
+                if (fixDiscard) dynamic = dynamic.visit(OptimizationVisitor.method(DISCARD,
+                    "(Lzombie/iso/BuildingDef;Z)V", DiscardLookup::new));
+                return dynamic;
+            });
+    }
+
+    private static boolean discardHotfixEnabled() {
+        return AgentConfiguration.optimizationEnabled(AgentConfiguration.BUILDING_REGION_DISCARD_HOTFIX);
+    }
+
+    public static ArrayList<IsoWorldRegion> regionsForDiscard(
+            HashMap<BuildingDef, ArrayList<IsoWorldRegion>> assignments, BuildingDef building) {
+        // Buildings loaded by the room editor can predate the region reconciliation map.
+        // An empty working list lets vanilla finish unregistering and releasing them.
+        ArrayList<IsoWorldRegion> regions = assignments.get(building);
+        return regions == null ? new ArrayList<>() : regions;
+    }
+
+    private static final class DiscardLookup extends MethodVisitor {
+        private int lookups;
+
+        private DiscardLookup(MethodVisitor downstream) { super(ASM9, downstream); }
+
+        @Override public void visitMethodInsn(int opcode, String owner, String name, String desc, boolean itf) {
+            if (opcode == INVOKEVIRTUAL && owner.equals("java/util/HashMap") && name.equals("get")
+                    && desc.equals("(Ljava/lang/Object;)Ljava/lang/Object;")) {
+                lookups++;
+                helper(mv, "regionsForDiscard", "(Ljava/util/HashMap;Lzombie/iso/BuildingDef;)Ljava/util/ArrayList;");
+            } else {
+                super.visitMethodInsn(opcode, owner, name, desc, itf);
+            }
+        }
+
+        @Override public void visitEnd() {
+            OptimizationVisitor.requireMatches("building discard region lookup", lookups, 1);
+            super.visitEnd();
+        }
     }
 
     public static LinkedHashSet<IsoWorldRegion> newRegionSet() { return new LinkedHashSet<>(); }

@@ -11,6 +11,7 @@ import java.util.List;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.dynamic.DynamicType;
+import net.bytebuddy.implementation.bytecode.assign.Assigner;
 import net.bytebuddy.jar.asm.MethodVisitor;
 import net.bytebuddy.jar.asm.Opcodes;
 import static net.bytebuddy.matcher.ElementMatchers.*;
@@ -26,6 +27,7 @@ public final class PostgresChunksModule implements AgentModule {
     private static final String REQUEST = "zombie/network/ClientChunkRequest";
     private static final String CHUNK_REQUEST = "L" + REQUEST + "$Chunk;";
     private static final String SAVE_TASK = "L" + SERVER_LOADER.replace('.', '/') + "$SaveTask;";
+    private static final String CHUNK_SAVE_TASK = "L" + SERVER_LOADER.replace('.', '/') + "$ChunkSaveTask;";
     private static final String BUFFER = "Ljava/nio/ByteBuffer;";
     private static final String BLOCKING_QUEUE = "java/util/concurrent/LinkedBlockingQueue";
     private static final String LOAD = "(II" + BUFFER + ")Z";
@@ -70,6 +72,10 @@ public final class PostgresChunksModule implements AgentModule {
             new HookCheck("save-batch-start", SAVE_WORKER, "run", ChunkSaveDispatch.class.getName(), "begin", false),
             new HookCheck("save-batch-drain", SAVE_WORKER, "run", ChunkSaveDispatch.class.getName(), "finish", false),
             new HookCheck("save-batch-dispatch", SAVE_WORKER, "takeTask", ChunkSaveDispatch.class.getName(), "beforeTake", false),
+            new HookCheck("pending-task-add", SAVE_WORKER, "addTask", ChunkPendingTasks.class.getName(), "add", false),
+            new HookCheck("pending-task-finish", SAVE_WORKER, "finishTask", ChunkPendingTasks.class.getName(), "finish", false),
+            new HookCheck("pending-task-lookup", SAVE_WORKER, "findPendingChunkTask", ChunkPendingTasks.class.getName(), "find", false),
+            new HookCheck("pending-task-clear", SAVE_WORKER, "run", ChunkPendingTasks.class.getName(), "clear", false),
             new HookCheck("pending-detached-save", SAVE_WORKER, "getPendingChunkData", ChunkSaveDispatch.class.getName(), "pendingCopy", false),
             new HookCheck("pending-save-metrics", SAVE_WORKER, "getPendingChunkData", metrics, "pendingCopy", false),
             new HookCheck("save-worker", SERVER_LOADER, "writeChunk", helper, "writeChunk", false),
@@ -88,7 +94,7 @@ public final class PostgresChunksModule implements AgentModule {
             .transform((dynamic, type, loader, module, domain) -> transform(type.getName(), dynamic)) : builder;
     }
 
-    private static DynamicType.Builder<?> transform(String target, DynamicType.Builder<?> builder) {
+    static DynamicType.Builder<?> transform(String target, DynamicType.Builder<?> builder) {
         return switch (target) {
             case SERVER_LOADER -> builder.visit(Advice.to(Write.class).on(
                 named("writeChunk").and(hasDescriptor("(" + CHUNK_REQUEST + ")V"))));
@@ -96,6 +102,9 @@ public final class PostgresChunksModule implements AgentModule {
                 .visit(Advice.to(LoadQueue.class).on(named("run").and(hasDescriptor("()V"))));
             case SAVE_WORKER -> builder.visit(Advice.to(SaveQueue.class).on(named("run").and(hasDescriptor("()V"))))
                 .visit(Advice.to(SaveTake.class).on(named("takeTask").and(hasDescriptor("()" + SAVE_TASK))))
+                .visit(OptimizationVisitor.method("addTask", "(" + SAVE_TASK + ")V", PendingTaskAdd::new))
+                .visit(OptimizationVisitor.method("finishTask", "()V", PendingTaskFinish::new))
+                .visit(Advice.to(PendingTaskLookup.class).on(named("findPendingChunkTask").and(hasDescriptor("(II)" + CHUNK_SAVE_TASK))))
                 .visit(Advice.to(PendingCopy.class).on(named("getPendingChunkData").and(hasDescriptor("(II)" + BUFFER))));
             case DOWNLOAD_SERVER -> builder.visit(OptimizationVisitor.method("update", "()V", SnapshotSelection::new));
             case DOWNLOAD_WORKER -> builder
@@ -140,7 +149,14 @@ public final class PostgresChunksModule implements AgentModule {
         }
 
         @Advice.OnMethodExit(onThrowable = Throwable.class)
-        public static void exit() { ChunkSaveDispatch.finish(); }
+        public static void exit(@Advice.FieldValue("toThread") java.util.concurrent.LinkedBlockingQueue<?> queue,
+                                @Advice.FieldValue("taskLock") Object taskLock) {
+            try {
+                ChunkSaveDispatch.finish();
+            } finally {
+                ChunkPendingTasks.clear(queue, taskLock);
+            }
+        }
     }
 
     public static class SaveTake {
@@ -159,6 +175,77 @@ public final class PostgresChunksModule implements AgentModule {
                                 @Advice.Return(readOnly = false) java.nio.ByteBuffer bytes) {
             if (bytes == null) bytes = ChunkSaveDispatch.pendingCopy(x, y);
             ChunkPersistenceMetrics.pendingCopy(started, bytes != null);
+        }
+    }
+
+    public static class PendingTaskLookup {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.FieldValue("toThread") java.util.concurrent.LinkedBlockingQueue<?> queue,
+                                    @Advice.FieldValue("taskLock") Object taskLock,
+                                    @Advice.Argument(0) int x, @Advice.Argument(1) int y,
+                                    @Advice.Local("pending") Object pending) {
+            pending = ChunkPendingTasks.find(queue, taskLock, x, y);
+            return true;
+        }
+
+        @Advice.OnMethodExit
+        public static void exit(@Advice.Local("pending") Object pending,
+                                @Advice.Return(readOnly = false, typing = Assigner.Typing.DYNAMIC) Object result) {
+            result = pending;
+        }
+    }
+
+    private static final class PendingTaskAdd extends MethodVisitor {
+        private int sites;
+        PendingTaskAdd(MethodVisitor downstream) { super(Opcodes.ASM9, downstream); }
+
+        @Override public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean itf) {
+            if (opcode == Opcodes.INVOKEVIRTUAL && owner.equals(BLOCKING_QUEUE) && name.equals("add")
+                    && descriptor.equals("(Ljava/lang/Object;)Z")) {
+                sites++;
+                mv.visitVarInsn(Opcodes.ALOAD, 1);
+                mv.visitTypeInsn(Opcodes.INSTANCEOF, CHUNK_SAVE_TASK.substring(1, CHUNK_SAVE_TASK.length() - 1));
+                String task = SAVE_TASK.substring(1, SAVE_TASK.length() - 1);
+                mv.visitVarInsn(Opcodes.ALOAD, 1);
+                mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, task, "wx", "()I", true);
+                mv.visitVarInsn(Opcodes.ALOAD, 1);
+                mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, task, "wy", "()I", true);
+                OptimizationVisitor.callStatic(mv, ChunkPendingTasks.class, "add",
+                    "(L" + BLOCKING_QUEUE + ";Ljava/lang/Object;ZII)Z");
+            } else super.visitMethodInsn(opcode, owner, name, descriptor, itf);
+        }
+
+        @Override public void visitMaxs(int maxStack, int maxLocals) { super.visitMaxs(maxStack + 3, maxLocals); }
+
+        @Override public void visitEnd() {
+            OptimizationVisitor.requireMatches("native pending-task enqueue", sites, 1);
+            super.visitEnd();
+        }
+    }
+
+    private static final class PendingTaskFinish extends MethodVisitor {
+        private int sites;
+        PendingTaskFinish(MethodVisitor downstream) { super(Opcodes.ASM9, downstream); }
+
+        @Override public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
+            if (opcode == Opcodes.PUTFIELD && owner.equals(SAVE_WORKER.replace('.', '/'))
+                    && name.equals("currentTask") && descriptor.equals(SAVE_TASK)) {
+                sites++;
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                mv.visitFieldInsn(Opcodes.GETFIELD, owner, "toThread", "L" + BLOCKING_QUEUE + ";");
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                mv.visitFieldInsn(Opcodes.GETFIELD, owner, "currentTask", SAVE_TASK);
+                OptimizationVisitor.callStatic(mv, ChunkPendingTasks.class, "finish",
+                    "(L" + BLOCKING_QUEUE + ";Ljava/lang/Object;)V");
+            }
+            super.visitFieldInsn(opcode, owner, name, descriptor);
+        }
+
+        @Override public void visitMaxs(int maxStack, int maxLocals) { super.visitMaxs(maxStack + 2, maxLocals); }
+
+        @Override public void visitEnd() {
+            OptimizationVisitor.requireMatches("native pending-task completion", sites, 1);
+            super.visitEnd();
         }
     }
 

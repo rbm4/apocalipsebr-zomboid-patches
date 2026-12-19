@@ -69,6 +69,11 @@ final class ChunkSingleReadChecks {
                 """, dataset, WX, WY, original);
             try {
                 assertNative(read.invoke(null, connection, dataset, WX, WY, stages), original);
+                // The fixture inserts outside the native writer, so publish its confirmed membership.
+                var presence = Class.forName("cloud.apocalipse.pz.agent.experimental.chunks.ChunkPresence");
+                var checkpoint = presence.getDeclaredMethod("checkpointCommitted", int.class, int.class);
+                checkpoint.setAccessible(true);
+                checkpoint.invoke(null, WX, WY);
                 verifyNativeBatch(original);
                 mutate("""
                     INSERT INTO apocbr_world.chunk_square_baselines(dataset, wx, wy, revision, prefix, suffix, captured_order)

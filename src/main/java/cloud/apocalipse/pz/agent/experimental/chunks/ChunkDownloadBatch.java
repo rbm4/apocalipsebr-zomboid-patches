@@ -29,6 +29,10 @@ final class ChunkDownloadBatch {
     }
 
     static ByteBuffer take(String dataset, ClientChunkRequest.Chunk request) {
+        if (knownAbsent(request)) {
+            ChunkPersistenceMetrics.DOWNLOAD_INDEX_SKIPS.increment();
+            return null;
+        }
         var current = CURRENT.get();
         if (current.batch == null) return ChunkReadBatch.SINGLE;
         return current.readFor(dataset, request);
@@ -44,12 +48,14 @@ final class ChunkDownloadBatch {
             }
         }
         var chunks = batch.chunks;
-        while (cursor < chunks.size() && chunks.get(cursor) != request) cursor++;
-        if (cursor == chunks.size()) return ChunkReadBatch.SINGLE;
+        int start = cursor;
+        while (start < chunks.size() && chunks.get(start) != request) start++;
+        if (start == chunks.size()) return ChunkReadBatch.SINGLE;
+        cursor = start;
         clear();
         while (cursor < chunks.size() && reads.count < ChunkReadBatch.MAX_REQUESTS) {
             var candidate = chunks.get(cursor++);
-            if (candidate.bb == null) {
+            if (candidate.bb == null && (candidate == request || !knownAbsent(candidate))) {
                 targets[reads.count] = candidate;
                 reads.add(candidate.wx, candidate.wy);
             }
@@ -59,6 +65,11 @@ final class ChunkDownloadBatch {
         targets[0] = null;
         reads.payloads[0] = null;
         return payload;
+    }
+
+    private static boolean knownAbsent(ClientChunkRequest.Chunk request) {
+        // A detached checkpoint may have committed just before its presence bit is published.
+        return !ChunkSaveDispatch.hasPending(request.wx, request.wy) && ChunkPresence.absent(request.wx, request.wy);
     }
 
     private void fetch(String dataset) {
