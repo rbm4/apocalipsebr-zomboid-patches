@@ -28,8 +28,8 @@ public final class ChunkMigrationFixture {
     private static final String EXISTING_DATASET = "existing-integration-map";
     private static final String OTHER_DATASET = "other-integration-map";
     private static final String MAP = "cache/Saves/Multiplayer/agent-integration/map";
-    // Seven committed scratch checkpoints and two identical checkpoints that skip SQL.
-    private static final int SCRATCH_SUCCESSFUL_SAVES = 9;
+    // Nine committed scratch checkpoints (including two repairs) and two identical checkpoints that skip SQL.
+    private static final int SCRATCH_SUCCESSFUL_SAVES = 11;
 
     private ChunkMigrationFixture() {
     }

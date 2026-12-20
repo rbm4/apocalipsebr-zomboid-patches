@@ -96,8 +96,8 @@ class PlayerJournalTest {
             assertTrue(PlayerJournal.readable(operation.playerKey())); assertEquals(Set.of(id), jdbc.receipts);
             assertEquals(1, jdbc.writes.get(), "receipt must suppress the retry after a committed-but-unacknowledged transaction");
         } finally { PlayerJournal.shutdown(); PostgresRuntime.shutdown(); }
-        assertEquals(Boolean.getBoolean(AgentConfiguration.POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY), reports.get() > 0,
-            "the journal evaluates the verbose metrics supplier only when opted in");
+        assertEquals(Boolean.parseBoolean(System.getProperty(AgentConfiguration.POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY, "true")),
+            reports.get() > 0, "the journal evaluates the verbose metrics supplier when diagnostics are enabled");
     }
 
     @Test void legacyEquipmentKeyKeepsHeadAndSuccessorUntilRetrySucceeds() throws Exception {

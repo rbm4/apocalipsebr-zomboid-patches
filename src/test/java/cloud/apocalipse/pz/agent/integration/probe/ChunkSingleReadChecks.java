@@ -14,6 +14,7 @@ import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -85,6 +86,7 @@ final class ChunkSingleReadChecks {
                     SELECT dataset, ?, ?, slot, payload
                       FROM apocbr_world.chunk_square_base_records WHERE dataset = ? AND wx = ? AND wy = ?
                     """, WX, WY, dataset, sourceX, sourceY);
+                verifyColdBaselineRepair(connection, dataset, original, prefixBytes, suffixBytes, read, stages);
                 mutate("""
                     UPDATE apocbr_world.chunk_square_baselines SET prefix = set_byte(prefix, 4, 251)
                     WHERE dataset = ? AND wx = ? AND wy = ?
@@ -116,11 +118,30 @@ final class ChunkSingleReadChecks {
                 }
 
                 mutate("""
+                    DELETE FROM apocbr_world.chunk_square_base_records WHERE dataset = ? AND wx = ? AND wy = ?
+                    """, dataset, WX, WY);
+                // Missing baseline records must be detected before applying newer tombstones.
+                // The native checkpoint is still complete and must be returned by the combined statement.
+                assertNative(read.invoke(null, connection, dataset, WX, WY, stages), original);
+                mutate("""
+                    INSERT INTO apocbr_world.chunk_square_base_records(dataset, wx, wy, slot, payload)
+                    SELECT dataset, ?, ?, slot, payload
+                      FROM apocbr_world.chunk_square_base_records WHERE dataset = ? AND wx = ? AND wy = ?
+                    """, WX, WY, dataset, sourceX, sourceY);
+                mutate("""
                     UPDATE apocbr_world.chunk_square_baselines SET prefix = decode('00', 'hex')
                     WHERE dataset = ? AND wx = ? AND wy = ?
                     """, dataset, WX, WY);
                 assertNative(read.invoke(null, connection, dataset, WX, WY, stages), original);
 
+                // A same-length but unsupported header passes the SQL length check and exercises
+                // the revision-aware fallback, unlike the short prefix which is rejected in SQL.
+                mutate("""
+                    UPDATE apocbr_world.chunk_square_baselines b SET prefix = set_byte(src.prefix, 4, 254)
+                    FROM apocbr_world.chunk_square_baselines src
+                    WHERE b.dataset = ? AND b.wx = ? AND b.wy = ?
+                      AND src.dataset = b.dataset AND src.wx = ? AND src.wy = ?
+                    """, dataset, WX, WY, sourceX, sourceY);
                 int[] calls = new int[2];
                 Connection racing = (Connection) Proxy.newProxyInstance(ChunkSingleReadChecks.class.getClassLoader(),
                     new Class<?>[] {Connection.class}, (proxy, method, args) -> {
@@ -143,8 +164,13 @@ final class ChunkSingleReadChecks {
                 var fields = stagesType.getDeclaredMethod("fields");
                 fields.setAccessible(true);
                 String timings = (String) fields.invoke(stages);
-                require(calls[0] == 1 && calls[1] == 1 && timings.contains("fixtureCombinedQueryCount=7;"),
+                require(calls[0] == 1 && calls[1] == 1 && timings.contains("fixtureCombinedQueryCount=10;")
+                        && timings.contains("fixtureIncompleteBaselines=2;"),
                     "Revision change did not retry the combined query: " + timings);
+                mutate("""
+                    UPDATE apocbr_world.chunk_square_baselines SET prefix = decode('00', 'hex')
+                    WHERE dataset = ? AND wx = ? AND wy = ?
+                    """, dataset, WX, WY);
                 verifySaveRollback(connection, dataset, original, replacement);
                 synchronized (IsoChunk.WriteLock) {
                     verifyBaselineReconciliation(connection, dataset, original);
@@ -157,6 +183,56 @@ final class ChunkSingleReadChecks {
                 mutate("DELETE FROM apocbr_world.map_chunks WHERE dataset = ? AND wx = ? AND wy = ?", dataset, WX, WY);
             }
         }
+    }
+
+    private static void verifyColdBaselineRepair(Connection connection, String dataset, byte[] original,
+                                                 int prefixBytes, int suffixBytes, java.lang.reflect.Method read,
+                                                 Object stages) throws Exception {
+        var spans = new ArrayList<Integer>();
+        int column = -1;
+        int position = prefixBytes;
+        try (var query = connection.prepareStatement("""
+                 SELECT slot,octet_length(payload) FROM apocbr_world.chunk_square_base_records
+                 WHERE dataset = ? AND wx = ? AND wy = ? ORDER BY slot
+                 """)) {
+            query.setString(1, dataset);
+            query.setInt(2, WX);
+            query.setInt(3, WY);
+            try (var rows = query.executeQuery()) {
+                while (rows.next()) {
+                    int slot = rows.getInt(1);
+                    int nextColumn = slot / 64;
+                    position += (nextColumn - column) * Long.BYTES;
+                    spans.add(slot);
+                    spans.add(position);
+                    position += rows.getInt(2);
+                    spans.add(position);
+                    column = nextColumn;
+                }
+            }
+        }
+        require(!spans.isEmpty() && position + (63 - column) * Long.BYTES == original.length - suffixBytes,
+            "Source checkpoint does not have a complete native square layout");
+        int[] layout = spans.stream().mapToInt(Integer::intValue).toArray();
+        for (boolean batched : new boolean[] {false, true}) {
+            forgetCheckpoint();
+            mutate("DELETE FROM apocbr_world.chunk_square_base_records WHERE dataset = ? AND wx = ? AND wy = ?",
+                dataset, WX, WY);
+            if (batched) ChunkSaveDispatch.begin();
+            try {
+                saveWithLayout(WX, original, layout, batched ? 2 : 1, prefixBytes, original.length - suffixBytes);
+            } finally {
+                if (batched) ChunkSaveDispatch.finish();
+            }
+            require(squareRows(connection, dataset, 1).size() == layout.length / 3,
+                "Unchanged cold checkpoint did not repair its missing square records");
+            Object result = read.invoke(null, connection, dataset, WX, WY, stages);
+            assertNative(result, original);
+            var reconstructed = result.getClass().getDeclaredMethod("fromSquares");
+            reconstructed.setAccessible(true);
+            require((boolean) reconstructed.invoke(result), "Repaired checkpoint still used native fallback");
+        }
+        forgetCheckpoint();
     }
 
     private static void verifyNativeBatch(byte[] original) throws Exception {
@@ -226,10 +302,10 @@ final class ChunkSingleReadChecks {
 
         saveWithLayout(original, new int[] {0, 1, 2}, 2);
         Object committed = cell.invoke(null, cellKey);
-        require(before == null && committed != null, "The successful retry must populate the coordinate index");
-        var readIndex = presence.getDeclaredMethod("readIndex", String.class);
+        require(committed != null && committed != before, "The successful retry must publish the coordinate index");
+        var readIndex = presence.getDeclaredMethod("readIndex", String.class, boolean.class);
         readIndex.setAccessible(true);
-        var warmed = (Map<?, ?>) readIndex.invoke(null, dataset);
+        var warmed = (Map<?, ?>) readIndex.invoke(null, dataset, false);
         require(committed.equals(warmed.get(cellKey)), "Startup scan disagreed with commit publication for signed coordinates");
         var squareCommitted = presence.getDeclaredMethod("squareCommitted", int.class, int.class);
         squareCommitted.setAccessible(true);
@@ -423,6 +499,11 @@ final class ChunkSingleReadChecks {
     }
 
     private static void saveWithLayout(int x, byte[] bytes, int[] spans, long order) throws Exception {
+        saveWithLayout(x, bytes, spans, order, 1, bytes.length - 1);
+    }
+
+    private static void saveWithLayout(int x, byte[] bytes, int[] spans, long order,
+                                       int prefixEnd, int suffixStart) throws Exception {
         var request = new ClientChunkRequest.Chunk();
         request.wx = x;
         request.wy = WY;
@@ -436,7 +517,7 @@ final class ChunkSingleReadChecks {
         var layoutType = Class.forName(squares.getName() + "$Layout");
         var layout = layoutType.getDeclaredConstructor(int.class, int.class, int[].class, long.class, publicationType);
         layout.setAccessible(true);
-        Object fixture = layout.newInstance(1, bytes.length - 1, spans, order, null);
+        Object fixture = layout.newInstance(prefixEnd, suffixStart, spans, order, null);
         @SuppressWarnings("unchecked")
         var layouts = (Map<Object, Object>) layoutsField.get(null);
         var slots = (Semaphore) slotsField.get(null);

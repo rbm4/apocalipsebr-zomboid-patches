@@ -142,13 +142,22 @@ public final class ChunkPersistenceMetrics {
         final Timing combined = new Timing();
         final Timing assembly = new Timing();
         final Timing fallback = new Timing();
+        final Timing fallbackBatch = new Timing();
+        final Counter incompleteBaselines = new Counter();
+        final Counter rejectedBaselines = new Counter();
+        final Counter fallbackBatchKeys = new Counter();
+        final Counter fallbackBatchFailures = new Counter();
 
         ReadStages(String prefix) { this.prefix = prefix; }
 
         String fields() {
             return borrow.fields(prefix + "Borrow") + combined.fields(prefix + "CombinedQuery")
                 + assembly.fields(prefix + "Assembly")
-                + fallback.fields(prefix + "FallbackQuery");
+                + fallback.fields(prefix + "FallbackQuery") + fallbackBatch.fields(prefix + "FallbackBatchQuery")
+                + "; " + prefix + "IncompleteBaselines=" + incompleteBaselines.sum()
+                + "; " + prefix + "RejectedBaselines=" + rejectedBaselines.sum()
+                + "; " + prefix + "FallbackBatchKeys=" + fallbackBatchKeys.sum()
+                + "; " + prefix + "FallbackBatchFailures=" + fallbackBatchFailures.sum();
         }
     }
 

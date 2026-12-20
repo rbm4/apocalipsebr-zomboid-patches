@@ -173,7 +173,7 @@ public final class PostgresChunks {
             connection = ChunkSaveConnection.get();
             long revision = same ? 0 : writeNative(connection, wx, wy, payload);
             var publication = PostgresChunkSquares.publish(connection, dataset, wx, wy, layout,
-                payload, revision, delta);
+                payload, revision, delta, same);
             long committing = measurementStart();
             try {
                 connection.commit();

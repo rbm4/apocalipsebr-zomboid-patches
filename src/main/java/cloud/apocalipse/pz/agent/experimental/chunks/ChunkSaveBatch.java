@@ -19,7 +19,7 @@ final class ChunkSaveBatch {
         final ChunkSaveDispatch.Snapshot snapshot;
         final ChunkCheckpointCache.Entry previous;
         final boolean same;
-        final PostgresChunkSquares.Delta delta;
+        PostgresChunkSquares.Delta delta;
         long revision;
         boolean advanced;
 
@@ -100,6 +100,7 @@ final class ChunkSaveBatch {
             var needsAdvance = work.stream().filter(item -> item.revision == 0 && item.snapshot.layout() != null).toList();
             advance(connection, dataset, needsAdvance);
             var repair = needsAdvance.stream().filter(item -> !item.advanced).toList();
+            for (var item : repair) item.delta = null;
             readRevisions(connection, dataset, repair);
             var refreshed = work.stream().filter(item -> !item.advanced && item.snapshot.layout() != null).toList();
             upsertBaselines(connection, dataset, refreshed);
@@ -161,15 +162,17 @@ final class ChunkSaveBatch {
         try (var query = connection.prepareStatement("""
             UPDATE apocbr_world.chunk_square_baselines b
             SET captured_order = GREATEST(b.captured_order, p.capture)
-            FROM apocbr_world.map_chunks c JOIN (VALUES %s) p(wx,wy,capture) USING (wx,wy)
+            FROM apocbr_world.map_chunks c JOIN (VALUES %s) p(wx,wy,capture,known) USING (wx,wy)
             WHERE c.dataset = ? AND (b.dataset,b.wx,b.wy,b.revision) = (c.dataset,c.wx,c.wy,c.revision)
+              AND (p.known OR (%s))
             RETURNING b.wx,b.wy
-            """.formatted(values("(?,?,?)", items.size())))) {
+            """.formatted(values("(?,?,?,?)", items.size()), ChunkDownloadAssembly.COMPLETE_BASELINE))) {
             int offset = 1;
             for (var item : items) {
                 query.setInt(offset++, item.snapshot.x());
                 query.setInt(offset++, item.snapshot.y());
                 query.setLong(offset++, item.snapshot.layout().order());
+                query.setBoolean(offset++, item.same);
             }
             query.setString(offset, dataset);
             try (var rows = SAVE_BASELINE_ADVANCE.query(query)) {

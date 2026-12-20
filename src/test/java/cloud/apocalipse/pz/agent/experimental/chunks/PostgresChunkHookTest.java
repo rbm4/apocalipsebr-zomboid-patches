@@ -15,8 +15,12 @@ import java.util.jar.Manifest;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.sql.PreparedStatement;
+import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.Types;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.zip.CRC32;
 import javax.sql.rowset.RowSetMetaDataImpl;
 import javax.sql.rowset.RowSetProvider;
@@ -121,7 +125,7 @@ class PostgresChunkHookTest {
     }
 
     @Test void diagnosticTimingAndCountersDoNotControlJdbcExecution() throws Exception {
-        boolean verbose = Boolean.getBoolean(AgentConfiguration.POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY);
+        boolean verbose = Boolean.parseBoolean(System.getProperty(AgentConfiguration.POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY, "true"));
         var timing = new ChunkPersistenceMetrics.Timing();
         var counter = new ChunkPersistenceMetrics.Counter();
         var calls = new AtomicInteger();
@@ -136,6 +140,85 @@ class PostgresChunkHookTest {
         assertEquals(1, calls.get());
         assertEquals(verbose ? 3 : 0, counter.sum());
         assertTrue(timing.fields("update").startsWith("; updateCount=" + (verbose ? 1 : 0) + ";"));
+    }
+
+    @Test void incompleteBaselinesUseNativeBytesAndRejectedRowsShareARevisionCheckedFallback() throws Exception {
+        byte[] direct = nativePayload(1);
+        byte[] recovered = nativePayload(2);
+        byte[] malformed = ByteBuffer.allocate(36).put((byte) 0).putInt(253).putInt(36 + 512 + 1).array();
+        Object[][] combinedRows = {
+            {-1, direct, null, null, 3L, 0L, false, 0, 0, true, true},
+            {-1, null, malformed, new byte[0], 12L, 1L, false, 1, 1, true, false},
+            {32, new byte[] {42}, null, null, null, null, null, null, 1, true, false},
+            {-1, null, malformed, new byte[0], 13L, 1L, false, 1, 2, true, false},
+            {32, new byte[] {43}, null, null, null, null, null, null, 2, true, false}
+        };
+        Object[][] fallbackRows = {{1, recovered}};
+        var statements = new ArrayList<String>();
+        var bindings = new HashMap<Integer, Object>();
+        Connection connection = (Connection) Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                assertEquals("prepareStatement", method.getName());
+                String sql = (String) args[0];
+                statements.add(sql);
+                boolean fallback = statements.size() > 1;
+                return Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {PreparedStatement.class},
+                    (statement, call, parameters) -> switch (call.getName()) {
+                        case "setInt", "setLong", "setString", "setNull" -> {
+                            if (fallback) bindings.put((int) parameters[0],
+                                call.getName().equals("setNull") ? null : parameters[1]);
+                            yield null;
+                        }
+                        case "executeQuery" -> resultRows(fallback ? fallbackRows : combinedRows);
+                        case "close" -> null;
+                        default -> throw new AssertionError(call.getName());
+                    });
+            });
+        var reads = new ChunkReadBatch();
+        for (int x = 10; x < 13; x++) reads.add(x, 20);
+        var stages = new ChunkPersistenceMetrics.ReadStages("fixture");
+        reads.fetch(connection, "fixture", true, stages, new ChunkPersistenceMetrics.Timing());
+        assertEquals(2, statements.size());
+        assertTrue(statements.get(1).contains("(c.wx,c.wy,c.revision) = (r.wx,r.wy,r.revision)"));
+        assertEquals(11, bindings.get(5));
+        assertEquals(20, bindings.get(6));
+        assertEquals(12L, bindings.get(7));
+        assertEquals(13L, bindings.get(10));
+        assertArrayEquals(direct, reads.payloads[0].array());
+        assertArrayEquals(recovered, reads.payloads[1].array());
+        assertFalse(reads.fromSquares[0]);
+        assertFalse(reads.fromSquares[1]);
+        assertSame(ChunkReadBatch.SINGLE, reads.payloads[2], "A changed revision must be read again");
+        if (AgentConfiguration.postgresVerboseDiagnostics()) {
+            assertEquals(1, stages.incompleteBaselines.sum());
+            assertEquals(2, stages.rejectedBaselines.sum());
+            assertEquals(2, stages.fallbackBatchKeys.sum());
+        }
+    }
+
+    private static byte[] nativePayload(int marker) {
+        var bytes = ByteBuffer.allocate(21).put((byte) 0).putInt(253).putInt(21).putLong(0L).putInt(marker);
+        var crc = new CRC32();
+        crc.update(bytes.array(), 17, 4);
+        bytes.putLong(9, crc.getValue());
+        return bytes.array();
+    }
+
+    private static ResultSet resultRows(Object[][] values) {
+        var row = new AtomicInteger(-1);
+        return (ResultSet) Proxy.newProxyInstance(PostgresChunkHookTest.class.getClassLoader(),
+            new Class<?>[] {ResultSet.class}, (proxy, method, args) -> {
+                if (method.getName().equals("next")) return row.incrementAndGet() < values.length;
+                if (method.getName().equals("close")) return null;
+                Object value = values[row.get()][(int) args[0] - 1];
+                return switch (method.getName()) {
+                    case "getInt" -> value == null ? 0 : ((Number) value).intValue();
+                    case "getLong" -> value == null ? 0L : ((Number) value).longValue();
+                    case "getBoolean" -> Boolean.TRUE.equals(value);
+                    case "getBytes" -> value;
+                    default -> throw new AssertionError(method.getName());
+                };
+            });
     }
 
     @Test void postgresChunkHooksMatchOriginalArchive() throws Exception {

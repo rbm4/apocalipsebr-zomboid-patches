@@ -116,10 +116,10 @@ source server. Cross-server loading of generic payloads remains outside this
 contract. If encoding fails, the live save retains the last committed inventory
 and logs the failure while applying independent character changes.
 
-Verbose persistence diagnostics are off by default. Set
-`-Dapocbr.postgres.verboseDiagnostics=true` on the server JVM at startup to
-collect and print the detailed player and chunk heartbeat at most once every
-30 seconds in steady state. In this mode the relational player path instruments
+Verbose persistence diagnostics are enabled by default and collect and print
+the detailed player and chunk heartbeat at most once every 30 seconds in steady
+state. Set `-Dapocbr.postgres.verboseDiagnostics=false` on the server JVM at
+startup to disable them. When enabled, the relational player path instruments
 JDBC calls and reports transaction, call, and changed-row metrics for initial
 and live graph writes. The heartbeat's Hikari gauges cover the shared pool.
 Collecting these metrics adds no database queries.

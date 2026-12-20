@@ -43,7 +43,7 @@ class PlayerDatabaseDiagnosticsTest {
         assertEquals(candidate, database.creationCandidate(candidate));
         assertEquals(List.of("prepareStatement", "query", "commit", "close"), calls);
         String metrics = database.mutationMetrics();
-        if (Boolean.getBoolean(AgentConfiguration.POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY)) {
+        if (Boolean.parseBoolean(System.getProperty(AgentConfiguration.POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY, "true"))) {
             assertTrue(metrics.contains("; jdbcQueries=1;"));
             assertTrue(metrics.contains("; txCommits=1;"));
         } else {

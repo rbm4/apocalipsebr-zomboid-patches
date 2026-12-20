@@ -71,6 +71,12 @@ storage key and requires no rewrite of the chunk rows.
   and square writes invalidate prefetched bytes for the affected cell.
   The loader validates those bytes before using them and can read one
   coordinate again on invalidation, query failure, or budget overflow.
+  The batch checks the stored baseline's byte length against its matching
+  native checkpoint before applying incremental square records. Incomplete
+  baselines return native bytes in that statement. If Java rejects a structurally
+  valid-looking reconstruction, one revision-checked batch fetches the affected
+  native payloads within the remaining byte budget. A changed revision or
+  exhausted budget retains the individual recovery path.
   An unavailable or incomplete index, a failed commit with uncertain
   outcome, or an index over one million cells restores individual database
   reads. A dedicated worker attempts to rebuild an unavailable index every
@@ -110,9 +116,9 @@ storage key and requires no rewrite of the chunk rows.
 
 ### PostgreSQL journal heartbeat
 
-Set `-Dapocbr.postgres.verboseDiagnostics=true` on the server JVM at startup
-to collect chunk diagnostic timings, detailed counters, and the payload
-fingerprint sample. The setting defaults to false and is independent of
+PostgreSQL diagnostics collect chunk timings, detailed counters, and the payload
+fingerprint sample by default. Set `-Dapocbr.postgres.verboseDiagnostics=false`
+on the server JVM at startup to disable them. The setting is independent of
 chunk persistence and server/Lua telemetry. Failure reporting remains active.
 
 When diagnostics and PostgreSQL chunks are enabled, the `[Player-Journal]`
@@ -153,7 +159,12 @@ batch size, and invalidations. `chunkLoadReadCount` counts loader decisions,
 including skips. The SQL statement totals are the batch and combined query
 counters. `chunkLoadIndexWarmCount` includes recovery attempts and
 `chunkDownloadIndexSkips` counts requests that avoided SQL using confirmed
-chunk absence. Query time is
+chunk absence. The load and download `IncompleteBaselines` counters measure
+matching baseline metadata with missing or inconsistent record lengths that
+returned native payloads in the original statement. `RejectedBaselines`
+counts Java-side validation failures, and `FallbackBatchQuery`,
+`FallbackBatchKeys` and `FallbackBatchFailures` describe residual batch
+recovery. Query time is
 measured at the JDBC call and includes transport and result receipt.
 `Assembly` covers consuming the square result and rebuilding bytes. The
 load total also includes statement cleanup.
@@ -212,6 +223,20 @@ and rejection of a rebuild invalidated by an uncertain commit. The same
 fixture passed with the shaded agent and JVM bytecode verification enabled.
 A real PostgreSQL recovery after an interrupted commit and a matched
 post-wipe multiplayer workload remain runtime validation work.
+
+The 2026-12-19 chunk-loading investigation sampled 160 matching baselines in
+the affected local-test dataset using read-only PostgreSQL transactions.
+Sixty-four version-251 baselines retained their prefix, suffix and native
+checkpoint but had zero square records. The other 96 version-253 baselines
+reconstructed correctly. Using the same coordinates and production read
+pipeline, the previous shaded agent executed 10 batch queries, 64 individual
+combined queries and 64 individual fallback queries (8,658 ms cumulative JDBC
+query time). The updated shaded agent executed 10 batch queries (774 ms),
+classified all 64 incomplete baselines in SQL, reconstructed the other 96
+and returned byte-identical native payloads for all 160. This is one bounded
+read comparison against the configured database, not a multiplayer tick
+benchmark or a database repair run. Existing rows are reconciled on the next
+native checkpoint; no persistent data was modified by the diagnostic.
 
 The [live storage comparison](../validation/server-integration.md#live-chunk-storage-ab-benchmark)
 runs matched disk and PostgreSQL arms for generation, migration, and
@@ -288,12 +313,21 @@ back the entire checkpoint and leaves the previous committed data available.
 Blob changes advance the revision automatically.
 
 Reloads read a matching baseline, its ordered records, and newer mutations
-in one statement. They assemble and validate the native payload before
-handing it to the native decoder. Missing or outdated square baselines
-return the native blob in the same statement. If assembly fails validation,
-a fallback query fetches the native blob for the original revision. A
-revision change triggers one retry of the combined read. A database miss
-uses vanilla fallback.
+in one statement. They verify the raw baseline record lengths against the
+native checkpoint before applying mutations, then assemble and validate the
+native payload before handing it to the native decoder. Missing, outdated or
+incomplete square baselines return the last complete native blob in the same
+statement. This prevents newer mutations from making an incomplete baseline
+appear valid. If Java assembly fails validation, a single-coordinate fallback
+query or a bounded batch retrieves the native blob for the original revision.
+A revision change triggers a fresh combined read. A database miss uses
+vanilla fallback.
+
+For a cold checkpoint whose native bytes are unchanged, baseline watermark
+advancement now requires a matching revision and complete baseline length.
+An incomplete baseline is fully republished in the normal save transaction.
+The in-process checkpoint cache retains the metadata-only optimization for
+previously confirmed identical checkpoints.
 
 The assembler keeps the stored format version. Vanilla decodes older chunks
 with that version, then writes the current format on the next native save.

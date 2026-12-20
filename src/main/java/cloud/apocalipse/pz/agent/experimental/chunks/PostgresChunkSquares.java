@@ -161,11 +161,11 @@ public final class PostgresChunkSquares {
     }
 
     static Publication publish(Connection connection, String dataset, int wx, int wy, Layout layout, byte[] bytes,
-                               long revision, Delta delta) throws SQLException {
+                               long revision, Delta delta, boolean knownBaseline) throws SQLException {
         if (layout == null) return null;
 
         try {
-            return publishBaseline(connection, dataset, wx, wy, layout, bytes, revision, delta);
+            return publishBaseline(connection, dataset, wx, wy, layout, bytes, revision, delta, knownBaseline);
         } catch (SQLException failure) {
             REJECTED.increment();
             throw failure;
@@ -179,12 +179,16 @@ public final class PostgresChunkSquares {
     }
 
     private static Publication publishBaseline(Connection connection, String dataset, int wx, int wy, Layout layout,
-                                              byte[] bytes, long revision, Delta delta)
+                                              byte[] bytes, long revision, Delta delta, boolean knownBaseline)
             throws SQLException {
-        if (revision == 0 && advanceBaseline(connection, dataset, wx, wy, layout.order())) {
+        if (revision == 0 && advanceBaseline(connection, dataset, wx, wy, layout.order(), knownBaseline)) {
             return new Publication(false, 0, 0, layout.target());
         }
-        if (revision == 0) revision = currentRevision(connection, dataset, wx, wy);
+        if (revision == 0) {
+            revision = currentRevision(connection, dataset, wx, wy);
+            // The matching baseline could be incomplete. Republish every square from this checkpoint.
+            delta = null;
+        }
         return reconcileBaseline(connection, dataset, wx, wy, revision, layout, bytes, delta);
     }
 
@@ -202,7 +206,8 @@ public final class PostgresChunkSquares {
         }
     }
 
-    private static boolean advanceBaseline(Connection connection, String dataset, int wx, int wy, long order)
+    private static boolean advanceBaseline(Connection connection, String dataset, int wx, int wy, long order,
+                                           boolean knownBaseline)
             throws SQLException {
         try (var update = connection.prepareStatement("""
                  UPDATE apocbr_world.chunk_square_baselines b
@@ -210,11 +215,13 @@ public final class PostgresChunkSquares {
                  FROM apocbr_world.map_chunks c
                  WHERE c.dataset = ? AND c.wx = ? AND c.wy = ?
                    AND (b.dataset, b.wx, b.wy, b.revision) = (c.dataset, c.wx, c.wy, c.revision)
-                 """)) {
+                   AND (? OR (%s))
+                 """.formatted(ChunkDownloadAssembly.COMPLETE_BASELINE))) {
             update.setLong(1, order);
             update.setString(2, dataset);
             update.setInt(3, wx);
             update.setInt(4, wy);
+            update.setBoolean(5, knownBaseline);
             return ChunkPersistenceMetrics.SAVE_BASELINE_ADVANCE.update(update) != 0;
         }
     }
@@ -229,7 +236,10 @@ public final class PostgresChunkSquares {
                 try (var row = stages.combined.query(query)) {
                     if (!row.next()) return null;
                     byte[] prefix = row.getBytes(3);
-                    if (prefix == null) return new Read(checked(row.getBytes(2), wx, wy), false);
+                    if (prefix == null) {
+                        if (row.getBoolean(9)) stages.incompleteBaselines.increment();
+                        return new Read(checked(row.getBytes(2), wx, wy), false);
+                    }
                     revision = row.getLong(5);
                     long started = ChunkPersistenceMetrics.measurementStart();
                     try {
@@ -240,7 +250,7 @@ public final class PostgresChunkSquares {
                         stages.assembly.finish(started);
                     }
                 }
-                REJECTED.increment();
+                rejected(stages);
                 try (var fallback = connection.prepareStatement("""
                          SELECT payload FROM apocbr_world.map_chunks
                          WHERE dataset = ? AND wx = ? AND wy = ? AND revision = ?
@@ -254,6 +264,11 @@ public final class PostgresChunkSquares {
             }
         }
         throw new IOException("PostgreSQL chunk revision changed during fallback at " + wx + "," + wy);
+    }
+
+    static void rejected(ChunkPersistenceMetrics.ReadStages stages) {
+        REJECTED.increment();
+        stages.rejectedBaselines.increment();
     }
 
     private static ByteBuffer checked(byte[] bytes, int wx, int wy) throws IOException {

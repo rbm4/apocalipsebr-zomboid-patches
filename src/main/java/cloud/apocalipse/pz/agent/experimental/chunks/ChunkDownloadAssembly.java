@@ -15,6 +15,14 @@ final class ChunkDownloadAssembly {
     private static final int LEVELS = 64;
     static final int MASK_BYTES = COLUMNS * Long.BYTES;
     static final int MAX_BYTES = 8 * 1024 * 1024;
+    // A matching revision alone does not prove that its square records survived.
+    static final String COMPLETE_BASELINE = """
+        octet_length(b.prefix) >= 24 AND octet_length(b.prefix)::bigint + %d + octet_length(b.suffix)
+          + (SELECT COALESCE(sum(octet_length(r.payload)), 0)
+             FROM apocbr_world.chunk_square_base_records r
+             WHERE (r.dataset,r.wx,r.wy) = (b.dataset,b.wx,b.wy))
+          = octet_length(c.payload)::bigint
+        """.formatted(MASK_BYTES);
     static final String READ_SQL = statement("c.dataset = ? AND c.wx = ? AND c.wy = ?");
 
     static String statement(String key) {
@@ -22,48 +30,57 @@ final class ChunkDownloadAssembly {
         return """
         WITH chunk AS (
             SELECT c.dataset, c.wx, c.wy, c.revision, b.prefix, b.suffix, b.captured_order,
-                CASE WHEN b.revision IS NULL THEN c.payload END AS native_payload
+                c.payload AS native_payload
             FROM apocbr_world.map_chunks c
             LEFT JOIN apocbr_world.chunk_square_baselines b
               ON (b.dataset, b.wx, b.wy, b.revision) = (c.dataset, c.wx, c.wy, c.revision)
             WHERE %s
-        ), changes AS (
-            SELECT ((m.x & 7) * 8 + (m.y & 7)) * 64 + m.z + 32 AS slot, m.payload
-            FROM chunk
-            JOIN apocbr_world.chunk_square_mutations m
-              ON (m.dataset, m.wx, m.wy) = (chunk.dataset, chunk.wx, chunk.wy)
-            WHERE m.captured_order > chunk.captured_order AND m.z BETWEEN -32 AND 31
-              AND (substring(chunk.prefix from 2 for 4) = int4send(%d)
-                   OR (m.captured_order >> %d) = (chunk.captured_order >> %d))
         ), baseline AS (
             SELECT b.slot, b.payload
             FROM chunk
             JOIN apocbr_world.chunk_square_base_records b
               ON (b.dataset, b.wx, b.wy) = (chunk.dataset, chunk.wx, chunk.wy)
             WHERE chunk.prefix IS NOT NULL
+        ), usable AS (
+            SELECT chunk.*, prefix IS NOT NULL AND octet_length(prefix) >= 24
+                AND octet_length(prefix)::bigint + %d + octet_length(suffix)
+                    + (SELECT COALESCE(sum(octet_length(payload)), 0) FROM baseline)
+                    = octet_length(native_payload)::bigint AS complete
+            FROM chunk
+        ), changes AS (
+            SELECT ((m.x & 7) * 8 + (m.y & 7)) * 64 + m.z + 32 AS slot, m.payload
+            FROM usable chunk
+            JOIN apocbr_world.chunk_square_mutations m
+              ON (m.dataset, m.wx, m.wy) = (chunk.dataset, chunk.wx, chunk.wy)
+            WHERE chunk.complete AND m.captured_order > chunk.captured_order AND m.z BETWEEN -32 AND 31
+              AND (substring(chunk.prefix from 2 for 4) = int4send(%d)
+                   OR (m.captured_order >> %d) = (chunk.captured_order >> %d))
         ), records AS (
             SELECT COALESCE(c.slot, b.slot) AS slot,
                 CASE WHEN c.slot IS NULL THEN b.payload ELSE c.payload END AS payload
-            FROM baseline b
+            FROM (SELECT baseline.* FROM baseline CROSS JOIN usable WHERE usable.complete) b
             FULL JOIN changes c ON c.slot = b.slot
         ), sizes AS (
             SELECT COALESCE(sum(octet_length(payload)), 0) AS record_bytes, count(payload) AS record_count
             FROM records
         ), metadata AS (
-            SELECT revision, prefix, suffix, native_payload,
+            SELECT revision, CASE WHEN complete THEN prefix END AS prefix,
+                CASE WHEN complete THEN suffix END AS suffix,
+                CASE WHEN NOT complete THEN native_payload END AS native_payload,
                 record_bytes, record_count,
-                EXISTS (SELECT 1 FROM changes) AS changed
-            FROM chunk CROSS JOIN sizes
+                EXISTS (SELECT 1 FROM changes) AS changed,
+                prefix IS NOT NULL AND NOT complete AS incomplete
+            FROM usable CROSS JOIN sizes
         )
-        SELECT -1 AS slot, native_payload AS payload, prefix, suffix, revision, record_bytes, changed, record_count
+        SELECT -1 AS slot, native_payload AS payload, prefix, suffix, revision, record_bytes, changed, record_count, incomplete
         FROM metadata
         UNION ALL
-        SELECT slot, payload, NULL, NULL, NULL, NULL, NULL, NULL
+        SELECT slot, payload, NULL, NULL, NULL, NULL, NULL, NULL, false
         FROM records
         WHERE payload IS NOT NULL
           AND (SELECT octet_length(prefix)::bigint + %d + octet_length(suffix) + record_bytes FROM metadata) <= ?
         ORDER BY slot
-        """.formatted(key, IsoWorld.WorldVersion, ChunkCaptureOrder.EPOCH_SHIFT,
+        """.formatted(key, MASK_BYTES, IsoWorld.WorldVersion, ChunkCaptureOrder.EPOCH_SHIFT,
             ChunkCaptureOrder.EPOCH_SHIFT, MASK_BYTES);
     }
 

@@ -15,10 +15,10 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
         return Boolean.parseBoolean(systemProperty(BEYOND_MASTERY_ENABLED, "true"));
     }
 
-    /** PostgreSQL persistence diagnostics. Enable with {@code -Dapocbr.postgres.verboseDiagnostics=true}. */
+    /** PostgreSQL persistence diagnostics, enabled by default. Disable with {@code -Dapocbr.postgres.verboseDiagnostics=false}. */
     public static final String POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY = "apocbr.postgres.verboseDiagnostics";
     private static final boolean POSTGRES_VERBOSE_DIAGNOSTICS =
-        Boolean.parseBoolean(systemProperty(POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY, "false"));
+        Boolean.parseBoolean(systemProperty(POSTGRES_VERBOSE_DIAGNOSTICS_PROPERTY, "true"));
 
     public static boolean postgresVerboseDiagnostics() { return POSTGRES_VERBOSE_DIAGNOSTICS; }
 
