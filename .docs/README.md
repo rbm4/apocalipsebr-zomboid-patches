@@ -37,6 +37,7 @@ Each session selects one bounded feature; no migration queue is authorized here.
 - [Dictionary prerequisites and PostgreSQL player reconstruction](reports/2026-11-21-player-reconstruction-context.md)
 - [Bot engine vanilla dependencies before porting](reports/2026-11-21-npc-dependency-map.md)
 - [NPC actors, gameplay adapters and persistence](features/npc-engine.md)
+- [Authenticated NPC companion listener](features/npc-companion.md)
 - [Migration workflow and status](migrations/README.md)
 - [Per-feature migration template](migrations/feature-template.md)
 - [Validation and runtime checks](validation/README.md)

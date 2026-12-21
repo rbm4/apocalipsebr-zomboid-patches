@@ -2,9 +2,10 @@
 
 ## Runtime target
 
-The Maven upgrade target is the original 42.23.0-RC1 game JAR. The Windows
+The Maven reference target is the original 42.23.0 game JAR. The Windows
 archive used for compilation and fixture checks has SHA-256
-`08bcbefe2c0e1b6ef7993571593d8a8c389a0f9db0765f9d1e3a61df9bf49ee9`.
+`88987df1947615122ef2e565f16ea61ad8c090e32107efed7511416ca45e436f`
+(Steam build 27379912).
 Use `mvn generate-sources` to get the vanilla reference for the archive selected
 by `pz.game.jar`. VS Code imports the root Maven classpath and keeps the generated
 snapshot outside the Java project. Use **Agent: resolve Maven classpath** to

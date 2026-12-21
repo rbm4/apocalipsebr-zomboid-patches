@@ -19,6 +19,8 @@ become ready. Passing this suite does not make all ports runtime-validated.
 
 ## Running
 
+The NPC engine repository runs the companion listener's cross-project acceptance fixture with its `server-bridge-integration` profile. It verifies the packaged agent and engine against the same original archive and retains separate server and engine logs. See the [companion feature guide](../features/npc-companion.md) for both native server modes.
+
 Run from the repository root with Java 25 and Maven:
 
 ```powershell

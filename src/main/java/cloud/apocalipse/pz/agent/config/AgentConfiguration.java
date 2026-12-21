@@ -576,6 +576,36 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     /** Experimental Steam peer rendezvous and in-game probe, enabled by default. Use -Dapocbr.steamPeer.enabled=false to disable. */
     public static final String STEAM_PEER_ENABLED_PROPERTY = "apocbr.steamPeer.enabled";
 
+    /** NPC companion: override key-based activation with {@code -Dapocbr.npcCompanion.enabled=true|false}. */
+    public static final String NPC_COMPANION_ENABLED = "apocbr.npcCompanion.enabled";
+    /** NPC companion: loopback TCP port via {@code -Dapocbr.npcCompanion.port=16272}; zero selects a free port. */
+    public static final String NPC_COMPANION_PORT = "apocbr.npcCompanion.port";
+    /** NPC companion: externally provisioned API keys, as a comma-separated list. */
+    public static final String NPC_COMPANION_API_KEYS = "APOCBR_NPC_COMPANION_API_KEYS";
+
+    public record NpcCompanionSettings(int port, String apiKeys) {
+        @Override public String toString() { return "NpcCompanionSettings[port=" + port + "]"; }
+    }
+
+    public static boolean npcCompanionEnabled() {
+        String keys = environmentVariable(NPC_COMPANION_API_KEYS);
+        return Boolean.parseBoolean(systemProperty(NPC_COMPANION_ENABLED,
+                Boolean.toString(keys != null && !keys.isBlank())));
+    }
+
+    public static NpcCompanionSettings npcCompanionSettings() {
+        int port;
+        try {
+            port = Integer.parseInt(systemProperty(NPC_COMPANION_PORT, "16272"));
+        } catch (NumberFormatException error) {
+            throw new IllegalArgumentException(NPC_COMPANION_PORT + " must be a TCP port");
+        }
+        if (port < 0 || port > 65535) throw new IllegalArgumentException(NPC_COMPANION_PORT + " must be a TCP port");
+        String keys = environmentVariable(NPC_COMPANION_API_KEYS);
+        if (keys == null || keys.isBlank()) throw new IllegalArgumentException("Set " + NPC_COMPANION_API_KEYS);
+        return new NpcCompanionSettings(port, keys);
+    }
+
     /** Java events: use -Dapocbr.javaEvents.enabled=false to disable native event hooks. */
     public static final String JAVA_EVENTS_ENABLED_PROPERTY = "apocbr.javaEvents.enabled";
 

@@ -26,7 +26,7 @@
     <dependencies>
         <!-- Original archive only; never bundled in the agent. -->
         <dependency>
-            <groupId>local.projectzomboid</groupId><artifactId>original-game</artifactId><version>42.23.0-RC1</version>
+            <groupId>local.projectzomboid</groupId><artifactId>original-game</artifactId><version>42.23.0</version>
             <scope>system</scope><systemPath>${pz.game.jar}</systemPath>
         </dependency>
         <!-- Original-JAR-only runtime: ship isolated JDBC/pool dependencies in the agent. -->
@@ -116,6 +116,8 @@
                         <configuration>
                             <target xmlns:unless="ant:unless">
                                 <checksum file="${pz.game.jar}" algorithm="SHA-256" property="pz.jar.hash"/>
+                                <mkdir dir="${project.build.outputDirectory}"/>
+                                <echo file="${project.build.outputDirectory}/apocbr-companion-game.sha256">${pz.jar.hash}</echo>
                                 <property name="pz.sources" location="${project.basedir}/decompiled/vineflower-${vineflower.version}-${pz.jar.hash}"/>
                                 <condition property="pz.sources.ready">
                                     <and>
