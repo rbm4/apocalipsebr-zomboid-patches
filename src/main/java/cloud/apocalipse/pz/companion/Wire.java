@@ -9,17 +9,18 @@ import java.util.UUID;
 
 /** Companion wire codec. The mirrored source can build in either repository. */
 public final class Wire {
-    public static final int VERSION = 3;
+    public static final int VERSION = 4;
     public static final int HEARTBEAT_MS = 5_000;
     public static final int IDLE_MS = 15_000;
-    public static final int MAX_PAYLOAD = 256;
+    public static final int MAX_PAYLOAD = 1024 * 1024;
     private static final int MAGIC = 0x4e504342;
 
     private Wire() { }
 
     public enum Kind {
         HELLO(1), WELCOME(2), REJECT(3), PING(4), PONG(5), CLOSE(6), CLOSED(7),
-        ACTOR_ACQUIRE(8), ACTOR_STATE(9);
+        ACTOR_ACQUIRE(8), ACTOR_STATE(9), CONTENT_MANIFEST(10), CONTENT_OFFER(11),
+        CONTENT_FETCH(12), CONTENT_BYTES(13), CONTENT_READY(14), CONTENT_RESULT(15);
         private final int code;
 
         Kind(int code) { this.code = code; }
@@ -110,7 +111,7 @@ public final class Wire {
             output.writeLong(session.getLeastSignificantBits());
             build.write(output);
             output.writeByte(steam ? 1 : 0);
-            output.writeByte(0); // Content synchronization unavailable.
+            output.writeByte(1); // Server-driven content synchronization.
             output.writeByte(actorAdmission ? 1 : 0);
             output.writeShort(HEARTBEAT_MS);
             output.writeShort(IDLE_MS);
@@ -124,13 +125,67 @@ public final class Wire {
             int steam = input.readUnsignedByte();
             int content = input.readUnsignedByte();
             int actors = input.readUnsignedByte();
-            if (steam > 1 || content != 0 || actors > 1
+            if (steam > 1 || content != 1 || actors > 1
                     || input.readUnsignedShort() != HEARTBEAT_MS || input.readUnsignedShort() != IDLE_MS) {
                 throw new IOException("Unsupported companion capabilities or limits");
             }
             var result = new Welcome(session, build, steam == 1, actors == 1, readToken(input));
             requireEnd(input);
             return result;
+        }
+    }
+
+    public static final long MAX_ARCHIVE_BYTES = 32L * 1024 * 1024 * 1024;
+    public static final long MAX_EXTRACTED_BYTES = 64L * 1024 * 1024 * 1024;
+    public static final int MAX_ARCHIVE_ENTRIES = 1_000_000;
+
+    /** The SHA-256 identifies both the ordered mod manifest and its immutable ZIP bytes. */
+    public record ContentOffer(String digest, long size) {
+        public ContentOffer {
+            if (digest == null || !digest.matches("[0-9a-f]{64}") || size <= 0 || size > MAX_ARCHIVE_BYTES) {
+                throw new IllegalArgumentException("Invalid content offer");
+            }
+        }
+
+        public void write(DataOutputStream output) throws IOException {
+            output.writeUTF(digest);
+            output.writeLong(size);
+        }
+
+        public static ContentOffer read(DataInputStream input) throws IOException {
+            try {
+                var offer = new ContentOffer(input.readUTF(), input.readLong());
+                requireEnd(input);
+                return offer;
+            } catch (IllegalArgumentException error) {
+                throw new IOException("Invalid content offer", error);
+            }
+        }
+    }
+
+    public record Checksums(String lua, String scripts, String animations) {
+        public Checksums {
+            for (String value : new String[]{lua, scripts, animations}) {
+                if (value == null || value.isBlank() || value.length() > 256) {
+                    throw new IllegalArgumentException("Invalid native content checksum");
+                }
+            }
+        }
+
+        public void write(DataOutputStream output) throws IOException {
+            output.writeUTF(lua);
+            output.writeUTF(scripts);
+            output.writeUTF(animations);
+        }
+
+        public static Checksums read(DataInputStream input) throws IOException {
+            try {
+                var result = new Checksums(input.readUTF(), input.readUTF(), input.readUTF());
+                requireEnd(input);
+                return result;
+            } catch (IllegalArgumentException error) {
+                throw new IOException("Invalid native content checksums", error);
+            }
         }
     }
 

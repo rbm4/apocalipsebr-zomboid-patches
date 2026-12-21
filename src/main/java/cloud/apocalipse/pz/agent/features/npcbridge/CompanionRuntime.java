@@ -23,6 +23,7 @@ public final class CompanionRuntime {
     private static NpcCompanionSpawn spawn;
     private static boolean actorAdmission;
     private static CompanionActors actors;
+    private static CompanionContent content;
     private static volatile CompanionListener listener;
     private static boolean stopped;
 
@@ -52,10 +53,12 @@ public final class CompanionRuntime {
                 }
             }
             if (actorAdmission) actors = new CompanionActors(spawn);
+            content = new CompanionContent();
             listener = new CompanionListener(keys, new Wire.Build(version, fingerprint),
-                    SteamUtils.isSteamModeEnabled(), actorAdmission, port);
+                    SteamUtils.isSteamModeEnabled(), actorAdmission, port, content);
             listener.start();
         } catch (Exception | LinkageError error) {
+            if (content != null) content.close();
             System.err.println("NPC_COMPANION_START_FAILED " + error.getMessage());
         }
     }
@@ -81,5 +84,9 @@ public final class CompanionRuntime {
         if (listener == null) return;
         listener.close();
         listener = null;
+        if (content != null) {
+            content.close();
+            content = null;
+        }
     }
 }

@@ -1,6 +1,6 @@
 # NPC companion listener
 
-The patched dedicated server accepts concurrent sessions from the NPC service. The service's managed TLS ingress exposes the public endpoint. The agent listens on IPv4 loopback behind that ingress and verifies externally provisioned API keys. Each key ID grants one active session and one temporary native character when the NPC actor module is enabled. See the [wire specification](../../../apocalipsebr-npc-engine/.docs/npc-companion-protocol-v3.md).
+The patched dedicated server accepts concurrent sessions from the NPC service. The service's managed TLS ingress exposes the public endpoint. The agent listens on IPv4 loopback behind that ingress and verifies externally provisioned API keys. Each key ID grants one active session and one temporary native character when the NPC actor module is enabled. See the [wire specification](../../../apocalipsebr-npc-engine/.docs/npc-companion-protocol-v4.md).
 
 ## Entering API keys
 
@@ -14,7 +14,7 @@ Adding the environment variable enables the listener. To rotate or revoke keys, 
 | `-Dapocbr.npcCompanion.enabled=false` | Disable the backend even when keys are provisioned. |
 | `-Dapocbr.npcCompanion.spawn=11417,6877,0` | Optional server-owned spawn tile. The server searches for a nearby free tile in loaded map data. With the default unset, it searches near the first fully connected ordinary player. |
 
-Use the same original game JAR to package both the agent and the engine. Update both together for protocol v3. Actor admission uses the existing `apocbr.npc.enabled` and `apocbr.npc.actors.enabled` features, which default to enabled. Run the NPC engine with its default `engine` command to request the actor. `connect` checks host authentication alone.
+Use the same original game JAR to package both the agent and the engine. Update both together for protocol v4. Actor admission uses the existing `apocbr.npc.enabled` and `apocbr.npc.actors.enabled` features, which default to enabled. Run the NPC engine with its default `engine` command to synchronize, validate content and request the actor. `connect` checks host authentication alone and `validate-content` completes the content handshake without an actor.
 
 The visible name is `NPC-<key ID>`. The server chooses a loaded, free tile and uses an ID from the native NPC pool shared with other agent actors. The body is temporary and stays stationary during the lease. Stopping the engine releases the body, and a reconnect creates a fresh presentation ID. The native ID pool does not recycle during a server process lifetime. An observer on the same Steam server should enter the world before starting the engine when no fixed spawn is configured.
 
@@ -52,8 +52,14 @@ mvn verify -Pserver-bridge-integration "-Dpz.it.agent.jar=Z:/git/Github/apocalip
 
 The profile starts an isolated non-Steam server and a test-only TLS ingress. Add `-Dpz.it.mode=steam` for a runtime that can initialize Steam. The fixture generates a temporary ingress certificate and distinct API keys. It records the archive, Steam build ID when provided, platform, Java version, and package SHA-256 digests under the engine's `target/server-bridge-integration`.
 
-The fixture exercises concurrent authenticated engines, actor leases, duplicate and incorrect keys, server hostname validation, rotation across restart, native RakNet admission in the non-Steam lane, and shutdown cleanup. The non-Steam observer checks native late announcement and removal. The Steam lane starts the real native Steam listener and verifies actor creation and teardown with Steam enabled. Graphical Steam observation is a manual acceptance step.
+The fixture exercises cold and warm mod synchronization, native checksum validation, rejection of an invalid proof and actor acquisition without validation, concurrent authenticated engines, actor leases, duplicate and incorrect keys, server hostname validation, rotation across restart, native RakNet admission in the non-Steam lane, and shutdown cleanup. The non-Steam observer checks native late announcement and removal. The Steam lane starts the real native Steam listener and verifies actor creation and teardown with Steam enabled. Graphical Steam observation is a manual acceptance step.
 
 ## December 21, 2026 validation
 
 Original Project Zomboid 42.23.0, Steam build 27379912, Windows amd64, Java 25.0.1. The packaged Steam fixture verified two actors, reconnect and shutdown release with the native Steam listener active. The ordinary non-Steam observer received the native actor announcements after joining late and received both removal packets. Companion bodies use reserved native NPC IDs and stay outside the ordinary Steam account and connection registries.
+
+## Server-driven content (v4)
+
+The companion startup hook captures the loaded native mod order and selected Build 42 directories, plus the native Lua, script and animation checksums. A worker creates an immutable ZIP from those mod trees and serves bounded authenticated blocks by SHA-256 digest. Host content validation is mandatory for actor acquisition. Server-side content changes require restart and a new snapshot. `NPC_COMPANION_CONTENT_READY` reports the prepared digest and size; `NPC_COMPANION_CONTENT_VALIDATED` records accepted native content proofs. A failed snapshot leaves actor acquisition unavailable.
+
+The M2 fixture uses a versioned mod with a shared Lua assertion against a native script item, and a dependent common-only mod containing an incompressible payload spanning multiple transfer blocks. Both Steam and non-Steam lanes validated an empty cache, a digest-verified warm cache, a rejected checksum proof, and the pre-validation actor gate against the original patched game archive. Production Workshop modpack validation remains a deployment acceptance check. The disposable integration server uses the native player anti-cheat log policy (`AntiCheatPlayer=3`) because the join-only observer does not send movement updates and must stay connected through repeated native content loads. Companion checksum comparison is enforced independently.

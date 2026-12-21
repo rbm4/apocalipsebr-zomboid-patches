@@ -29,6 +29,7 @@ final class CompanionListener implements AutoCloseable {
     private final Wire.Build build;
     private final boolean steam;
     private final boolean actorAdmission;
+    private final CompanionContent content;
     private final ServerSocket listener = new ServerSocket();
     private final Semaphore capacity;
     private final ConcurrentHashMap<Socket, Peer> peers = new ConcurrentHashMap<>();
@@ -36,12 +37,13 @@ final class CompanionListener implements AutoCloseable {
     private final AtomicLong generations = new AtomicLong(new SecureRandom().nextLong(1L << 62));
     private final Thread acceptor;
 
-    CompanionListener(CompanionKeys keys, Wire.Build build, boolean steam, boolean actorAdmission, int port)
+    CompanionListener(CompanionKeys keys, Wire.Build build, boolean steam, boolean actorAdmission, int port, CompanionContent content)
             throws IOException {
         this.keys = keys;
         this.build = build;
         this.steam = steam;
         this.actorAdmission = actorAdmission;
+        this.content = content;
         int maxPeers = keys.size() + HANDSHAKE_HEADROOM;
         capacity = new Semaphore(maxPeers);
         try {
@@ -70,6 +72,7 @@ final class CompanionListener implements AutoCloseable {
         private final long generation;
         private final String keyId;
         volatile boolean actorRequested;
+        boolean contentValidated;
         volatile Wire.ActorState actor = Wire.ActorState.WAITING;
 
         Session(long generation, String keyId) {
@@ -123,7 +126,7 @@ final class CompanionListener implements AutoCloseable {
             var input = new DataInputStream(raw.getInputStream());
             var output = new DataOutputStream(new BufferedOutputStream(raw.getOutputStream(), 512));
             Wire.Frame frame = Wire.readHeader(input);
-            if (!frame.matches(HELLO, 0, 1)) {
+            if (!frame.matches(HELLO, 0, 1) || frame.size() > 256) {
                 reject(output, Wire.Rejection.MALFORMED);
                 return;
             }
@@ -152,7 +155,7 @@ final class CompanionListener implements AutoCloseable {
                 return;
             }
             session = candidate;
-            System.out.printf("NPC_COMPANION_AUTHORIZED session=%s generation=%d keyId=%s content=UNAVAILABLE%n",
+            System.out.printf("NPC_COMPANION_AUTHORIZED session=%s generation=%d keyId=%s content=REQUIRED%n",
                     session.id(), session.generation(), session.keyId());
             var bytes = new ByteArrayOutputStream();
             new Wire.Welcome(session.id(), build, steam, actorAdmission, session.keyId()).write(new DataOutputStream(bytes));
@@ -160,7 +163,12 @@ final class CompanionListener implements AutoCloseable {
             peer.deadline = deadlineAfter(Wire.IDLE_MS);
             for (long request = 2; request > 0; request++) {
                 frame = Wire.readHeader(input);
-                if (frame.size() != 0) throw new IOException("Unexpected companion payload");
+                int maximum = switch (frame.kind()) {
+                    case CONTENT_FETCH -> 80;
+                    case CONTENT_READY -> 1024;
+                    default -> 0;
+                };
+                if (frame.size() > maximum) throw new IOException("Unexpected companion payload");
                 if (frame.matches(CLOSE, session.generation(), request)) {
                     release(session, "CLIENT_CLOSE");
                     Wire.send(output, CLOSED, session.generation(), request);
@@ -168,7 +176,31 @@ final class CompanionListener implements AutoCloseable {
                 }
                 if (frame.matches(PING, session.generation(), request)) {
                     Wire.send(output, PONG, session.generation(), request);
+                } else if (frame.matches(CONTENT_MANIFEST, session.generation(), request)) {
+                    var offer = content.offer();
+                    bytes.reset();
+                    var response = new DataOutputStream(bytes);
+                    response.writeByte(offer != null ? 1 : content.failed() ? 2 : 0);
+                    if (offer != null) offer.write(response);
+                    Wire.send(output, CONTENT_OFFER, session.generation(), request, bytes.toByteArray());
+                } else if (frame.matches(CONTENT_FETCH, session.generation(), request)) {
+                    var payload = Wire.payload(input, frame);
+                    String digest = payload.readUTF();
+                    long offset = payload.readLong();
+                    Wire.requireEnd(payload);
+                    Wire.send(output, CONTENT_BYTES, session.generation(), request, content.read(digest, offset));
+                } else if (frame.matches(CONTENT_READY, session.generation(), request)) {
+                    var payload = Wire.payload(input, frame);
+                    String digest = payload.readUTF();
+                    var proof = Wire.Checksums.read(payload);
+                    session.contentValidated = content.accepts(digest, proof);
+                    Wire.send(output, CONTENT_RESULT, session.generation(), request,
+                            new byte[]{(byte) (session.contentValidated ? 1 : 0)});
+                    System.out.printf("NPC_COMPANION_CONTENT_%s session=%s%n",
+                            session.contentValidated ? "VALIDATED" : "REJECTED", session.id());
+                    if (!session.contentValidated) return;
                 } else if (frame.matches(ACTOR_ACQUIRE, session.generation(), request)) {
+                    if (!session.contentValidated) throw new IOException("Companion content has not been validated");
                     session.actorRequested = actorAdmission;
                     bytes.reset();
                     (actorAdmission ? session.actor : Wire.ActorState.UNAVAILABLE).write(new DataOutputStream(bytes));
