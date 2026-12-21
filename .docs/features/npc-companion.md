@@ -1,6 +1,6 @@
 # NPC companion listener
 
-The patched dedicated server accepts concurrent sessions from the NPC service. The service's managed TLS ingress exposes the public endpoint. The agent listens on IPv4 loopback behind that ingress and verifies externally provisioned API keys. Each key ID grants one active session and one temporary native character when the NPC actor module is enabled. See the [wire specification](../../../apocalipsebr-npc-engine/.docs/npc-companion-protocol-v4.md).
+The patched dedicated server accepts concurrent sessions from the NPC service. The service's managed TLS ingress exposes the public endpoint. The agent listens on IPv4 loopback behind that ingress and verifies externally provisioned API keys. Each key ID grants one active session and one native character when the NPC actor module is enabled. See the [wire specification](../../../apocalipsebr-npc-engine/.docs/npc-companion-protocol-v10.md).
 
 ## Entering API keys
 
@@ -14,7 +14,7 @@ Adding the environment variable enables the listener. To rotate or revoke keys, 
 | `-Dapocbr.npcCompanion.enabled=false` | Disable the backend even when keys are provisioned. |
 | `-Dapocbr.npcCompanion.spawn=11417,6877,0` | Optional server-owned spawn tile. The server searches for a nearby free tile in loaded map data. With the default unset, it searches near the first fully connected ordinary player. |
 
-Use the same original game JAR to package both the agent and the engine. Update both together for protocol v4. Actor admission uses the existing `apocbr.npc.enabled` and `apocbr.npc.actors.enabled` features, which default to enabled. Run the NPC engine with its default `engine` command to synchronize, validate content and request the actor. `connect` checks host authentication alone and `validate-content` completes the content handshake without an actor.
+Use the same original game JAR to package both the agent and the engine. Update both together for protocol v10. Actor admission uses the existing `apocbr.npc.enabled` and `apocbr.npc.actors.enabled` features, which default to enabled. Run the NPC engine with its default `engine` command to synchronize, validate content and request the actor. `connect` checks host authentication alone and `validate-content` completes the content handshake without an actor.
 
 The visible name is `NPC-<key ID>`. The server chooses a loaded, free tile and uses an ID from the native NPC pool shared with other agent actors. The body is temporary and stays stationary during the lease. Stopping the engine releases the body, and a reconnect creates a fresh presentation ID. The native ID pool does not recycle during a server process lifetime. An observer on the same Steam server should enter the world before starting the engine when no fixed spawn is configured.
 
@@ -63,3 +63,39 @@ Original Project Zomboid 42.23.0, Steam build 27379912, Windows amd64, Java 25.0
 The companion startup hook captures the loaded native mod order and selected Build 42 directories, plus the native Lua, script and animation checksums. A worker creates an immutable ZIP from those mod trees and serves bounded authenticated blocks by SHA-256 digest. Host content validation is mandatory for actor acquisition. Server-side content changes require restart and a new snapshot. `NPC_COMPANION_CONTENT_READY` reports the prepared digest and size; `NPC_COMPANION_CONTENT_VALIDATED` records accepted native content proofs. A failed snapshot leaves actor acquisition unavailable.
 
 The M2 fixture uses a versioned mod with a shared Lua assertion against a native script item, and a dependent common-only mod containing an incompressible payload spanning multiple transfer blocks. Both Steam and non-Steam lanes validated an empty cache, a digest-verified warm cache, a rejected checksum proof, and the pre-validation actor gate against the original patched game archive. Production Workshop modpack validation remains a deployment acceptance check. The disposable integration server uses the native player anti-cheat log policy (`AntiCheatPlayer=3`) because the join-only observer does not send movement updates and must stay connected through repeated native content loads. Companion checksum comparison is enforced independently.
+
+## Actor-centered world view (v5)
+
+After native content acceptance, the companion server captures an admitted character's native world settings and saved player profile, retains the surrounding server cells, and serves the 13-by-13 chunk window via owner-thread capture. Each request is checked against the active lease and actor-centered bounds. Native chunk and object-state bytes are detached before leaving the game thread; the socket worker hashes and compresses the snapshot, and an equal client digest receives an unchanged reply. Captures are limited to one per server owner tick, shared fairly between leases. The host continually refreshes changed chunks and the game clock, releases its native actor view on session loss, and reports the locally reconstructed chunk/door/floor counts. Movement and delegated entity authority follow in later protocol phases.
+
+The Steam M3 integration fixture reconstructed the complete 169-chunk window at the server-selected Muldraugh spawn, with 12,113 floors, 1,666 walls and 95 doors, and restored the local actor from its native profile. The fixture opened and closed the same door through server Lua. The remote view observed both states through the companion chunk refresh, synchronized the native clock and released its local world on shutdown. A stable sweep subsequently reported zero changed chunks. The Steam listener and original packaged agent are exercised without an ordinary RakNet login.
+
+## Authoritative movement (v6)
+
+The existing companion server owner hook handles authenticated movement requests within previously streamed chunks of the current window. The NPC movement adapter applies native walkability, adjacent collision and occupancy checks, bounds movement by elapsed server time and the supported walking speed, and updates native actor square membership. Accepted positions are published with the existing native NPC movement adapter; rejected positions return a correction. The client advances its walking tick after each accepted result. The client reconciles corrections and continues streaming. Protocol v7 shifts the chunk window on both peers when the accepted position enters another chunk. The companion also supports native timed door actions with authoritative confirmation.
+
+The packaged M4.2b fixture completed a six-tile route with 42 accepted updates from spawn (11417.5, 6877.5, 0) to (11419.5, 6875.5, 0) in both Steam and non-Steam server modes. An independent ordinary account in the non-Steam lane received the final native position and actor removal. The fixture also exposed a correction when a test observer occupied the walking route, so the successful walking fixture uses a separate observer spawn. Graphical observation by an ordinary Steam player remains to be verified.
+
+The packaged M4.3 fixture crossed from chunk (1426, 859) to (1427, 859) and then (1427, 860) in both server modes. After each accepted crossing the window kept 156 overlapping chunks, and the client loaded the final 13-chunk leading edge and completed the route.
+
+## Authoritative door actions
+
+The companion runs the existing `ISOpenCloseDoor` timed action locally and sends its commit through the authenticated lease. The server resolves the streamed door slot and sprite, checks adjacency and native door constraints, and invokes `IsoDoor.ToggleDoor`. The reply carries the native door state. The companion applies that state before advancing the workflow.
+
+The packaged M4.4 test confirmed opening and closing door (11419, 6875, 0), object slot 3, in Steam and non-Steam modes. The NPC walked from (11419.5, 6875.5) to (11419.5, 6874.5) between the server commits and verified the closed door blocked the return step. The vanilla RakNet door test also passed.
+
+
+## Delegated zombie movement (v9)
+
+`ServerMap.postupdate` invokes the companion owner to assign and expire short-lived grants for eligible zombies in the streamed actor view. The existing NPC hooks in `NetworkZombieManager.updateAuth` and `NetworkZombiePacker.getZombieData` consult the grant registry, and the `IsoZombie` pre-update, update and post-update hooks bypass server movement simulation for a live grant while preserving the server Lua zombie update callback. Ordinary player relevance ends the grant and returns the zombie to native ownership selection. The server applies only validated movement and facing; native combat, damage, world mutations and missing or expired grants remain server-controlled. A bot can hold up to 16 zombie grants within an 18-tile range and outside the 2.5-tile contact boundary. There are at most 64 live grants across the world.
+
+The companion loads native `ZombiePacket` baselines and runs the existing RakNet client CPU simulation on its native owner thread. Each result confirms accepted movement, provides a corrected baseline with a fresh token, or removes authority by omitting the ID. Wire and original-JAR transformation tests cover the protocol and hook contracts. Live movement, handoff to an ordinary observer, and mixed-player cleanup remain in the gameplay acceptance suite.
+
+
+## Bot accounts and player saves (v10)
+
+Set `-Dapocbr.npcCompanion.accounts=key-one=fixturebot,key-two=anotherbot` using the IDs of provisioned companion keys. Each username must exist in the server world's ordinary account registry with the LoginOnServer capability and no account second factor. Use dedicated bot accounts. The configured usernames are reserved case-insensitively for companion login while the agent uses this mapping. The API key authenticates the host and the binding grants access to the corresponding username. When the mapping is present, unbound keys may connect for host or content operations but cannot admit an actor. An empty mapping retains transient fixture admission. PostgreSQL player authority, the dictionary and mutation engine must be ready for persistent admission.
+
+The server reads the ordinary username identity and slot zero, reconstructs existing players through the relational loader, and binds live mutation observation to the same cursor used by native players. First login and dead characters use the standard creation receipt. Disconnect, timeout and native shutdown schedule a final sample and journal handoff. The player journal's pending-write gate prevents reconnect from loading a stale snapshot. The companion uses a disposable online presentation ID and has its own transport, independent of the durable username and character UUID.
+
+Mods may opt into the bounded Lua command exchange documented in the wire specification. The isolated `verifiesModCyclesAndRestoresPlayerAccount` companion fixture uses the idle world stream, a local test mod, and an optional `NPC_IT_ISOLATED_POSTGRES_URL` pointing to a dedicated loopback `companion_fixture` database. For persistence coverage provision the existing backend schemas and a fixture server entry with ID 8001. The fixture checks correlated Lua results, an independent server-clock event, server-side item and thirst mutations, and restoration after a dedicated server restart.

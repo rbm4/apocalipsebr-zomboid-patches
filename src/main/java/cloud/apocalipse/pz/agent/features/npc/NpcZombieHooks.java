@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.npc;
 
 import java.util.*;
+import cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies;
 import cloud.apocalipse.pz.agent.features.npc.zombies.*;
 import zombie.characters.IsoPlayer;
 import zombie.characters.IsoZombie;
@@ -21,6 +22,7 @@ public final class NpcZombieHooks {
     public static boolean auth(Object object){
         if(!ServerHumanFactory.ready())return false;
         var zombie=(IsoZombie)object;
+        if (CompanionZombies.owns(zombie)) return true;
         if(ServerCorpseDragAuthority.controls(zombie)){
             if(zombie.getOwner()!=null)NetworkZombieManager.getInstance().moveZombie(zombie,null,null);
             return true;
@@ -54,13 +56,16 @@ public final class NpcZombieHooks {
     public static void endFrame(){
         if(!ServerHumanFactory.ready())return;
         var result=new LinkedHashSet<IsoZombie>();
-        ServerZombieController.getInstance().addRelays(result);ServerCorpseDragAuthority.addRelays(result);relays=List.copyOf(result);
+        ServerZombieController.getInstance().addRelays(result);
+        ServerCorpseDragAuthority.addRelays(result);
+        CompanionZombies.relays().forEach(result::add);
+        relays = List.copyOf(result);
     }
     /** Immutable candidates for the current owner-thread packer frame. */
     public static List<IsoZombie> serverRelays() { return relays; }
 
     public static boolean ownsServerRelay(IsoZombie zombie) {
-        return ServerHumanFactory.ready() && (controlled(zombie)
+        return ServerHumanFactory.ready() && (CompanionZombies.owns(zombie) || controlled(zombie)
             || ServerZombieController.getInstance().relayingHandoff(zombie));
     }
 

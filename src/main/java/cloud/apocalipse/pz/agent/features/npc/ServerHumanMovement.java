@@ -2,6 +2,7 @@ package cloud.apocalipse.pz.agent.features.npc;
 
 import java.util.List;
 import java.util.Objects;
+import cloud.apocalipse.pz.companion.Wire;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator;
 import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Position;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid;
@@ -45,6 +46,10 @@ final class ServerHumanMovement implements MovementGrid {
     private final ServerHuman human;
     private final ServerHumanStride stride;
     private float stepSpeed;
+    private static final float COMPANION_WALK_SPEED = 1.5F;
+    private static final double MAX_COMPANION_CREDIT = 0.45;
+    private double companionCredit = MAX_COMPANION_CREDIT;
+    private long companionClock;
     private final HumanTraversal traversal;
     private MovementGrid policy;
     private boolean passNpcBodies;
@@ -215,6 +220,45 @@ final class ServerHumanMovement implements MovementGrid {
         return new Snapshot(human.player.getX(), human.player.getY(), human.player.getZ(),
             human.player.getDirectionAngleRadians(), travelDirection(),
             gait(), moving ? stepSpeed : 0, predictionDistanceUnits(), resolved.animation());
+    }
+
+    /** Commits a bounded walking step proposed by an externally simulated actor. */
+    boolean companionStep(Wire.MovementRequest request, boolean inView, long now) {
+        if (companionClock != 0) {
+            companionCredit = Math.min(MAX_COMPANION_CREDIT, companionCredit
+                    + Math.max(0, now - companionClock) / 1_000_000_000.0 * COMPANION_WALK_SPEED);
+        }
+        companionClock = now;
+        var actor = human.player;
+        float x = actor.getX(), y = actor.getY();
+        float nx = request.x(), ny = request.y();
+        double distance = Math.hypot(nx - x, ny - y);
+        var from = new Tile(actor.getXi(), actor.getYi());
+        var to = new Tile((int) Math.floor(nx), (int) Math.floor(ny));
+        var destination = inView ? square(to.x(), to.y()) : null;
+        boolean accepted = inView && !actor.isDead() && human.motionAllowed()
+                && request.z() == actor.getZ() && request.speed() <= COMPANION_WALK_SPEED
+                && distance <= companionCredit && destination != null && walkable(from) && walkable(to)
+                && (from.equals(to) || Math.abs((long) from.x() - to.x()) + Math.abs((long) from.y() - to.y()) == 1
+                        && traversal.walkingEdge(from, to))
+                && (distance == 0 || occupancyAllows(x, y, nx, ny, false) && !blocked(x, y, nx, ny));
+        if (accepted) {
+            companionCredit -= distance;
+            var previous = actor.getCurrentSquare();
+            if (previous != null && previous != destination) previous.getMovingObjects().remove(actor);
+            actor.setX(nx);
+            actor.setY(ny);
+            actor.realx = nx;
+            actor.realy = ny;
+            actor.setCurrentSquare(destination);
+            if (!destination.getMovingObjects().contains(actor)) destination.getMovingObjects().add(actor);
+            actor.setDirectionAngle((float) Math.toDegrees(Math.IEEEremainder(request.direction(), 2 * Math.PI)));
+            human.rememberPost();
+        }
+        moving = accepted && request.speed() > 0 && distance > 0;
+        stepSpeed = moving ? request.speed() : 0;
+        applyPresentation();
+        return accepted;
     }
 
     HumanActuator.MotionStatus update(long now) {

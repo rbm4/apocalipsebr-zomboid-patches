@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.lua.login;
 
 import cloud.apocalipse.pz.agent.features.clientmenu.SteamLoginPacketPayload;
+import cloud.apocalipse.pz.agent.features.npcbridge.CompanionRuntime;
 import java.util.ArrayList;
 import zombie.characters.*;
 import zombie.core.Core;
@@ -62,7 +63,7 @@ public final class PacketRuntime {
                     flow.clientVersion=text(packet,"clientVersion");flow.authType=(Integer)field(packet,"authType");
                     flow.password = flow.authType == SteamLoginPacketPayload.AUTH_TYPE
                         ? takeSteamToken(packet) : text(packet,"password");
-                    flow.processServer((PacketTypes.PacketType)kind,connection);
+                    if (!denyCompanionAccount(flow.username, connection)) flow.processServer((PacketTypes.PacketType)kind,connection);
                 }
                 case "GoogleAuthPacket" -> google(text(packet,"username"),text(packet,"code"),connection);
                 case "GoogleAuthKeyPacket" -> googleKey(packet,connection);
@@ -73,6 +74,12 @@ public final class PacketRuntime {
             if (steamLogin) SteamLoginDiagnostics.log(connection, "packet", SteamLoginDiagnostics.failureType(failure));
             ApocBRLoginGuard.deny(connection);
         }
+        return true;
+    }
+    private static boolean denyCompanionAccount(String username, UdpConnection connection) {
+        if (!CompanionRuntime.reservedUsername(username)) return false;
+        INetworkPacket.send(connection, PacketTypes.PacketType.AccessDenied, "AccessDenied");
+        connection.forceDisconnect("companion-account-reserved");
         return true;
     }
     private static void google(String user,String code,UdpConnection connection) {
@@ -86,6 +93,7 @@ public final class PacketRuntime {
     }
     private static void googleKey(Object packet,UdpConnection connection) {
         String user=text(packet,"username"),pass=text(packet,"password"),secret=text(packet,"key"),version=text(packet,"clientVersion");
+        if (denyCompanionAccount(user, connection)) return;
         int type=(Integer)field(packet,"authType");
         if(!Core.getInstance().getVersionNumber().equals(version)) {ApocBRLoginGuard.deny(connection);return;}
         connection.setIP(connection.getInetSocketAddress().getHostString());

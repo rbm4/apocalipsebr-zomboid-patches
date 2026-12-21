@@ -207,7 +207,7 @@ final class CompanionContent implements AutoCloseable {
         if (current == null || !current.offer().digest().equals(digest) || offset < 0 || offset >= current.offer().size()) {
             throw new IOException("Invalid content fetch");
         }
-        int count = (int) Math.min(Wire.MAX_PAYLOAD, current.offer().size() - offset);
+        int count = (int) Math.min(Wire.CONTENT_BLOCK_SIZE, current.offer().size() - offset);
         byte[] data = new byte[count];
         try (var input = new RandomAccessFile(current.archive().toFile(), "r")) {
             input.seek(offset);

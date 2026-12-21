@@ -22,6 +22,7 @@ public final class CompanionRuntime {
     private static CompanionKeys keys;
     private static NpcCompanionSpawn spawn;
     private static boolean actorAdmission;
+    private static CompanionAccounts accounts;
     private static CompanionActors actors;
     private static CompanionContent content;
     private static volatile CompanionListener listener;
@@ -31,6 +32,7 @@ public final class CompanionRuntime {
 
     static synchronized void configure(NpcCompanionSettings configuration) {
         keys = CompanionKeys.parse(configuration.apiKeys());
+        accounts = new CompanionAccounts(configuration.accounts(), keys);
         port = configuration.port();
         spawn = configuration.spawn();
         actorAdmission = AgentConfiguration.npcSettings().enabled() && AgentConfiguration.npcActorsEnabled();
@@ -52,7 +54,7 @@ public final class CompanionRuntime {
                     throw new IOException("The companion agent must be packaged against this game archive");
                 }
             }
-            if (actorAdmission) actors = new CompanionActors(spawn);
+            if (actorAdmission) actors = new CompanionActors(spawn, accounts);
             content = new CompanionContent();
             listener = new CompanionListener(keys, new Wire.Build(version, fingerprint),
                     SteamUtils.isSteamModeEnabled(), actorAdmission, port, content);
@@ -73,6 +75,16 @@ public final class CompanionRuntime {
         }
     }
 
+    public static boolean reservedUsername(String username) {
+        var configured = accounts;
+        return configured != null && configured.reserves(username);
+    }
+
+    public static void observePlayers() {
+        var activeActors = actors;
+        if (activeActors != null && GameServer.mainThread == Thread.currentThread()) activeActors.observePlayers();
+    }
+
     public static void beforeNativeShutdown() {
         if (listener == null || GameServer.mainThread != Thread.currentThread()) return;
         stop();
@@ -81,6 +93,7 @@ public final class CompanionRuntime {
 
     public static synchronized void stop() {
         stopped = true;
+        if (accounts != null) accounts.close();
         if (listener == null) return;
         listener.close();
         listener = null;

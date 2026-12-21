@@ -585,9 +585,12 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     /** NPC companion: externally provisioned API keys, as a comma-separated list. */
     public static final String NPC_COMPANION_API_KEYS = "APOCBR_NPC_COMPANION_API_KEYS";
 
+    /** NPC companion: comma-separated keyId=username bindings via -Dapocbr.npcCompanion.accounts. */
+    public static final String NPC_COMPANION_ACCOUNTS = "apocbr.npcCompanion.accounts";
+
     public record NpcCompanionSpawn(int x, int y, int z) { }
 
-    public record NpcCompanionSettings(int port, String apiKeys, NpcCompanionSpawn spawn) {
+    public record NpcCompanionSettings(int port, String apiKeys, NpcCompanionSpawn spawn, String accounts) {
         @Override public String toString() { return "NpcCompanionSettings[port=" + port + "]"; }
     }
 
@@ -607,7 +610,7 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
         if (port < 0 || port > 65535) throw new IllegalArgumentException(NPC_COMPANION_PORT + " must be a TCP port");
         String keys = environmentVariable(NPC_COMPANION_API_KEYS);
         if (keys == null || keys.isBlank()) throw new IllegalArgumentException("Set " + NPC_COMPANION_API_KEYS);
-        return new NpcCompanionSettings(port, keys, npcCompanionSpawn());
+        return new NpcCompanionSettings(port, keys, npcCompanionSpawn(), systemProperty(NPC_COMPANION_ACCOUNTS, ""));
     }
 
     private static NpcCompanionSpawn npcCompanionSpawn() {

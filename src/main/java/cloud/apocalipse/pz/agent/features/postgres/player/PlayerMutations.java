@@ -235,7 +235,10 @@ public final class PlayerMutations {
     }
     /** Pick only players observed in this traversal; offline loads cannot starve online players. */
     public static void endTick() {
-        try {if(graphPlayer!=null)reconcile(graphPlayer,graphTurn,System.nanoTime());}
+        try {
+            cloud.apocalipse.pz.agent.features.npcbridge.CompanionRuntime.observePlayers();
+            if(graphPlayer!=null)reconcile(graphPlayer,graphTurn,System.nanoTime());
+        }
         finally {graphPlayer=null;graphTurn=null;}
     }
     private static void cleanup(long now) {

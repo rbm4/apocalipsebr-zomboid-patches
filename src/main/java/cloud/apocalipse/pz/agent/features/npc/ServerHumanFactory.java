@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.npc;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.companion.Wire;
 
 import java.util.HashMap;
 import java.util.Iterator;
@@ -11,10 +12,16 @@ import java.util.Set;
 import java.util.Locale;
 import java.text.Normalizer;
 import cloud.apocalipse.pz.agent.features.npc.state.*;
+import zombie.characters.IsoPlayer;
 import zombie.core.raknet.UdpConnection;
+import zombie.core.network.ByteBufferWriter;
+import zombie.core.properties.IsoPropertyType;
 import zombie.debug.DebugLog;
 import zombie.iso.IsoWorld;
+import zombie.iso.IsoGridSquare;
+import zombie.iso.objects.IsoDoor;
 import zombie.network.GameServer;
+import zombie.network.ServerMap;
 
 /**
  * Server-thread lifecycle/native authority. Async mode runs only detached planning
@@ -267,7 +274,7 @@ public final class ServerHumanFactory {
         for (ServerHuman human : humans.values()) {
             ServerHumanMovement.Presentation previousMotion = human.movement.presentation();
             if(human.player.isDead())human.state.dispatch(new HumanMutation.Kill());
-            human.physiology.update(now);
+            if (!human.playerAccount) human.physiology.update(now);
             human.biteReaction.expire(human.player,human.state.snapshot().dead(),now);
             human.movement.recoverRestoredFloor(now);
             if(human.seating!=null)human.seating.tick(now);
@@ -297,7 +304,7 @@ public final class ServerHumanFactory {
             float previousDirection = human.player.getDirectionAngleRadians();
             ServerHumanTrading.update(human, now);
             ServerHumanDialogue.update(human, now);
-            human.activity.update(now, human.actuator::observe, human.actuator,human.state.snapshot());
+            if (!human.playerAccount) human.activity.update(now, human.actuator::observe, human.actuator,human.state.snapshot());
             human.movement.updateStairRecovery(now);
             human.speech.update(now);
             human.actuator.updateCorpseDrag(now);
@@ -340,6 +347,11 @@ public final class ServerHumanFactory {
 
     /** An authenticated connection owns this presentation for one lease. No NPC profile is saved. */
     public synchronized short spawnCompanion(ServerHumanDefinition definition, zombie.iso.IsoGridSquare square) {
+        return spawnCompanion(definition, square, null, false);
+    }
+
+    public synchronized short spawnCompanion(ServerHumanDefinition definition, IsoGridSquare square,
+                                              IsoPlayer restored, boolean playerAccount) {
         requireOwner();
         if (square == null || square.getX() != (int) definition.x() || square.getY() != (int) definition.y()
                 || square.getZ() != definition.z() || !square.isFree(true) || !square.TreatAsSolidFloor()) {
@@ -349,7 +361,7 @@ public final class ServerHumanFactory {
         registerDormant(definition);
         companionKeys.add(key);
         try {
-            short id = activate(key);
+            short id = activate(key, false, System.currentTimeMillis(), restored, playerAccount);
             ServerHuman human = humans.get(key);
             // A companion has no Steam account or UDP slot. Use the native remote player codec.
             human.player.setSteamID(0);
@@ -369,6 +381,63 @@ public final class ServerHumanFactory {
         return companionKeys.contains(key) && human != null && human.player.getOnlineID() == onlineId;
     }
 
+    /** The companion world adapter borrows the body only on the simulation owner. */
+    public synchronized IsoPlayer companionPlayer(String key, short onlineId) {
+        return hasCompanion(key, onlineId) ? humans.get(key).player : null;
+    }
+
+    public synchronized void companionTracked(String key, short onlineId) {
+        if (!hasCompanion(key, onlineId)) throw new IllegalStateException("Companion lease changed");
+        humans.get(key).trackedPlayerAccount = true;
+    }
+
+    public synchronized Wire.MovementResult moveCompanion(String key, Wire.MovementRequest request, boolean inView, long now)
+            throws java.io.IOException {
+        requireOwner();
+        if (!hasCompanion(key, request.actorId())) throw new java.io.IOException("Movement has no active actor lease");
+        var human = humans.get(key);
+        boolean accepted = human.movement.companionStep(request, inView, now);
+        ServerHumanTransport.movement(human);
+        var player = human.player;
+        return new Wire.MovementResult(request.actorId(), accepted ? Wire.MovementStatus.ACCEPTED : Wire.MovementStatus.CORRECTED,
+                player.getX(), player.getY(), player.getZ());
+    }
+
+    public synchronized byte[] operateCompanionDoor(String key, Wire.DoorRequest request) throws java.io.IOException {
+        requireOwner();
+        if (!hasCompanion(key, request.actorId())) throw new java.io.IOException("Door action has no active actor lease");
+        var human = humans.get(key);
+        var player = human.player;
+        var square = ServerMap.instance.getGridSquare(request.x(), request.y(), request.z());
+        if (player.isDead() || !human.motionAllowed() || square == null || request.index() >= square.getObjects().size()
+                || !(square.getObjects().get(request.index()) instanceof IsoDoor door)
+                || door.getSquare() != square || door.getSprite() == null || door.getSprite().getID() != request.spriteId()
+                || door.isOpen() == request.open() || door.isBarricaded()) return new byte[0];
+        var properties = door.getSprite().getProperties();
+        var side = player.getCurrentSquare();
+        if (side == null || door.getOppositeSquare() == null || side != square && side != door.getOppositeSquare()
+                || properties.has(IsoPropertyType.DOUBLE_DOOR) || properties.has(IsoPropertyType.GARAGE_DOOR)
+                || door.isObstructed() || request.open() && !door.couldBeOpen(player)) return new byte[0];
+
+        // This is the native ISOpenCloseDoor.complete effect, including collision and observer sync.
+        door.ToggleDoor(player);
+        if (door.isOpen() != request.open()) return new byte[0];
+        var state = java.nio.ByteBuffer.allocate(Wire.DOOR_STATE_BYTES);
+        door.syncIsoObjectSend(new ByteBufferWriter(state));
+        System.out.printf("NPC_COMPANION_DOOR_APPLIED actor=%d door=%d %d %d %d open=%s%n",
+                request.actorId(), request.x(), request.y(), request.z(), request.index(), door.isOpen());
+        return state.array();
+    }
+
+    public synchronized int saveCompanionProfile(String key, short onlineId, java.nio.ByteBuffer output)
+            throws java.io.IOException {
+        requireOwner();
+        if (!hasCompanion(key, onlineId)) throw new java.io.IOException("Companion profile lease is unavailable");
+        var player = humans.get(key).player;
+        player.save(output);
+        return player.bareHands.getID();
+    }
+
     public synchronized void removeCompanion(String key, short onlineId) {
         requireOwner();
         if (hasCompanion(key, onlineId)) retire(key, false);
@@ -378,6 +447,10 @@ public final class ServerHumanFactory {
         return activate(key,false,System.currentTimeMillis());
     }
     private short activate(String key,boolean respawn,long epochMs) {
+        return activate(key, respawn, epochMs, null, false);
+    }
+
+    private short activate(String key, boolean respawn, long epochMs, IsoPlayer restoredPlayer, boolean playerAccount) {
         requireOwner();
         if(configurationRejected||!companionKeys.contains(key)&&cloud.apocalipse.pz.agent.features.npc.persistence.ApocBRNpcStore.enabled()
                 &&(!configured||store==null||!store.healthy()))throw new IllegalStateException("NPC persistence not ready");
@@ -391,8 +464,8 @@ public final class ServerHumanFactory {
         try {
             short id = allocateId();
             if(instance.physiology().snapshot().dead())throw new IllegalStateException("Dead NPC physical state cannot activate");
-            ServerHuman human = new ServerHuman(definition,id,IsoWorld.instance.currentCell,instance.physiology(),traversalWorld);
-            if (human.light == null && !lampUnavailableLogged) {
+            ServerHuman human = new ServerHuman(definition,id,IsoWorld.instance.currentCell,instance.physiology(),traversalWorld,restoredPlayer,playerAccount);
+            if (!playerAccount && human.light == null && !lampUnavailableLogged) {
                 lampUnavailableLogged = true;
                 DebugLog.log("[ApocBR][NPC] Chest lamp unavailable; check the ApocBRNpcLighting mod and chest attachment slots");
             }

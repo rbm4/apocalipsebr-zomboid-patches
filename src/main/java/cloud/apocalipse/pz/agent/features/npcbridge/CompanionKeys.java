@@ -37,6 +37,8 @@ final class CompanionKeys {
         return new CompanionKeys(digests);
     }
 
+    boolean contains(String id) { return digests.containsKey(id); }
+
     int size() { return digests.size(); }
 
     boolean authorizes(ApiKey key) {

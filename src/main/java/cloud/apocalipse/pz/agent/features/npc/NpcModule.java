@@ -83,6 +83,10 @@ public final class NpcModule implements AgentModule {
             }
             checks.add(new HookCheck("npc-zombie-ambient-vision","zombie.characters.IsoZombie",
                 "updateVisionRadius",zombies,"usesAmbientVisionLight",false));
+            for (String phase : List.of("preupdate", "update", "postupdate")) {
+                checks.add(new HookCheck("npc-companion-zombie-" + phase, "zombie.characters.IsoZombie", phase,
+                    "cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies", "owns", false));
+            }
             String[][] contracts={
                 {"zombie.popman.NetworkZombieManager","updateAuth",zombies,"auth"},
                 {"zombie.popman.NetworkZombieManager","moveZombie",zombies,"move"},
@@ -244,6 +248,8 @@ public final class NpcModule implements AgentModule {
                 .visit(Advice.to(NpcZombieAdvice.NativeRemote.class).on(named("isRemote").and(hasDescriptor("()Z"))))
                 .visit(Advice.to(NpcZombieAdvice.NativeGui.class).on(named("updateForServerGui").and(hasDescriptor("()V"))));
             case "zombie.characters.IsoZombie"->builder
+                .visit(Advice.to(NpcZombieAdvice.CompanionSimulation.class)
+                    .on(namedOneOf("preupdate", "update", "postupdate").and(hasDescriptor("()V"))))
                 .visit(new NpcZombieVisionVisitor())
                 .visit(Advice.to(NpcZombieAdvice.NativeRemote.class).on(named("allowsInvisibleAnimationSkips").and(hasDescriptor("()Z"))))
                 .visit(Advice.to(NpcZombieAdvice.NativeRetarget.class).on(named("setTarget").and(hasDescriptor("(Lzombie/iso/IsoMovingObject;)V"))))

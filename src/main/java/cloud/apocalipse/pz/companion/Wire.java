@@ -9,10 +9,18 @@ import java.util.UUID;
 
 /** Companion wire codec. The mirrored source can build in either repository. */
 public final class Wire {
-    public static final int VERSION = 4;
+    public static final int VERSION = 10;
+    public static final int DOOR_REQUEST_BYTES = 20;
+    public static final int DOOR_STATE_BYTES = 28;
     public static final int HEARTBEAT_MS = 5_000;
     public static final int IDLE_MS = 15_000;
-    public static final int MAX_PAYLOAD = 1024 * 1024;
+    public static final int MAX_PAYLOAD = 8 * 1024 * 1024 + 128 * 1024;
+    public static final int CONTENT_BLOCK_SIZE = 1024 * 1024;
+    public static final int WORLD_RADIUS = 6;
+    public static final int MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+    public static final int MAX_OBJECT_BYTES = 64 * 1024;
+    public static final int MOVEMENT_REQUEST_BYTES = 30;
+    public static final int MOVEMENT_RESULT_BYTES = 15;
     private static final int MAGIC = 0x4e504342;
 
     private Wire() { }
@@ -20,7 +28,9 @@ public final class Wire {
     public enum Kind {
         HELLO(1), WELCOME(2), REJECT(3), PING(4), PONG(5), CLOSE(6), CLOSED(7),
         ACTOR_ACQUIRE(8), ACTOR_STATE(9), CONTENT_MANIFEST(10), CONTENT_OFFER(11),
-        CONTENT_FETCH(12), CONTENT_BYTES(13), CONTENT_READY(14), CONTENT_RESULT(15);
+        CONTENT_FETCH(12), CONTENT_BYTES(13), CONTENT_READY(14), CONTENT_RESULT(15),
+        WORLD_BOOTSTRAP(16), WORLD_BASELINE(17), WORLD_CHUNK(18), WORLD_CHUNK_STATE(19), WORLD_TIME(20), WORLD_TIME_STATE(21),
+        ACTOR_MOVEMENT(22), ACTOR_MOVEMENT_RESULT(23), ACTOR_DOOR(24), ACTOR_DOOR_RESULT(25), ZOMBIE_EXCHANGE(26), ZOMBIE_RESULT(27), MOD_COMMAND(28), MOD_RESULT(29);
         private final int code;
 
         Kind(int code) { this.code = code; }
@@ -189,6 +199,170 @@ public final class Wire {
         }
     }
 
+    public enum ChunkStatus {
+        WAITING, MISSING, UNCHANGED, SNAPSHOT;
+
+        public static ChunkStatus read(int code) throws IOException {
+            if (code < 0 || code >= values().length) throw new IOException("Invalid world chunk status");
+            return values()[code];
+        }
+    }
+
+    public record ChunkPosition(int x, int y) {
+        public static ChunkPosition at(float x, float y) {
+            return new ChunkPosition(Math.floorDiv((int) Math.floor(x), 8), Math.floorDiv((int) Math.floor(y), 8));
+        }
+
+        public boolean contains(ChunkPosition chunk) {
+            return Math.abs((long) chunk.x - x) <= WORLD_RADIUS
+                    && Math.abs((long) chunk.y - y) <= WORLD_RADIUS;
+        }
+    }
+
+    /** One single-panel door at a native square and object slot. */
+    public record DoorRequest(short actorId, int x, int y, int z, int index, int spriteId, boolean open) {
+        public void write(DataOutputStream output) throws IOException {
+            output.writeShort(actorId);
+            output.writeInt(x);
+            output.writeInt(y);
+            output.writeInt(z);
+            output.writeByte(index);
+            output.writeInt(spriteId);
+            output.writeBoolean(open);
+        }
+
+        public static DoorRequest read(DataInputStream input) throws IOException {
+            short actor = input.readShort();
+            int x = input.readInt(), y = input.readInt(), z = input.readInt();
+            int index = input.readUnsignedByte(), spriteId = input.readInt(), open = input.readUnsignedByte();
+            requireEnd(input);
+            if (actor < 0 || spriteId < 0 || open > 1) throw new IOException("Invalid companion door request");
+            return new DoorRequest(actor, x, y, z, index, spriteId, open == 1);
+        }
+    }
+
+    public record ChunkQuery(short actorId, int x, int y, String digest) {
+        public void write(DataOutputStream output) throws IOException {
+            output.writeShort(actorId);
+            output.writeInt(x);
+            output.writeInt(y);
+            output.writeUTF(digest);
+        }
+
+        public static ChunkQuery read(DataInputStream input) throws IOException {
+            var query = new ChunkQuery(input.readShort(), input.readInt(), input.readInt(), input.readUTF());
+            requireEnd(input);
+            if (query.actorId() < 0 || !(query.digest().isEmpty() || query.digest().matches("[0-9a-f]{64}"))) {
+                throw new IOException("Invalid world chunk query");
+            }
+            return query;
+        }
+    }
+
+    /** Native Prediction body (types 0 and 1) and PlayerPacket flags, bound to a leased online ID. */
+    public record MovementRequest(short actorId, int type, float x, float y, float z, float direction,
+            float moveDirection, float speed, int distance, short booleanVariables) {
+        public MovementRequest {
+            if (actorId < 0 || !Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)
+                    || !Float.isFinite(direction) || !Float.isFinite(moveDirection) || !Float.isFinite(speed)
+                    || speed < 0 || distance < 0 || distance > 10
+                    || !(type == 0 && distance == 0 || type == 1 && distance > 0 && speed > 0)) {
+                throw new IllegalArgumentException("Invalid companion movement prediction");
+            }
+        }
+
+        public void write(DataOutputStream output) throws IOException {
+            output.writeShort(actorId);
+            output.writeByte(type);
+            output.writeFloat(x);
+            output.writeFloat(y);
+            output.writeFloat(z);
+            output.writeFloat(direction);
+            output.writeFloat(moveDirection);
+            output.writeFloat(speed);
+            output.writeByte(distance);
+            output.writeShort(booleanVariables);
+        }
+
+        public static MovementRequest read(DataInputStream input) throws IOException {
+            try {
+                var result = new MovementRequest(input.readShort(), input.readUnsignedByte(), input.readFloat(),
+                        input.readFloat(), input.readFloat(), input.readFloat(), input.readFloat(), input.readFloat(),
+                        input.readUnsignedByte(), input.readShort());
+                requireEnd(input);
+                return result;
+            } catch (IllegalArgumentException error) {
+                throw new IOException("Invalid companion movement request", error);
+            }
+        }
+    }
+
+    public enum MovementStatus {
+        ACCEPTED, CORRECTED;
+
+        static MovementStatus read(int code) throws IOException {
+            return switch (code) {
+                case 0 -> ACCEPTED;
+                case 1 -> CORRECTED;
+                default -> throw new IOException("Unknown companion movement status");
+            };
+        }
+    }
+
+    /** The server's authoritative position after handling the correlated movement request. */
+    public record MovementResult(short actorId, MovementStatus status, float x, float y, float z) {
+        public MovementResult {
+            if (actorId < 0 || status == null || !Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+                throw new IllegalArgumentException("Invalid companion movement result");
+            }
+        }
+
+        public void write(DataOutputStream output) throws IOException {
+            output.writeShort(actorId);
+            output.writeByte(status == MovementStatus.ACCEPTED ? 0 : 1);
+            output.writeFloat(x);
+            output.writeFloat(y);
+            output.writeFloat(z);
+        }
+
+        public static MovementResult read(DataInputStream input) throws IOException {
+            try {
+                var result = new MovementResult(input.readShort(), MovementStatus.read(input.readUnsignedByte()),
+                        input.readFloat(), input.readFloat(), input.readFloat());
+                requireEnd(input);
+                return result;
+            } catch (IllegalArgumentException error) {
+                throw new IOException("Invalid companion movement result", error);
+            }
+        }
+    }
+
+    public static void writeBytes(DataOutputStream output, byte[] bytes, int limit) throws IOException {
+        if (bytes.length > limit) throw new IOException("World payload exceeds limit");
+        output.writeInt(bytes.length);
+        output.write(bytes);
+    }
+
+    public static byte[] readBytes(DataInputStream input, int limit) throws IOException {
+        int size = input.readInt();
+        if (size < 0 || size > limit || size > input.available()) throw new IOException("Invalid world payload size");
+        byte[] bytes = new byte[size];
+        input.readFully(bytes);
+        return bytes;
+    }
+
+    public static String chunkDigest(byte[] chunk, byte[] objects) {
+        try {
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            digest.update(java.nio.ByteBuffer.allocate(4).putInt(chunk.length).array());
+            digest.update(chunk);
+            digest.update(objects);
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
     public enum ActorStatus {
         WAITING_FOR_SPAWN(0), ACTIVE(1), UNAVAILABLE(2);
         private final int code;
@@ -202,14 +376,12 @@ public final class Wire {
         }
     }
 
-    public record ActorBaseline(short onlineId, String keyId, float x, float y, float z) {
+    public record ActorBaseline(short onlineId, String keyId, String name, float x, float y, float z) {
         public ActorBaseline {
-            if (onlineId < 0 || !validToken(keyId) || !Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+            if (onlineId < 0 || !validToken(keyId) || !name.matches("[A-Za-z0-9_.-]{1,68}") || !Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
                 throw new IllegalArgumentException("Invalid companion actor baseline");
             }
         }
-
-        public String name() { return "NPC-" + keyId; }
     }
 
     public record ActorState(ActorStatus status, ActorBaseline baseline) {
@@ -227,6 +399,7 @@ public final class Wire {
             if (baseline != null) {
                 output.writeShort(baseline.onlineId());
                 writeToken(output, baseline.keyId());
+                output.writeUTF(baseline.name());
                 output.writeFloat(baseline.x());
                 output.writeFloat(baseline.y());
                 output.writeFloat(baseline.z());
@@ -237,7 +410,7 @@ public final class Wire {
             ActorStatus status = ActorStatus.read(input.readUnsignedByte());
             try {
                 ActorBaseline baseline = status == ActorStatus.ACTIVE
-                        ? new ActorBaseline(input.readShort(), readToken(input), input.readFloat(), input.readFloat(),
+                        ? new ActorBaseline(input.readShort(), readToken(input), input.readUTF(), input.readFloat(), input.readFloat(),
                                 input.readFloat())
                         : null;
                 requireEnd(input);

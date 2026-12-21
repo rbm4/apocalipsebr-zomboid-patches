@@ -4,7 +4,22 @@ import cloud.apocalipse.pz.agent.config.AgentConfiguration.NpcCompanionSpawn;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanDefinition;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
 import cloud.apocalipse.pz.companion.Wire;
+import cloud.apocalipse.pz.companion.ModWire;
+import se.krka.kahlua.vm.KahluaTable;
+import se.krka.kahlua.vm.LuaClosure;
+import zombie.Lua.LuaManager;
+import cloud.apocalipse.pz.agent.features.postgres.player.PlayerMutations;
+import cloud.apocalipse.pz.agent.features.postgres.player.PlayerRuntime;
+import cloud.apocalipse.pz.agent.features.postgres.player.PlayerRuntime.CompanionProfile;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import zombie.characters.Capability;
+import zombie.characters.IsoPlayer;
+import zombie.characters.Roles;
+import zombie.core.Core;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import zombie.iso.IsoDirections;
@@ -16,78 +31,273 @@ import zombie.network.ServerMap;
 final class CompanionActors {
     private static final int SPAWN_RADIUS = 4;
     private static final long ADMISSION_INTERVAL = TimeUnit.MILLISECONDS.toNanos(250);
-    private record Lease(String key, Wire.ActorBaseline baseline) { }
+    private static final class Lease {
+        final String key;
+        final Wire.ActorBaseline baseline;
+        final HashSet<Wire.ChunkPosition> streamed = new HashSet<>();
+        final CompanionZombies zombies = new CompanionZombies();
+        Wire.ChunkPosition center;
+        UUID creation;
+        boolean persistent;
+
+        Lease(String key, Wire.ActorBaseline baseline) {
+            this.key = key;
+            this.baseline = baseline;
+            center = Wire.ChunkPosition.at(baseline.x(), baseline.y());
+        }
+
+        void recenter(Wire.MovementResult result) {
+            var next = Wire.ChunkPosition.at(result.x(), result.y());
+            if (center.equals(next)) return;
+            center = next;
+            streamed.removeIf(chunk -> !next.contains(chunk));
+            ServerMap.instance.characterIn(next.x(), next.y(), 15);
+        }
+    }
 
     private final NpcCompanionSpawn configuredSpawn;
     private final Map<CompanionListener.Session, Lease> leases = new HashMap<>();
+    private final Map<CompanionListener.Session, CompletableFuture<CompanionProfile>> profiles = new HashMap<>();
+    private final CompanionAccounts accounts;
     private ServerHumanFactory owner;
+    private final CompanionWorld world = new CompanionWorld();
+    private long lastWorldGeneration;
     private long nextAdmission = System.nanoTime();
+    private long lastAdmissionGeneration;
 
-    CompanionActors(NpcCompanionSpawn configuredSpawn) {
+    CompanionActors(NpcCompanionSpawn configuredSpawn, CompanionAccounts accounts) {
+        this.accounts = accounts;
         this.configuredSpawn = configuredSpawn;
     }
 
     void update(CompanionListener listener) {
-        if (Thread.currentThread() != GameServer.mainThread || !ServerHumanFactory.ready()) return;
+        if (Thread.currentThread() != GameServer.mainThread) return;
+        if (!ServerHumanFactory.ready()) {
+            leases.values().forEach(lease -> lease.zombies.close());
+            return;
+        }
         var factory = ServerHumanFactory.getInstance();
         if (owner != factory) {
             // The native actor runtime disposes its bodies before switching worlds.
             leases.keySet().forEach(session -> session.actor = Wire.ActorState.WAITING);
+            leases.values().forEach(lease -> lease.zombies.close());
+            leases.values().forEach(lease -> PlayerRuntime.forgetCompanionCreation(lease.creation));
             leases.clear();
+            discardProfiles();
             owner = factory;
         }
+        profiles.entrySet().removeIf(entry -> {
+            if (listener.owns(entry.getKey())) return false;
+            entry.getValue().cancel(false);
+            return true;
+        });
+        long now = System.nanoTime();
         for (var iterator = leases.entrySet().iterator(); iterator.hasNext();) {
             var entry = iterator.next();
             var lease = entry.getValue();
-            if (!listener.owns(entry.getKey()) || !factory.hasCompanion(lease.key(), lease.baseline().onlineId())) {
+            if (!listener.owns(entry.getKey()) || !factory.hasCompanion(lease.key, lease.baseline.onlineId())) {
                 iterator.remove();
-                factory.removeCompanion(lease.key(), lease.baseline().onlineId());
+                lease.zombies.close();
+                PlayerRuntime.forgetCompanionCreation(lease.creation);
+                factory.removeCompanion(lease.key, lease.baseline.onlineId());
                 entry.getKey().actor = Wire.ActorState.WAITING;
-                log("RELEASED", entry.getKey(), lease.baseline());
+                log("RELEASED", entry.getKey(), lease.baseline);
             } else {
-                keepLoaded((int) lease.baseline().x(), (int) lease.baseline().y());
+                if (lease.creation != null && PlayerRuntime.companionCreationCommitted(lease.creation)) {
+                    PlayerRuntime.forgetCompanionCreation(lease.creation);
+                    lease.creation = null;
+                    activate(entry.getKey(), lease);
+                }
+                lease.zombies.prune(factory.companionPlayer(lease.key, lease.baseline.onlineId()), lease.streamed, now);
+                ServerMap.instance.characterIn(lease.center.x(), lease.center.y(), entry.getKey().worldRequested ? 15 : 1);
             }
         }
 
-        long now = System.nanoTime();
-        for (var session : listener.sessions()) {
-            if (session.actorRequested && !leases.containsKey(session)
-                    && session.actor.status() != Wire.ActorStatus.UNAVAILABLE && listener.owns(session)) {
-                // Native postupdate cancels loading when a cell misses even one relevance pass.
-                if (configuredSpawn != null) keepLoaded(configuredSpawn.x(), configuredSpawn.y());
-                if (now - nextAdmission >= 0) {
-                    nextAdmission = now + ADMISSION_INTERVAL;
-                    admit(factory, listener, session);
+        // One world, movement or zombie request per owner tick, rotating by session generation.
+        Map.Entry<CompanionListener.Session, Lease> first = null;
+        Map.Entry<CompanionListener.Session, Lease> next = null;
+        for (var entry : leases.entrySet()) {
+            var pending = entry.getKey().worldRequest;
+            var movement = entry.getKey().movementRequest;
+            var zombies = entry.getKey().zombieRequest;
+            var mod = entry.getKey().modRequest;
+            if ((pending == null || pending.result().isDone()) && (movement == null || movement.result().isDone())
+                    && (zombies == null || zombies.result().isDone()) && (mod == null || mod.result().isDone())
+                    || !listener.owns(entry.getKey())) continue;
+            long generation = entry.getKey().generation();
+            if (first == null || generation < first.getKey().generation()) first = entry;
+            if (generation > lastWorldGeneration && (next == null || generation < next.getKey().generation())) next = entry;
+        }
+        var selected = next != null ? next : first;
+        if (selected != null) {
+            lastWorldGeneration = selected.getKey().generation();
+            var pending = selected.getKey().worldRequest;
+            var lease = selected.getValue();
+            var movement = selected.getKey().movementRequest;
+            var zombies = selected.getKey().zombieRequest;
+            var mod = selected.getKey().modRequest;
+            if (mod != null && !mod.result().isDone()) {
+                try {
+                    var player = factory.companionPlayer(lease.key, mod.request().actorId());
+                    mod.result().complete(lease.streamed.contains(lease.center) ? dispatchMod(player, mod.request()) : ModWire.Result.REJECTED);
+                } catch (RuntimeException | LinkageError failure) {
+                    mod.result().completeExceptionally(failure);
                 }
-                return;
+            } else if (zombies != null && !zombies.result().isDone()) {
+                try {
+                    var request = zombies.request();
+                    if (request.actorId() != lease.baseline.onlineId()) throw new java.io.IOException("Zombie actor lease changed");
+                    var player = factory.companionPlayer(lease.key, request.actorId());
+                    zombies.result().complete(lease.zombies.exchange(request, player, lease.streamed, now));
+                } catch (Exception | LinkageError error) {
+                    zombies.result().completeExceptionally(error);
+                }
+            } else if (movement != null && !movement.result().isDone()) {
+                try {
+                    var request = movement.request();
+                    if (request.actorId() != lease.baseline.onlineId()) throw new java.io.IOException("Movement actor lease changed");
+                    var destination = Wire.ChunkPosition.at(request.x(), request.y());
+                    var result = factory.moveCompanion(lease.key, request, lease.streamed.contains(destination), System.nanoTime());
+                    lease.recenter(result);
+                    movement.result().complete(result);
+                } catch (Exception | LinkageError error) {
+                    movement.result().completeExceptionally(error);
+                }
+            } else if (pending != null) {
+                var door = pending.door();
+                if (door != null && !lease.streamed.contains(Wire.ChunkPosition.at(door.x(), door.y()))) {
+                    pending.result().complete(new CompanionWorld.Capture(Wire.ChunkStatus.MISSING, new byte[0], new byte[0]));
+                } else {
+                    world.capture(pending, lease.baseline, lease.center, lease.key, factory);
+                }
+                if (pending.chunk() != null && pending.result().isDone() && !pending.result().isCompletedExceptionally()) {
+                    var chunk = new Wire.ChunkPosition(pending.chunk().x(), pending.chunk().y());
+                    if (pending.result().getNow(null).status() == Wire.ChunkStatus.SNAPSHOT) lease.streamed.add(chunk);
+                    else lease.streamed.remove(chunk);
+                }
             }
+        }
+
+        CompanionListener.Session firstAdmission = null;
+        CompanionListener.Session nextAdmissionSession = null;
+        for (var session : listener.sessions()) {
+            if (!session.actorRequested || leases.containsKey(session)
+                    || session.actor.status() == Wire.ActorStatus.UNAVAILABLE || !listener.owns(session)) continue;
+            // Keep the saved cell requested during every native relevance pass while admission waits.
+            var loading = profiles.get(session);
+            var profile = loading != null && loading.isDone() && !loading.isCompletedExceptionally()
+                    ? loading.getNow(null) : null;
+            if (profile != null && profile.restores()) {
+                keepLoaded((int) profile.coordinate("x"), (int) profile.coordinate("y"), 1);
+            } else if (configuredSpawn != null) {
+                keepLoaded(configuredSpawn.x(), configuredSpawn.y(), 1);
+            }
+            long generation = session.generation();
+            if (firstAdmission == null || generation < firstAdmission.generation()) firstAdmission = session;
+            if (generation > lastAdmissionGeneration && (nextAdmissionSession == null || generation < nextAdmissionSession.generation())) {
+                nextAdmissionSession = session;
+            }
+        }
+        var admission = nextAdmissionSession != null ? nextAdmissionSession : firstAdmission;
+        if (admission != null && now - nextAdmission >= 0) {
+            nextAdmission = now + ADMISSION_INTERVAL;
+            lastAdmissionGeneration = admission.generation();
+            admit(factory, listener, admission);
         }
     }
 
     private void admit(ServerHumanFactory factory, CompanionListener listener, CompanionListener.Session session) {
-        IsoGridSquare square = spawnSquare();
-        if (square == null) return;
         String key = "companion." + session.keyId();
-        float x = square.getX() + 0.5f;
-        float y = square.getY() + 0.5f;
-        int z = square.getZ();
+        short id = -1;
+        IsoPlayer restored = null;
         try {
-            String name = "NPC-" + session.keyId();
+            String worldName = Core.gameSaveWorld();
+            CompanionProfile profile = null;
+            if (accounts.enabled()) {
+                String username = accounts.username(session.keyId());
+                if (username == null) throw new IllegalStateException("The host key has no companion account");
+                if (!PlayerRuntime.companionReady()) throw new IllegalStateException("Player mutations are unavailable");
+                var loading = profiles.computeIfAbsent(session, ignored -> accounts.load(worldName, username));
+                if (!loading.isDone()) return;
+                profile = loading.join();
+                var role = Roles.getRoleById(profile.roleId());
+                if (role == null || !role.hasCapability(Capability.LoginOnServer)) {
+                    throw new IllegalStateException("Companion account cannot log in");
+                }
+                if (nativeUsernameInUse(profile.username())) throw new IllegalStateException("Companion username is in use");
+            }
+            boolean restore = profile != null && profile.restores();
+            var square = restore
+                    ? findSquare((int) profile.coordinate("x"), (int) profile.coordinate("y"), (int) profile.coordinate("z"))
+                    : spawnSquare();
+            if (square == null) return;
+            boolean exact = restore && square.getX() == (int) profile.coordinate("x") && square.getY() == (int) profile.coordinate("y");
+            float x = exact ? profile.coordinate("x") : square.getX() + 0.5f;
+            float y = exact ? profile.coordinate("y") : square.getY() + 0.5f;
+            int z = square.getZ();
+            String name = profile == null ? "NPC-" + session.keyId() : profile.username();
             var definition = new ServerHumanDefinition(key, name, name, x, y, z,
                     IsoDirections.S, false, "Generic01", "stationary");
-            short id = factory.spawnCompanion(definition, square);
-            if (!listener.owns(session)) {
-                factory.removeCompanion(key, id);
-                return;
+            if (!listener.owns(session)) return;
+            if (restore) restored = PlayerRuntime.reconstructCompanion(profile);
+            id = factory.spawnCompanion(definition, square, restored, profile != null);
+            var baseline = new Wire.ActorBaseline(id, session.keyId(), name, x, y, z);
+            var lease = new Lease(key, baseline);
+            if (profile != null) {
+                var player = factory.companionPlayer(key, id);
+                lease.creation = PlayerRuntime.trackCompanion(player, worldName, profile);
+                factory.companionTracked(key, id);
+                lease.persistent = true;
             }
-            var baseline = new Wire.ActorBaseline(id, session.keyId(), x, y, z);
-            leases.put(session, new Lease(key, baseline));
-            session.actor = new Wire.ActorState(Wire.ActorStatus.ACTIVE, baseline);
-            log("ADMITTED", session, baseline);
+            profiles.remove(session);
+            leases.put(session, lease);
+            if (lease.creation == null) activate(session, lease);
         } catch (RuntimeException | LinkageError error) {
+            profiles.remove(session);
+            if (id >= 0) factory.removeCompanion(key, id);
+            else if (restored != null) PlayerRuntime.discard(restored);
+            if (error instanceof CompletionException && error.getCause() instanceof java.sql.SQLException sql
+                    && "55000".equals(sql.getSQLState())) return;
             session.actor = Wire.ActorState.UNAVAILABLE;
-            System.err.println("NPC_COMPANION_ACTOR_REJECTED keyId=" + session.keyId() + " issue=" + error);
+            System.err.println("NPC_COMPANION_ACTOR_REJECTED keyId=" + session.keyId() + " issue=" + error.getMessage());
         }
+    }
+
+    private static ModWire.Result dispatchMod(IsoPlayer player, ModWire.Command request) {
+        if (player == null || player.isDead()
+                || !(LuaManager.env.rawget("ApocBRCompanionCommands") instanceof KahluaTable routes)
+                || !(routes.rawget(request.module()) instanceof KahluaTable module)
+                || !(module.rawget(request.command()) instanceof LuaClosure handler)) return ModWire.Result.REJECTED;
+        var result = LuaManager.caller.protectedCall(LuaManager.thread, handler, player, request.payload());
+        if (!result.isSuccess() || result.isEmpty() || !(result.getFirst() instanceof String payload)
+                || payload.length() > ModWire.MAX_VALUE) return ModWire.Result.REJECTED;
+        return new ModWire.Result(true, payload);
+    }
+
+    private static boolean nativeUsernameInUse(String username) {
+        for (var connection : GameServer.udpEngine.connections) {
+            for (String name : connection.usernames) if (username.equalsIgnoreCase(name)) return true;
+        }
+        return false;
+    }
+
+    private static void activate(CompanionListener.Session session, Lease lease) {
+        session.actor = new Wire.ActorState(Wire.ActorStatus.ACTIVE, lease.baseline);
+        log("ADMITTED", session, lease.baseline);
+    }
+
+    void observePlayers() {
+        if (!ServerHumanFactory.ready() || owner != ServerHumanFactory.getInstance()) return;
+        for (var lease : leases.values()) {
+            if (!lease.persistent || lease.creation != null) continue;
+            var player = owner.companionPlayer(lease.key, lease.baseline.onlineId());
+            if (player != null) PlayerMutations.observe(player);
+        }
+    }
+
+    private void discardProfiles() {
+        profiles.values().forEach(result -> result.cancel(false));
+        profiles.clear();
     }
 
     private IsoGridSquare spawnSquare() {
@@ -109,11 +319,14 @@ final class CompanionActors {
     }
 
     void shutdown() {
+        discardProfiles();
+        leases.values().forEach(lease -> PlayerRuntime.forgetCompanionCreation(lease.creation));
+        leases.values().forEach(lease -> lease.zombies.close());
         if (owner != null && ServerHumanFactory.ready() && owner == ServerHumanFactory.getInstance()) {
             leases.forEach((session, lease) -> {
                 try {
-                    owner.removeCompanion(lease.key(), lease.baseline().onlineId());
-                    log("RELEASED", session, lease.baseline());
+                    owner.removeCompanion(lease.key, lease.baseline.onlineId());
+                    log("RELEASED", session, lease.baseline);
                 } catch (RuntimeException | LinkageError failure) {
                     System.err.println("NPC_COMPANION_ACTOR_REMOVE_FAILED " + failure.getClass().getSimpleName());
                 }
@@ -137,9 +350,9 @@ final class CompanionActors {
         return null;
     }
 
-    private static void keepLoaded(int x, int y) {
+    private static void keepLoaded(int x, int y, int width) {
         // One native server cell ahead of postupdate; no client-specified area or world reference crosses the wire.
-        ServerMap.instance.characterIn(x / 8, y / 8, 1);
+        ServerMap.instance.characterIn(x / 8, y / 8, width);
     }
 
     private static void log(String event, CompanionListener.Session session, Wire.ActorBaseline baseline) {

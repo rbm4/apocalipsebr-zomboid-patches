@@ -20,6 +20,8 @@ final class ServerHuman {
     final ServerHumanDefinition definition;
     final String incarnation = java.util.UUID.randomUUID().toString();
     final IsoPlayer player;
+    final boolean playerAccount;
+    boolean trackedPlayerAccount;
     final Set<UdpConnection> viewers = Collections.newSetFromMap(new IdentityHashMap<>());
     final java.util.Map<UdpConnection, ServerHumanTransport.MovementPresentation> movementPresentation = new IdentityHashMap<>();
     final ServerHumanMovementVariables movementVariables = new ServerHumanMovementVariables();
@@ -94,48 +96,21 @@ final class ServerHuman {
 
     ServerHuman(ServerHumanDefinition definition, short onlineId, IsoCell cell, cloud.apocalipse.pz.agent.features.npc.state.HumanStateStore state,
                 cloud.apocalipse.pz.agent.features.npc.traversal.TraversalWorld traversalWorld) {
+        this(definition, onlineId, cell, state, traversalWorld, null, false);
+    }
+
+    ServerHuman(ServerHumanDefinition definition, short onlineId, IsoCell cell,
+                cloud.apocalipse.pz.agent.features.npc.state.HumanStateStore state,
+                cloud.apocalipse.pz.agent.features.npc.traversal.TraversalWorld traversalWorld,
+                IsoPlayer restored, boolean playerAccount) {
         this.state=state;
+        this.playerAccount = playerAccount;
         this.definition = definition;
         this.profile = ServerHumanProfiles.registry().require(definition.profileId());
         this.activity = new HumanActivityController(ServerHumanProfiles.registry().create(profile),profile.dialogue(),profile.trading());
-        SurvivorDesc descriptor = new SurvivorDesc(false);
-        descriptor.setFemale(definition.female());
-        descriptor.setForename(definition.displayName());
-        descriptor.setSurname("");
-        descriptor.getHumanVisual().setSkinTextureIndex(0);
-        descriptor.getHumanVisual().setHairModel(definition.female() ? "Bob" : "Short");
-        descriptor.getHumanVisual().setBeardModel("");
-        descriptor.dressInNamedOutfit(definition.outfit());
-
-        // Zero coordinates avoid IsoGameCharacter's automatic addMovingObject path.
-        this.player = new IsoPlayer(cell, descriptor, 0, 0, 0);
+        this.player = restored == null ? createPlayer(definition, cell) : restored;
         try {
-        // Also detach additions made by constructor callbacks. No server chunks are pinned.
-        cell.getAddList().remove(this.player);
-        cell.getObjectList().remove(this.player);
-        this.player.removeFromSquare();
-        this.player.remote = true;
-        this.player.playerIndex = -1;
-        this.player.setOnlineID(onlineId);
-        // Stock overhead rendering resets displayName and rebuilds it from username.
-        // The factory reserves this presentation name for the lifetime of the process.
-        this.player.setUsername(definition.displayName());
-        this.player.setDisplayName(definition.displayName());
-        // The server initializes this actor's flags without a player's self-toggle permissions.
-        if (!this.player.isDead()) this.player.getCheats().set(CheatType.GOD_MODE, profile.cheats().godMode());
-        // Native ghost mode aliases invisibility in 42.22.2 and would hide the
-        // actor from ordinary clients. Zombie immunity is owned independently
-        // by ServerHumanZombieVictims using the profile's ghostMode flag.
-        this.player.getCheats().set(CheatType.INVISIBLE, profile.cheats().invisible());
-        this.player.setX(definition.x());
-        this.player.setY(definition.y());
-        this.player.setZ(definition.z());
-        this.player.realx = definition.x();
-        this.player.realy = definition.y();
-        this.player.realz = (byte)definition.z();
-        this.player.setForwardIsoDirection(definition.facing());
-        this.player.setVariable("IdleSpeed", 1.0F);
-        rememberPost();
+        initializePlayer(definition, onlineId, cell, restored != null);
         this.movement = new ServerHumanMovement(this, traversalWorld);
         this.walking = new ServerHumanWalking(this);
         this.territory = new ServerHumanTerritory(this);
@@ -157,11 +132,54 @@ final class ServerHuman {
         // Native Safety starts enabled. A combatant must advertise safety off to
         // stock clients, or two safety-on actors are filtered before any hit packet.
         if(ServerHumanRetaliation.module(this)!=null)this.player.getSafety().setEnabled(false);
-        this.light = ServerHumanLight.mount(player);
+        this.light = playerAccount ? null : ServerHumanLight.mount(player);
         } catch(RuntimeException|LinkageError failure){
             cleanupPartial(failure);
             throw failure;
         }
+    }
+
+    private static IsoPlayer createPlayer(ServerHumanDefinition definition, IsoCell cell) {
+        var descriptor = new SurvivorDesc(false);
+        descriptor.setFemale(definition.female());
+        descriptor.setForename(definition.displayName());
+        descriptor.setSurname("");
+        descriptor.getHumanVisual().setSkinTextureIndex(0);
+        descriptor.getHumanVisual().setHairModel(definition.female() ? "Bob" : "Short");
+        descriptor.getHumanVisual().setBeardModel("");
+        descriptor.dressInNamedOutfit(definition.outfit());
+
+        // Zero coordinates avoid IsoGameCharacter's automatic addMovingObject path.
+        return new IsoPlayer(cell, descriptor, 0, 0, 0);
+    }
+
+    private void initializePlayer(ServerHumanDefinition definition, short onlineId, IsoCell cell, boolean restored) {
+        // Also detach additions made by constructor callbacks. No server chunks are pinned.
+        cell.getAddList().remove(this.player);
+        cell.getObjectList().remove(this.player);
+        this.player.removeFromSquare();
+        this.player.remote = true;
+        this.player.playerIndex = -1;
+        this.player.setOnlineID(onlineId);
+        // Stock overhead rendering resets displayName and rebuilds it from username.
+        // The factory reserves this presentation name for the lifetime of the process.
+        this.player.setUsername(definition.displayName());
+        this.player.setDisplayName(definition.displayName());
+        // The server initializes this actor's flags without a player's self-toggle permissions.
+        if (!playerAccount && !this.player.isDead()) this.player.getCheats().set(CheatType.GOD_MODE, profile.cheats().godMode());
+        // Native ghost mode aliases invisibility in 42.22.2 and would hide the
+        // actor from ordinary clients. Zombie immunity is owned independently
+        // by ServerHumanZombieVictims using the profile's ghostMode flag.
+        if (!playerAccount) this.player.getCheats().set(CheatType.INVISIBLE, profile.cheats().invisible());
+        this.player.setX(definition.x());
+        this.player.setY(definition.y());
+        this.player.setZ(definition.z());
+        this.player.realx = definition.x();
+        this.player.realy = definition.y();
+        this.player.realz = (byte)definition.z();
+        if (!restored) this.player.setForwardIsoDirection(definition.facing());
+        this.player.setVariable("IdleSpeed", 1.0F);
+        rememberPost();
     }
 
     /** Native construction succeeded but an adapter rejected initialization: release every acquired capability. */
@@ -207,6 +225,17 @@ final class ServerHuman {
     void dispose() {
         if (disposed) return;
         disposed = true;
+        try {
+            if (trackedPlayerAccount) {
+                cloud.apocalipse.pz.agent.features.postgres.player.PlayerRuntime.closeCompanion(player);
+                trackedPlayerAccount = false;
+            }
+        } finally {
+            disposePresentation();
+        }
+    }
+
+    private void disposePresentation() {
         stopActivities();
         // Never call normal disconnectPlayer(): this actor has no account/connection/save.
         for (UdpConnection connection : viewers) {
@@ -215,6 +244,7 @@ final class ServerHuman {
         viewers.clear();
         movementPresentation.clear();
         equipmentPresentation.clear();
+        if (playerAccount) zombie.iso.IsoWorld.instance.survivorDescriptors.remove(player.getDescriptor().getID(), player.getDescriptor());
         player.getDescriptor().setInstance(null);
         player.getCell().getAddList().remove(player);
         player.getCell().getObjectList().remove(player);

@@ -1,6 +1,8 @@
 package cloud.apocalipse.pz.agent.features.npcbridge;
 
 import cloud.apocalipse.pz.companion.Wire;
+import cloud.apocalipse.pz.companion.ModWire;
+import cloud.apocalipse.pz.companion.ZombieWire;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -15,6 +17,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -74,6 +77,12 @@ final class CompanionListener implements AutoCloseable {
         volatile boolean actorRequested;
         boolean contentValidated;
         volatile Wire.ActorState actor = Wire.ActorState.WAITING;
+        volatile boolean worldRequested;
+        volatile CompanionWorld.Request worldRequest;
+        boolean worldBootstrapped;
+        volatile MovementWork movementRequest;
+        volatile ZombieWork zombieRequest;
+        volatile ModWork modRequest;
 
         Session(long generation, String keyId) {
             this.generation = generation;
@@ -83,6 +92,18 @@ final class CompanionListener implements AutoCloseable {
         UUID id() { return id; }
         long generation() { return generation; }
         String keyId() { return keyId; }
+    }
+
+    record MovementWork(Wire.MovementRequest request, CompletableFuture<Wire.MovementResult> result) {
+        MovementWork(Wire.MovementRequest request) { this(request, new CompletableFuture<>()); }
+    }
+
+    record ZombieWork(ZombieWire.Request request, CompletableFuture<ZombieWire.Result> result) {
+        ZombieWork(ZombieWire.Request request) { this(request, new CompletableFuture<>()); }
+    }
+
+    record ModWork(ModWire.Command request, CompletableFuture<ModWire.Result> result) {
+        ModWork(ModWire.Command request) { this(request, new CompletableFuture<>()); }
     }
 
     java.util.Collection<Session> sessions() { return active.values(); }
@@ -166,6 +187,12 @@ final class CompanionListener implements AutoCloseable {
                 int maximum = switch (frame.kind()) {
                     case CONTENT_FETCH -> 80;
                     case CONTENT_READY -> 1024;
+                    case WORLD_BOOTSTRAP, WORLD_TIME -> 2;
+                    case WORLD_CHUNK -> 80;
+                    case ACTOR_MOVEMENT -> Wire.MOVEMENT_REQUEST_BYTES;
+                    case ACTOR_DOOR -> Wire.DOOR_REQUEST_BYTES;
+                    case ZOMBIE_EXCHANGE -> ZombieWire.REQUEST_BYTES;
+                    case MOD_COMMAND -> ModWire.MAX_REQUEST_BYTES;
                     default -> 0;
                 };
                 if (frame.size() > maximum) throw new IOException("Unexpected companion payload");
@@ -199,6 +226,46 @@ final class CompanionListener implements AutoCloseable {
                     System.out.printf("NPC_COMPANION_CONTENT_%s session=%s%n",
                             session.contentValidated ? "VALIDATED" : "REJECTED", session.id());
                     if (!session.contentValidated) return;
+                } else if (frame.matches(WORLD_BOOTSTRAP, session.generation(), request)) {
+                    var payload = Wire.payload(input, frame);
+                    short actor = payload.readShort();
+                    Wire.requireEnd(payload);
+                    var capture = captureWorld(session, new CompanionWorld.Request(actor, null));
+                    Wire.send(output, WORLD_BASELINE, session.generation(), request, capture.data());
+                    session.worldBootstrapped = true;
+                } else if (frame.matches(WORLD_TIME, session.generation(), request)) {
+                    var payload = Wire.payload(input, frame);
+                    short actor = payload.readShort();
+                    Wire.requireEnd(payload);
+                    var capture = captureWorld(session, CompanionWorld.Request.clock(actor));
+                    Wire.send(output, WORLD_TIME_STATE, session.generation(), request, capture.data());
+                } else if (frame.matches(WORLD_CHUNK, session.generation(), request)) {
+                    var query = Wire.ChunkQuery.read(Wire.payload(input, frame));
+                    var capture = captureWorld(session, new CompanionWorld.Request(query.actorId(), query));
+                    Wire.send(output, WORLD_CHUNK_STATE, session.generation(), request, CompanionWorld.encodeChunk(query, capture));
+                } else if (frame.matches(ACTOR_MOVEMENT, session.generation(), request)) {
+                    var movement = Wire.MovementRequest.read(Wire.payload(input, frame));
+                    var result = moveActor(session, new MovementWork(movement));
+                    bytes.reset();
+                    result.write(new DataOutputStream(bytes));
+                    Wire.send(output, ACTOR_MOVEMENT_RESULT, session.generation(), request, bytes.toByteArray());
+                } else if (frame.matches(ACTOR_DOOR, session.generation(), request)) {
+                    if (!session.worldBootstrapped) throw new IOException("Door action requires a world baseline");
+                    var door = Wire.DoorRequest.read(Wire.payload(input, frame));
+                    var capture = captureWorld(session, CompanionWorld.Request.door(door));
+                    Wire.send(output, ACTOR_DOOR_RESULT, session.generation(), request, capture.data());
+                } else if (frame.matches(ZOMBIE_EXCHANGE, session.generation(), request)) {
+                    var exchange = ZombieWire.Request.read(Wire.payload(input, frame));
+                    var result = exchangeZombies(session, new ZombieWork(exchange));
+                    bytes.reset();
+                    result.write(new DataOutputStream(bytes));
+                    Wire.send(output, ZOMBIE_RESULT, session.generation(), request, bytes.toByteArray());
+                } else if (frame.matches(MOD_COMMAND, session.generation(), request)) {
+                    var command = ModWire.Command.read(Wire.payload(input, frame));
+                    var result = modCommand(session, new ModWork(command));
+                    bytes.reset();
+                    result.write(new DataOutputStream(bytes));
+                    Wire.send(output, MOD_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ACTOR_ACQUIRE, session.generation(), request)) {
                     if (!session.contentValidated) throw new IOException("Companion content has not been validated");
                     session.actorRequested = actorAdmission;
@@ -221,11 +288,92 @@ final class CompanionListener implements AutoCloseable {
                 reason = "IDLE_TIMEOUT";
             } else if (!(failure instanceof EOFException)) {
                 reason = "IO_OR_PROTOCOL";
+                if (failure.getCause() != null) System.err.println("NPC_COMPANION_REQUEST_FAILED " + failure.getCause());
             }
         } finally {
             if (session != null) release(session, reason);
             peers.remove(raw);
             capacity.release();
+        }
+    }
+
+    private CompanionWorld.Capture captureWorld(Session session, CompanionWorld.Request request) throws IOException {
+        var baseline = session.actor.baseline();
+        if (!session.contentValidated || baseline == null || baseline.onlineId() != request.actorId()) {
+            throw new IOException("World streaming requires an admitted actor");
+        }
+        session.worldRequested = true;
+        session.worldRequest = request;
+        try {
+            return request.result().get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("World capture interrupted", interrupted);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+            throw new IOException("World capture failed", failure);
+        } finally {
+            request.result().cancel(false);
+            session.worldRequest = null;
+        }
+    }
+
+    private Wire.MovementResult moveActor(Session session, MovementWork work) throws IOException {
+        var baseline = session.actor.baseline();
+        if (!session.contentValidated || !session.worldBootstrapped || baseline == null
+                || baseline.onlineId() != work.request().actorId() || !owns(session)) {
+            throw new IOException("Movement requires an admitted actor and world baseline");
+        }
+        session.movementRequest = work;
+        try {
+            return work.result().get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Movement interrupted", interrupted);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+            throw new IOException("Movement failed", failure);
+        } finally {
+            work.result().cancel(false);
+            session.movementRequest = null;
+        }
+    }
+
+    private ZombieWire.Result exchangeZombies(Session session, ZombieWork work) throws IOException {
+        var baseline = session.actor.baseline();
+        if (!session.contentValidated || !session.worldBootstrapped || baseline == null
+                || baseline.onlineId() != work.request().actorId() || !owns(session)) {
+            throw new IOException("Zombie exchange requires an admitted actor and world baseline");
+        }
+        session.zombieRequest = work;
+        try {
+            return work.result().get(Wire.IDLE_MS / 2, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Zombie exchange interrupted", interrupted);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+            throw new IOException("Zombie exchange failed", failure);
+        } finally {
+            work.result().cancel(false);
+            session.zombieRequest = null;
+        }
+    }
+
+    private ModWire.Result modCommand(Session session, ModWork work) throws IOException {
+        var actor = session.actor.baseline();
+        if (!session.contentValidated || !session.worldBootstrapped || actor == null
+                || actor.onlineId() != work.request().actorId() || !owns(session)) {
+            throw new IOException("Mod commands require a bootstrapped actor");
+        }
+        session.modRequest = work;
+        try {
+            return work.result().get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Mod command interrupted", interrupted);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+            throw new IOException("Mod command failed", failure);
+        } finally {
+            work.result().cancel(false);
+            session.modRequest = null;
         }
     }
 

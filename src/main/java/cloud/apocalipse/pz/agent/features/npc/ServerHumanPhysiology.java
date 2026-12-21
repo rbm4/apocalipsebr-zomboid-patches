@@ -69,6 +69,7 @@ final class ServerHumanPhysiology {
         project();
     }
     void project(){
+        if (human.playerAccount) return;
         var v=human.state.snapshot().vitals();
         projectedHealth=v.health();
         human.player.setHealth(v.health());

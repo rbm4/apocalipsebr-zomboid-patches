@@ -78,6 +78,84 @@ public final class PlayerRuntime {
         if (!PlayerSync.readable(world, identity, slot, coop)) throw new java.sql.SQLException("Player persistence is pending", "55000");
         return new PlayerReader().load(world, identity, slot, coop);
     }
+    /** Detached result of the companion account check and slot-zero load. */
+    public record CompanionProfile(String username, int roleId, PlayerReader.Profile data) {
+        public boolean restores() {
+            return data != null && !Boolean.TRUE.equals(data.one("character_state").get("is_dead"));
+        }
+        public float coordinate(String axis) {
+            return ((Number) data.one("character_state").get(axis)).floatValue();
+        }
+    }
+
+    public static boolean companionReady() {
+        return enabled() && AgentConfiguration.playerMutationsEnabled() && PlayerJournal.journaling();
+    }
+
+    public static CompanionProfile loadCompanion(String world, String username) throws java.sql.SQLException {
+        if (!companionReady()) throw new java.sql.SQLException("Player mutation engine unavailable");
+        try (var conn = PostgresRuntime.borrowBackground();
+             var query = conn.prepareStatement("""
+                     SELECT username, role FROM public.whitelist
+                     WHERE world = ? AND lower(username) = lower(?)
+                       AND coalesce(googlekey, '') = '' LIMIT 2
+                     """)) {
+            query.setQueryTimeout(3);
+            query.setString(1, world);
+            query.setString(2, username);
+            try (var rows = query.executeQuery()) {
+                if (!rows.next()) throw new java.sql.SQLException("Companion account is unavailable");
+                var canonical = rows.getString(1);
+                int role = rows.getInt(2);
+                if (rows.next()) throw new java.sql.SQLException("Ambiguous companion account");
+                return new CompanionProfile(canonical, role, read(world, canonical, 0, false));
+            }
+        }
+    }
+
+    public static IsoPlayer reconstructCompanion(CompanionProfile profile) {
+        owner();
+        if (!profile.restores()) return null;
+        var player = PlayerReconstruction.reconstruct(profile.data(), 0);
+        try {
+            PlayerReconstruction.publishDescriptorIdentity(player);
+            PlayerReconstruction.restoreEquipmentState(player, true);
+            return player;
+        } catch (RuntimeException | LinkageError failure) {
+            discard(player);
+            throw failure;
+        }
+    }
+
+    public static UUID trackCompanion(IsoPlayer player, String world, CompanionProfile profile) {
+        owner();
+        if (!companionReady() || !PlayerSync.readable(world, profile.username(), 0, false)) {
+            throw new IllegalStateException("Companion profile changed during admission");
+        }
+        if (profile.restores()) {
+            PlayerSync.register(player, world, profile.username(), 0, false, profile.data());
+            return null;
+        }
+        try {
+            return PlayerSync.create(player, world, profile.username(), 0, false, IsoWorld.getWorldVersion());
+        } catch (RuntimeException | LinkageError failure) {
+            PlayerMutations.unregister(player);
+            throw failure;
+        }
+    }
+
+    public static boolean companionCreationCommitted(UUID receipt) { return PlayerSync.creationIsCommitted(receipt); }
+    public static void forgetCompanionCreation(UUID receipt) { PlayerSync.forgetCreation(receipt); }
+
+    public static void closeCompanion(IsoPlayer player) {
+        owner();
+        try {
+            finalSave(player);
+        } finally {
+            PlayerMutations.unregister(player);
+        }
+    }
+
     public static void profile(Object request, Object transport) {
         owner(); var connection = (UdpConnection) transport; int slot = number(get(request, "playerIndex"));
         // Native clients request slot four to terminate a full four-character profile scan.

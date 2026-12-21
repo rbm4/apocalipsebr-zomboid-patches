@@ -12,6 +12,7 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
 
 public final class CompanionModule implements AgentModule {
     private static final String SERVER = "zombie.network.GameServer";
+    private static final String LOGIN = "zombie.network.packets.connection.LoginPacket";
     private static final String MAP = "zombie.network.ServerMap";
 
     @Override public String name() { return "npc-companion"; }
@@ -22,7 +23,7 @@ public final class CompanionModule implements AgentModule {
 
     @Override public void initialize() {
         if (disabledReason() != null) return;
-        HookPreflight.validate(List.of(SERVER, MAP), hookChecks(), CompanionModule::transform);
+        HookPreflight.validate(List.of(SERVER, MAP, LOGIN), hookChecks(), CompanionModule::transform);
         CompanionRuntime.configure(AgentConfiguration.npcCompanionSettings());
     }
 
@@ -31,12 +32,13 @@ public final class CompanionModule implements AgentModule {
         return List.of(
                 new HookCheck("npc-companion-start", SERVER, "startServer", runtime, "start", false),
                 new HookCheck("npc-companion-actors", MAP, "postupdate", runtime, "updateActors", false),
-                new HookCheck("npc-companion-stop", MAP, "QueuedQuit", runtime, "stop", false));
+                new HookCheck("npc-companion-stop", MAP, "QueuedQuit", runtime, "beforeNativeShutdown", false),
+                new HookCheck("npc-companion-reserved-login", LOGIN, "processServer", runtime, "reservedUsername", false));
     }
 
     @Override public AgentBuilder configure(AgentBuilder builder) {
         if (disabledReason() != null) return builder;
-        return builder.type(named(SERVER).or(named(MAP)))
+        return builder.type(namedOneOf(SERVER, MAP, LOGIN))
                 .transform((dynamic, type, loader, module, domain) -> transform(type.getName(), dynamic));
     }
 
@@ -44,6 +46,10 @@ public final class CompanionModule implements AgentModule {
         if (SERVER.equals(type)) {
             return builder.visit(Advice.to(Start.class)
                     .on(named("startServer").and(isStatic()).and(takesArguments(0)).and(returns(void.class))));
+        }
+        if (LOGIN.equals(type)) {
+            return builder.visit(Advice.to(NativeLogin.class)
+                    .on(named("processServer").and(hasDescriptor("(Lzombie/network/PacketTypes$PacketType;Lzombie/core/raknet/UdpConnection;)V"))));
         }
         return builder.visit(Advice.to(Stop.class)
                 .on(named("QueuedQuit").and(not(isStatic())).and(takesArguments(0)).and(returns(void.class))))
@@ -58,7 +64,18 @@ public final class CompanionModule implements AgentModule {
 
     public static final class Stop {
         @Advice.OnMethodEnter
-        public static void enter() { CompanionRuntime.stop(); }
+        public static void enter() { CompanionRuntime.beforeNativeShutdown(); }
+    }
+
+    public static final class NativeLogin {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.FieldValue("username") String username,
+                                    @Advice.Argument(1) zombie.core.raknet.UdpConnection connection) {
+            if (!CompanionRuntime.reservedUsername(username)) return false;
+            zombie.network.GameServer.kick(connection, "UI_Policy_Kick", "AccessDenied");
+            connection.forceDisconnect("companion-account-reserved");
+            return true;
+        }
     }
 
     public static final class Actors {

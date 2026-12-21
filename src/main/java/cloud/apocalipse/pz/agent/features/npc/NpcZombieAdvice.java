@@ -70,6 +70,18 @@ public final class NpcZombieAdvice {
             return NpcZombieHooks.nativeAttackContact(character, reaction);
         }
     }
+    public static class CompanionSimulation {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This zombie.characters.IsoZombie body, @Advice.Origin("#m") String phase) {
+            if (!cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies.owns(body)) return false;
+            if (phase.equals("update") && !body.indoorZombie && body.legsSprite != null) {
+                // Keep the dedicated server's Lua observation while the companion integrates movement.
+                zombie.Lua.LuaEventManager.triggerEvent("OnZombieUpdate", body);
+            }
+            return true;
+        }
+    }
+
     public static class Auth {
         @Advice.OnMethodEnter(skipOn=Advice.OnNonDefaultValue.class) public static boolean enter(@Advice.Argument(0) Object z){return NpcZombieHooks.auth(z);}
     }
