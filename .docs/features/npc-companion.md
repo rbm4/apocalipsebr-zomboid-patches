@@ -1,6 +1,6 @@
 # NPC companion listener
 
-The patched dedicated server accepts concurrent sessions from the NPC service. The service's managed TLS ingress exposes the public endpoint. The agent listens on IPv4 loopback behind that ingress and verifies externally provisioned API keys. Each key ID grants one active session and advertises one future bot allowance. Protocol v2 reports content as unavailable. See the [wire specification](../../../apocalipsebr-npc-engine/.docs/npc-companion-protocol-v2.md).
+The patched dedicated server accepts concurrent sessions from the NPC service. The service's managed TLS ingress exposes the public endpoint. The agent listens on IPv4 loopback behind that ingress and verifies externally provisioned API keys. Each key ID grants one active session and one temporary native character when the NPC actor module is enabled. See the [wire specification](../../../apocalipsebr-npc-engine/.docs/npc-companion-protocol-v3.md).
 
 ## Entering API keys
 
@@ -12,8 +12,11 @@ Adding the environment variable enables the listener. To rotate or revoke keys, 
 | --- | --- |
 | `-Dapocbr.npcCompanion.port=16272` | Private loopback backend port. The fixture uses zero for an OS-selected port. |
 | `-Dapocbr.npcCompanion.enabled=false` | Disable the backend even when keys are provisioned. |
+| `-Dapocbr.npcCompanion.spawn=11417,6877,0` | Optional server-owned spawn tile. The server searches for a nearby free tile in loaded map data. With the default unset, it searches near the first fully connected ordinary player. |
 
-Use the same original game JAR to package both the agent and the engine. Update both together for protocol v2.
+Use the same original game JAR to package both the agent and the engine. Update both together for protocol v3. Actor admission uses the existing `apocbr.npc.enabled` and `apocbr.npc.actors.enabled` features, which default to enabled. Run the NPC engine with its default `engine` command to request the actor. `connect` checks host authentication alone.
+
+The visible name is `NPC-<key ID>`. The server chooses a loaded, free tile and uses an ID from the native NPC pool shared with other agent actors. The body is temporary and stays stationary during the lease. Stopping the engine releases the body, and a reconnect creates a fresh presentation ID. The native ID pool does not recycle during a server process lifetime. An observer on the same Steam server should enter the world before starting the engine when no fixed spawn is configured.
 
 ## Managed TLS ingress
 
@@ -49,6 +52,8 @@ mvn verify -Pserver-bridge-integration "-Dpz.it.agent.jar=Z:/git/Github/apocalip
 
 The profile starts an isolated non-Steam server and a test-only TLS ingress. Add `-Dpz.it.mode=steam` for a runtime that can initialize Steam. The fixture generates a temporary ingress certificate and distinct API keys. It records the archive, Steam build ID when provided, platform, Java version, and package SHA-256 digests under the engine's `target/server-bridge-integration`.
 
-The fixture exercises concurrent authenticated engines, duplicate and incorrect keys, server hostname validation, rotation across restart, native RakNet admission in the non-Steam lane, and shutdown cleanup. Production ingress provisioning and Linux deployment use the site's own infrastructure.
+The fixture exercises concurrent authenticated engines, actor leases, duplicate and incorrect keys, server hostname validation, rotation across restart, native RakNet admission in the non-Steam lane, and shutdown cleanup. The non-Steam observer checks native late announcement and removal. The Steam lane starts the real native Steam listener and verifies actor creation and teardown with Steam enabled. Graphical Steam observation is a manual acceptance step.
 
-Both fixture modes passed on Windows 11 amd64 and Java 25.0.1 with original Project Zomboid 42.23.0 (Steam build 27379912, archive SHA-256 `88987df1947615122ef2e565f16ea61ad8c090e32107efed7511416ca45e436f`). Each mode verified two simultaneous engines through TLS and cleanup of both on native shutdown. The non-Steam fixture also verified key rotation and continued access by the second key.
+## December 21, 2026 validation
+
+Original Project Zomboid 42.23.0, Steam build 27379912, Windows amd64, Java 25.0.1. The packaged Steam fixture verified two actors, reconnect and shutdown release with the native Steam listener active. The ordinary non-Steam observer received the native actor announcements after joining late and received both removal packets. Companion bodies use reserved native NPC IDs and stay outside the ordinary Steam account and connection registries.

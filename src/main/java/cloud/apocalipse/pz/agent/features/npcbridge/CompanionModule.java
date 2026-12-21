@@ -30,6 +30,7 @@ public final class CompanionModule implements AgentModule {
         String runtime = CompanionRuntime.class.getName();
         return List.of(
                 new HookCheck("npc-companion-start", SERVER, "startServer", runtime, "start", false),
+                new HookCheck("npc-companion-actors", MAP, "postupdate", runtime, "updateActors", false),
                 new HookCheck("npc-companion-stop", MAP, "QueuedQuit", runtime, "stop", false));
     }
 
@@ -45,7 +46,9 @@ public final class CompanionModule implements AgentModule {
                     .on(named("startServer").and(isStatic()).and(takesArguments(0)).and(returns(void.class))));
         }
         return builder.visit(Advice.to(Stop.class)
-                .on(named("QueuedQuit").and(not(isStatic())).and(takesArguments(0)).and(returns(void.class))));
+                .on(named("QueuedQuit").and(not(isStatic())).and(takesArguments(0)).and(returns(void.class))))
+                .visit(Advice.to(Actors.class)
+                        .on(named("postupdate").and(not(isStatic())).and(takesArguments(0)).and(returns(void.class))));
     }
 
     public static final class Start {
@@ -56,5 +59,10 @@ public final class CompanionModule implements AgentModule {
     public static final class Stop {
         @Advice.OnMethodEnter
         public static void enter() { CompanionRuntime.stop(); }
+    }
+
+    public static final class Actors {
+        @Advice.OnMethodEnter
+        public static void enter() { CompanionRuntime.updateActors(); }
     }
 }

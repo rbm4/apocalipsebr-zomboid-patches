@@ -41,6 +41,7 @@ public final class ServerHumanFactory {
     private final ServerHumanZombieVictims zombieVictims = new ServerHumanZombieVictims();
     private final cloud.apocalipse.pz.agent.features.npc.traversal.TraversalWorld traversalWorld = new cloud.apocalipse.pz.agent.features.npc.traversal.TraversalWorld();
     private final Set<String> reservedNames = new HashSet<>();
+    private final Set<String> companionKeys = new HashSet<>();
     private volatile Thread owner;
     private boolean shutdownComplete;
     private final cloud.apocalipse.pz.agent.features.npc.planning.NpcDecisionPlanner planner;
@@ -337,12 +338,48 @@ public final class ServerHumanFactory {
         return activate(definition.key());
     }
 
+    /** An authenticated connection owns this presentation for one lease. No NPC profile is saved. */
+    public synchronized short spawnCompanion(ServerHumanDefinition definition, zombie.iso.IsoGridSquare square) {
+        requireOwner();
+        if (square == null || square.getX() != (int) definition.x() || square.getY() != (int) definition.y()
+                || square.getZ() != definition.z() || !square.isFree(true) || !square.TreatAsSolidFloor()) {
+            throw new IllegalArgumentException("Companion spawn square is unavailable");
+        }
+        String key = definition.key();
+        registerDormant(definition);
+        companionKeys.add(key);
+        try {
+            short id = activate(key);
+            ServerHuman human = humans.get(key);
+            // A companion has no Steam account or UDP slot. Use the native remote player codec.
+            human.player.setSteamID(0);
+            human.player.setCurrentSquare(square);
+            square.getMovingObjects().add(human.player);
+            return id;
+        } catch (RuntimeException | LinkageError failure) {
+            short id = humans.containsKey(key) ? humans.get(key).player.getOnlineID() : -1;
+            cleanupCompanion(key, id);
+            throw failure;
+        }
+    }
+
+    public synchronized boolean hasCompanion(String key, short onlineId) {
+        requireOwner();
+        var human = humans.get(key);
+        return companionKeys.contains(key) && human != null && human.player.getOnlineID() == onlineId;
+    }
+
+    public synchronized void removeCompanion(String key, short onlineId) {
+        requireOwner();
+        if (hasCompanion(key, onlineId)) retire(key, false);
+    }
+
     public synchronized short activate(String key) {
         return activate(key,false,System.currentTimeMillis());
     }
     private short activate(String key,boolean respawn,long epochMs) {
         requireOwner();
-        if(configurationRejected||cloud.apocalipse.pz.agent.features.npc.persistence.ApocBRNpcStore.enabled()
+        if(configurationRejected||!companionKeys.contains(key)&&cloud.apocalipse.pz.agent.features.npc.persistence.ApocBRNpcStore.enabled()
                 &&(!configured||store==null||!store.healthy()))throw new IllegalStateException("NPC persistence not ready");
         if(humans.size()>=MAX_ACTIVE)throw new IllegalStateException("Active NPC limit reached");
         HumanLifecycle instance = instances.get(key);
@@ -403,6 +440,11 @@ public final class ServerHumanFactory {
     public synchronized boolean markDead(String key) { return retire(key,true); }
     private boolean retire(String key, boolean death) {
         requireOwner();
+        if (companionKeys.contains(key)) {
+            var human = humans.get(key);
+            cleanupCompanion(key, human == null ? -1 : human.player.getOnlineID());
+            return human != null;
+        }
         ServerHuman human = humans.remove(key);
         if (human == null) return false;
         groups.remove(human);
@@ -423,6 +465,7 @@ public final class ServerHumanFactory {
     /** Permanent administrative removal; dormancy uses deactivate instead. */
     public synchronized boolean remove(String key) {
         requireOwner();
+        if (companionKeys.contains(key)) return retire(key, false);
         if (!instances.containsKey(key)) return false;
         deactivate(key);
         checkpoint(key,true);
@@ -430,9 +473,24 @@ public final class ServerHumanFactory {
         return true;
     }
 
+    private void cleanupCompanion(String key, short onlineId) {
+        var human = humans.remove(key);
+        var logical = instances.remove(key);
+        companionKeys.remove(key);
+        if (logical != null) reservedNames.remove(canonicalName(logical.definition().displayName()));
+        if (human == null) return;
+        byId.remove(onlineId);
+        try {
+            groups.remove(human);
+        } finally {
+            human.dispose();
+        }
+        ServerHumanDialogue.rosterChanged();
+    }
+
     private void checkpoint(String key,boolean retired){checkpoint(key,retired,humans.get(key));}
     private void checkpoint(String key,boolean retired,ServerHuman human) {
-        if(store==null)return;
+        if(store==null || companionKeys.contains(key))return;
         var logical=instances.get(key);var d=logical.definition();var old=checkpoints.get(key);
         float x=human!=null?human.player.getX():old!=null?old.x():d.x();
         float y=human!=null?human.player.getY():old!=null?old.y():d.y();

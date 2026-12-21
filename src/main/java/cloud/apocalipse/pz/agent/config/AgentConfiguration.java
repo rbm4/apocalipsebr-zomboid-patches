@@ -580,10 +580,14 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
     public static final String NPC_COMPANION_ENABLED = "apocbr.npcCompanion.enabled";
     /** NPC companion: loopback TCP port via {@code -Dapocbr.npcCompanion.port=16272}; zero selects a free port. */
     public static final String NPC_COMPANION_PORT = "apocbr.npcCompanion.port";
+    /** NPC companion: optional server-owned spawn tile via {@code -Dapocbr.npcCompanion.spawn=x,y,z}. */
+    public static final String NPC_COMPANION_SPAWN = "apocbr.npcCompanion.spawn";
     /** NPC companion: externally provisioned API keys, as a comma-separated list. */
     public static final String NPC_COMPANION_API_KEYS = "APOCBR_NPC_COMPANION_API_KEYS";
 
-    public record NpcCompanionSettings(int port, String apiKeys) {
+    public record NpcCompanionSpawn(int x, int y, int z) { }
+
+    public record NpcCompanionSettings(int port, String apiKeys, NpcCompanionSpawn spawn) {
         @Override public String toString() { return "NpcCompanionSettings[port=" + port + "]"; }
     }
 
@@ -603,7 +607,26 @@ public record AgentConfiguration(String profile, URI telemetryEndpoint, URI rest
         if (port < 0 || port > 65535) throw new IllegalArgumentException(NPC_COMPANION_PORT + " must be a TCP port");
         String keys = environmentVariable(NPC_COMPANION_API_KEYS);
         if (keys == null || keys.isBlank()) throw new IllegalArgumentException("Set " + NPC_COMPANION_API_KEYS);
-        return new NpcCompanionSettings(port, keys);
+        return new NpcCompanionSettings(port, keys, npcCompanionSpawn());
+    }
+
+    private static NpcCompanionSpawn npcCompanionSpawn() {
+        String value = systemProperty(NPC_COMPANION_SPAWN);
+        if (value == null || value.isBlank()) return null;
+        String[] coordinates = value.split(",", -1);
+        if (coordinates.length == 3) {
+            try {
+                int x = Integer.parseInt(coordinates[0].strip());
+                int y = Integer.parseInt(coordinates[1].strip());
+                int z = Integer.parseInt(coordinates[2].strip());
+                if (x >= 0 && x < 1_000_000 && y >= 0 && y < 1_000_000 && z >= -32 && z <= 31) {
+                    return new NpcCompanionSpawn(x, y, z);
+                }
+            } catch (NumberFormatException ignored) {
+                // Report the property without reflecting its value.
+            }
+        }
+        throw new IllegalArgumentException(NPC_COMPANION_SPAWN + " requires valid x,y,z tile coordinates");
     }
 
     /** Java events: use -Dapocbr.javaEvents.enabled=false to disable native event hooks. */

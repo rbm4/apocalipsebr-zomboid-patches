@@ -1,6 +1,8 @@
 package cloud.apocalipse.pz.agent.features.npcbridge;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration.NpcCompanionSettings;
+import cloud.apocalipse.pz.agent.config.AgentConfiguration.NpcCompanionSpawn;
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.companion.Wire;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -18,7 +20,10 @@ import zombie.network.GameServer;
 public final class CompanionRuntime {
     private static int port;
     private static CompanionKeys keys;
-    private static CompanionListener listener;
+    private static NpcCompanionSpawn spawn;
+    private static boolean actorAdmission;
+    private static CompanionActors actors;
+    private static volatile CompanionListener listener;
     private static boolean stopped;
 
     private CompanionRuntime() { }
@@ -26,6 +31,8 @@ public final class CompanionRuntime {
     static synchronized void configure(NpcCompanionSettings configuration) {
         keys = CompanionKeys.parse(configuration.apiKeys());
         port = configuration.port();
+        spawn = configuration.spawn();
+        actorAdmission = AgentConfiguration.npcSettings().enabled() && AgentConfiguration.npcActorsEnabled();
     }
 
     public static synchronized void start() {
@@ -44,12 +51,29 @@ public final class CompanionRuntime {
                     throw new IOException("The companion agent must be packaged against this game archive");
                 }
             }
+            if (actorAdmission) actors = new CompanionActors(spawn);
             listener = new CompanionListener(keys, new Wire.Build(version, fingerprint),
-                    SteamUtils.isSteamModeEnabled(), port);
+                    SteamUtils.isSteamModeEnabled(), actorAdmission, port);
             listener.start();
         } catch (Exception | LinkageError error) {
             System.err.println("NPC_COMPANION_START_FAILED " + error.getMessage());
         }
+    }
+
+    public static void updateActors() {
+        var current = listener;
+        if (current == null || actors == null) return;
+        try {
+            actors.update(current);
+        } catch (RuntimeException | LinkageError error) {
+            System.err.println("NPC_COMPANION_ACTOR_UPDATE_FAILED " + error.getClass().getSimpleName());
+        }
+    }
+
+    public static void beforeNativeShutdown() {
+        if (listener == null || GameServer.mainThread != Thread.currentThread()) return;
+        stop();
+        if (actors != null) actors.shutdown();
     }
 
     public static synchronized void stop() {

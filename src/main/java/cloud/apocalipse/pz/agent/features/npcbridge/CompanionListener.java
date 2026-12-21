@@ -28,6 +28,7 @@ final class CompanionListener implements AutoCloseable {
     private final CompanionKeys keys;
     private final Wire.Build build;
     private final boolean steam;
+    private final boolean actorAdmission;
     private final ServerSocket listener = new ServerSocket();
     private final Semaphore capacity;
     private final ConcurrentHashMap<Socket, Peer> peers = new ConcurrentHashMap<>();
@@ -35,10 +36,12 @@ final class CompanionListener implements AutoCloseable {
     private final AtomicLong generations = new AtomicLong(new SecureRandom().nextLong(1L << 62));
     private final Thread acceptor;
 
-    CompanionListener(CompanionKeys keys, Wire.Build build, boolean steam, int port) throws IOException {
+    CompanionListener(CompanionKeys keys, Wire.Build build, boolean steam, boolean actorAdmission, int port)
+            throws IOException {
         this.keys = keys;
         this.build = build;
         this.steam = steam;
+        this.actorAdmission = actorAdmission;
         int maxPeers = keys.size() + HANDSHAKE_HEADROOM;
         capacity = new Semaphore(maxPeers);
         try {
@@ -62,7 +65,26 @@ final class CompanionListener implements AutoCloseable {
         Thread worker;
     }
 
-    private record Session(UUID id, long generation, String keyId) { }
+    static final class Session {
+        private final UUID id = UUID.randomUUID();
+        private final long generation;
+        private final String keyId;
+        volatile boolean actorRequested;
+        volatile Wire.ActorState actor = Wire.ActorState.WAITING;
+
+        Session(long generation, String keyId) {
+            this.generation = generation;
+            this.keyId = keyId;
+        }
+
+        UUID id() { return id; }
+        long generation() { return generation; }
+        String keyId() { return keyId; }
+    }
+
+    java.util.Collection<Session> sessions() { return active.values(); }
+
+    boolean owns(Session session) { return active.get(session.keyId()) == session; }
 
     private void accept() {
         try {
@@ -124,7 +146,7 @@ final class CompanionListener implements AutoCloseable {
                 reject(output, Wire.Rejection.BUILD);
                 return;
             }
-            var candidate = new Session(UUID.randomUUID(), generations.incrementAndGet(), hello.key().id());
+            var candidate = new Session(generations.incrementAndGet(), hello.key().id());
             if (!admit(candidate)) {
                 reject(output, Wire.Rejection.BUSY);
                 return;
@@ -133,7 +155,7 @@ final class CompanionListener implements AutoCloseable {
             System.out.printf("NPC_COMPANION_AUTHORIZED session=%s generation=%d keyId=%s content=UNAVAILABLE%n",
                     session.id(), session.generation(), session.keyId());
             var bytes = new ByteArrayOutputStream();
-            new Wire.Welcome(session.id(), build, steam, session.keyId()).write(new DataOutputStream(bytes));
+            new Wire.Welcome(session.id(), build, steam, actorAdmission, session.keyId()).write(new DataOutputStream(bytes));
             Wire.send(output, WELCOME, session.generation(), 1, bytes.toByteArray());
             peer.deadline = deadlineAfter(Wire.IDLE_MS);
             for (long request = 2; request > 0; request++) {
@@ -144,10 +166,16 @@ final class CompanionListener implements AutoCloseable {
                     Wire.send(output, CLOSED, session.generation(), request);
                     return;
                 }
-                if (!frame.matches(PING, session.generation(), request)) {
+                if (frame.matches(PING, session.generation(), request)) {
+                    Wire.send(output, PONG, session.generation(), request);
+                } else if (frame.matches(ACTOR_ACQUIRE, session.generation(), request)) {
+                    session.actorRequested = actorAdmission;
+                    bytes.reset();
+                    (actorAdmission ? session.actor : Wire.ActorState.UNAVAILABLE).write(new DataOutputStream(bytes));
+                    Wire.send(output, ACTOR_STATE, session.generation(), request, bytes.toByteArray());
+                } else {
                     throw new IOException("Unexpected companion message or sequence");
                 }
-                Wire.send(output, PONG, session.generation(), request);
                 peer.deadline = deadlineAfter(Wire.IDLE_MS);
             }
         } catch (IOException failure) {

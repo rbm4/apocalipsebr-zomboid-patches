@@ -39,6 +39,7 @@ public final class NpcRuntime {
     public static void shutdown() {
         var current = engine;
         if (current == null) return;
+        cloud.apocalipse.pz.agent.features.npcbridge.CompanionRuntime.beforeNativeShutdown();
         try { current.close(); }
         catch (RuntimeException | LinkageError failure) {
             System.err.println("[ApocBR-Agent][NPC] Detached worker cleanup failed: " + failure);
