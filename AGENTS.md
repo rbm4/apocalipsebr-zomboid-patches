@@ -383,6 +383,12 @@ remaining runtime checks. Identify incomplete integration paths explicitly.
 
 Use the [NPC engine guide](.docs/features/npc-engine.md) for runtime
 ownership, native hooks, and persistence.
+Game-independent behavioral policy and detached values live in the `npc-brain`
+Maven library. Both the agent and standalone NPC engine consume this library.
+Keep native game access, wire transport and authority adapters in their owning
+runtime. Install the matching shared library (`mvn -f npc-brain/pom.xml install`)
+before building either runtime after changing shared sources.
+
 Keep lifecycle/composition, behavioral policy, content providers, immutable
 commands, execution state, engine capabilities and transport/authority separate.
 Use composition and injected ports for role-specific behavior. Do not add NPC

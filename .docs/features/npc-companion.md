@@ -42,9 +42,13 @@ stream {
 
 The `NPC_COMPANION_LISTENING` server log identifies the backend port, native Steam mode, and original game SHA-256. A failed backend bind or archive check logs `NPC_COMPANION_START_FAILED` while the native game listener stays active. The agent closes all sessions on entry to native shutdown.
 
+## Temporary owner stalls
+
+The listener waits 7.5 seconds for a zombie exchange on the simulation owner. A timeout cancels queued work and returns an empty complete authority list, allowing subsequent requests on the same connection. Existing grants expire independently. The server logs `NPC_COMPANION_ZOMBIE_TIMEOUT` with the session and request sequence. Other request failures include the request kind and wait duration. Movement and door commands retain their authoritative confirmation rules.
+
 ## Isolated verification
 
-Package the agent with `mvn package` against the selected original archive. From the NPC engine repository run:
+Install the shared library with `mvn -f npc-brain/pom.xml install`, then package the agent with `mvn package` against the selected original archive. From the NPC engine repository run:
 
 ```powershell
 mvn verify -Pserver-bridge-integration "-Dpz.it.agent.jar=Z:/git/Github/apocalipsebr-zomboid-patches/target/apocbr-agent.jar" "-Dpz.steam.build=27379912"

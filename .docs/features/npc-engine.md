@@ -2,6 +2,14 @@
 
 Date: 2026-11-21. Status: **implementation in progress; the complete NPC port and runtime acceptance remain open**. The initial planner slice now connects the relocated factory/actor graph, native gameplay hooks and a durable NPC store path. Compilation and transformation do not establish full gameplay or database acceptance.
 
+## Shared brain module
+
+`npc-brain` is a separate Java 25 Maven library containing the game-independent behavior contracts, scheduler, actions, observation values, profile registry, policy modules and bounded planners. Both this agent and the standalone NPC engine consume `cloud.apocalipse.pz:apocbr-npc-brain:0.1.0-SNAPSHOT` from the matching checkout. Existing class names and packages remain stable. Install the library with `mvn -f npc-brain/pom.xml install` before packaging either consumer.
+
+The server's registered native hooks, actors, persistence, perception and authority adapters stay in the agent. The standalone engine binds the `companion-roam` profile to its streamed same-floor collision grid and acknowledged movement transport. Other shared policies require corresponding perception and execution ports before they can be enabled. The `door-probe` profile remains available for the native action fixture. The brain runs on the session owner and cancels the owned movement action during shutdown.
+
+Validation on 2026-12-21 used game 42.23.0 and Java 25. The shared module compiled 110 unchanged source files with no dependencies beyond `java.base`. Agent regression tests verified the native hooks and the 7.5-second zombie exchange timeout, including a subsequent heartbeat and clean close on the same listener connection. The standalone non-Steam game fixture `CompanionServerIT#sharedBrainRunsAutonomousRoaming` verified profile selection, server-confirmed movement, successful route completion and shutdown. The Steam/modpack soak remains separate runtime acceptance.
+
 ## Source and runtime ownership
 
 The [dependency map](../reports/2026-11-21-npc-dependency-map.md) remains the compatibility checklist. Its 191 custom seed sources were relocated from `42.22.2/src` into `cloud.apocalipse.pz.agent.features.npc`, preserving human subpackages and placing related code under `zombies`, `pathfind` and `persistence`. Existing planner changes were retained. No native replacement class was copied into production packages; legacy trees were not edited.

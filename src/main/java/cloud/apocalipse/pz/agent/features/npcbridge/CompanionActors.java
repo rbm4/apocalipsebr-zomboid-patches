@@ -148,7 +148,7 @@ final class CompanionActors {
                     var request = zombies.request();
                     if (request.actorId() != lease.baseline.onlineId()) throw new java.io.IOException("Zombie actor lease changed");
                     var player = factory.companionPlayer(lease.key, request.actorId());
-                    zombies.result().complete(lease.zombies.exchange(request, player, lease.streamed, now));
+                    zombies.result().complete(lease.zombies.exchange(request, player, lease.streamed, System.nanoTime()));
                 } catch (Exception | LinkageError error) {
                     zombies.result().completeExceptionally(error);
                 }

@@ -38,6 +38,7 @@ command -v systemctl >/dev/null
 command -v install >/dev/null
 install -d -m 755 "$DESTINATION_DIR"
 cd "$SCRIPT_DIR"
+mvn -B -ntp -f npc-brain/pom.xml install
 mvn -B -ntp "-Dpz.game.jar=$GAME_JAR" clean package
 if [[ ! -r "$SOURCE_JAR" || ! -s "$SOURCE_JAR" ]]; then
     echo "Maven did not produce the agent JAR: $SOURCE_JAR" >&2

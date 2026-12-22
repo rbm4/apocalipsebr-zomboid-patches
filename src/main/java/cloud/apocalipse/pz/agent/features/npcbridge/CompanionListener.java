@@ -15,7 +15,9 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
@@ -61,9 +63,11 @@ final class CompanionListener implements AutoCloseable {
 
     void start() {
         System.out.printf("NPC_COMPANION_LISTENING port=%d steam=%s game=%s sha256=%s%n",
-                listener.getLocalPort(), steam, build.version(), build.sha256());
+                port(), steam, build.version(), build.sha256());
         acceptor.start();
     }
+
+    int port() { return listener.getLocalPort(); }
 
     private static final class Peer {
         volatile long deadline = deadlineAfter(HANDSHAKE_MS);
@@ -143,6 +147,8 @@ final class CompanionListener implements AutoCloseable {
     private void handle(Socket raw, Peer peer) {
         Session session = null;
         String reason = "DISCONNECT";
+        Wire.Frame currentRequest = null;
+        long requestStarted = 0;
         try (raw) {
             var input = new DataInputStream(raw.getInputStream());
             var output = new DataOutputStream(new BufferedOutputStream(raw.getOutputStream(), 512));
@@ -184,6 +190,8 @@ final class CompanionListener implements AutoCloseable {
             peer.deadline = deadlineAfter(Wire.IDLE_MS);
             for (long request = 2; request > 0; request++) {
                 frame = Wire.readHeader(input);
+                currentRequest = frame;
+                requestStarted = System.nanoTime();
                 int maximum = switch (frame.kind()) {
                     case CONTENT_FETCH -> 80;
                     case CONTENT_READY -> 1024;
@@ -256,7 +264,7 @@ final class CompanionListener implements AutoCloseable {
                     Wire.send(output, ACTOR_DOOR_RESULT, session.generation(), request, capture.data());
                 } else if (frame.matches(ZOMBIE_EXCHANGE, session.generation(), request)) {
                     var exchange = ZombieWire.Request.read(Wire.payload(input, frame));
-                    var result = exchangeZombies(session, new ZombieWork(exchange));
+                    var result = exchangeZombies(session, new ZombieWork(exchange), request);
                     bytes.reset();
                     result.write(new DataOutputStream(bytes));
                     Wire.send(output, ZOMBIE_RESULT, session.generation(), request, bytes.toByteArray());
@@ -288,7 +296,11 @@ final class CompanionListener implements AutoCloseable {
                 reason = "IDLE_TIMEOUT";
             } else if (!(failure instanceof EOFException)) {
                 reason = "IO_OR_PROTOCOL";
-                if (failure.getCause() != null) System.err.println("NPC_COMPANION_REQUEST_FAILED " + failure.getCause());
+                System.err.printf("NPC_COMPANION_REQUEST_FAILED session=%s kind=%s sequence=%d elapsedMs=%d reason=%s%n",
+                        session.id(), currentRequest == null ? "unknown" : currentRequest.kind(),
+                        currentRequest == null ? 0 : currentRequest.request(),
+                        currentRequest == null ? 0 : TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStarted),
+                        failure.getCause() == null ? failure.getMessage() : failure.getCause());
             }
         } finally {
             if (session != null) release(session, reason);
@@ -337,7 +349,7 @@ final class CompanionListener implements AutoCloseable {
         }
     }
 
-    private ZombieWire.Result exchangeZombies(Session session, ZombieWork work) throws IOException {
+    private ZombieWire.Result exchangeZombies(Session session, ZombieWork work, long sequence) throws IOException {
         var baseline = session.actor.baseline();
         if (!session.contentValidated || !session.worldBootstrapped || baseline == null
                 || baseline.onlineId() != work.request().actorId() || !owns(session)) {
@@ -345,15 +357,29 @@ final class CompanionListener implements AutoCloseable {
         }
         session.zombieRequest = work;
         try {
-            return work.result().get(Wire.IDLE_MS / 2, TimeUnit.MILLISECONDS);
+            return awaitZombieExchange(work, session.id(), sequence, Wire.IDLE_MS / 2);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new IOException("Zombie exchange interrupted", interrupted);
-        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+        } catch (java.util.concurrent.ExecutionException failure) {
             throw new IOException("Zombie exchange failed", failure);
         } finally {
             work.result().cancel(false);
             session.zombieRequest = null;
+        }
+    }
+
+    static ZombieWire.Result awaitZombieExchange(ZombieWork work, UUID session, long sequence, int waitMs)
+            throws InterruptedException, java.util.concurrent.ExecutionException {
+        try {
+            return work.result().get(waitMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException stalled) {
+            // An empty complete authority list revokes client-side simulation. The native owner
+            // independently expires existing grants and skips a cancelled queued request.
+            work.result().cancel(false);
+            System.err.printf("NPC_COMPANION_ZOMBIE_TIMEOUT session=%s sequence=%d waitMs=%d%n",
+                    session, sequence, waitMs);
+            return new ZombieWire.Result(work.request().actorId(), List.of());
         }
     }
 

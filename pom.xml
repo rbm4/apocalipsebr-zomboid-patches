@@ -24,6 +24,11 @@
     </properties>
 
     <dependencies>
+        <dependency>
+            <groupId>cloud.apocalipse.pz</groupId>
+            <artifactId>apocbr-npc-brain</artifactId>
+            <version>0.1.0-SNAPSHOT</version>
+        </dependency>
         <!-- Original archive only; never bundled in the agent. -->
         <dependency>
             <groupId>local.projectzomboid</groupId><artifactId>original-game</artifactId><version>42.23.0</version>
@@ -155,6 +160,15 @@
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.4.1</version>
+                <configuration>
+                    <!-- Always rebuild the thin artifact before shading the shared brain. -->
+                    <forceCreation>true</forceCreation>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
                 <version>3.6.2</version>
                 <executions>
@@ -253,15 +267,6 @@
             <id>server-integration</id>
             <build>
                 <plugins>
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-jar-plugin</artifactId>
-                        <version>3.4.1</version>
-                        <configuration>
-                            <!-- Repeated verify runs must not shade the previous shaded JAR. -->
-                            <forceCreation>true</forceCreation>
-                        </configuration>
-                    </plugin>
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-failsafe-plugin</artifactId>

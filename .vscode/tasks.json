@@ -2,7 +2,16 @@
     "version": "2.0.0",
     "tasks": [
         {
+            "label": "Agent: install shared NPC brain",
+            "type": "shell",
+            "command": "mvn",
+            "args": ["-B", "-ntp", "-f", "npc-brain/pom.xml", "install"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": []
+        },
+        {
             "label": "Agent: package",
+            "dependsOn": ["Agent: install shared NPC brain"],
             "type": "shell",
             "command": "mvn",
             "args": [
@@ -35,6 +44,7 @@
         },
         {
             "label": "Agent: test",
+            "dependsOn": ["Agent: install shared NPC brain"],
             "type": "shell",
             "command": "mvn",
             "args": [
@@ -63,6 +73,7 @@
         },
         {
             "label": "Agent: resolve Maven classpath",
+            "dependsOn": ["Agent: install shared NPC brain"],
             "type": "shell",
             "command": "mvn",
             "args": [
@@ -79,6 +90,7 @@
         },
         {
             "label": "Agent: check compilation",
+            "dependsOn": ["Agent: install shared NPC brain"],
             "type": "shell",
             "command": "mvn",
             "args": [
