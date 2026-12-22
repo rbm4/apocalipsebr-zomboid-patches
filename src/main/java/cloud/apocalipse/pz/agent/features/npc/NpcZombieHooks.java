@@ -29,8 +29,23 @@ public final class NpcZombieHooks {
         }
         return ServerZombieController.getInstance().retainOrAcquire(zombie);
     }
+    public static boolean companionSimulation(Object character, String phase) {
+        var body = (IsoZombie)character;
+        if (!CompanionZombies.owns(body)) return false;
+        if (phase.equals("update") && !body.indoorZombie && body.legsSprite != null) {
+            // Keep the dedicated server's Lua observation while the companion integrates movement.
+            zombie.Lua.LuaEventManager.triggerEvent("OnZombieUpdate", body);
+        }
+        return true;
+    }
     public static boolean move(Object object,Object owner){
-        return ServerHumanFactory.ready()&&owner!=null&&controlled((IsoZombie)object);
+        if (!ServerHumanFactory.ready() || owner == null) return false;
+        var zombie = (IsoZombie)object;
+        if (controlled(zombie)) return true;
+        // An explicit native client transfer supersedes a companion grant. Remove
+        // its token before vanilla changes the connection owner.
+        CompanionZombies.revokeForTransfer(zombie, "vanilla_owner");
+        return false;
     }
     public static Object ownerBeforeMove(Object character) {
         return GameServer.server && ServerHumanFactory.ready() ? ((IsoZombie) character).getOwner() : null;
@@ -39,6 +54,7 @@ public final class NpcZombieHooks {
         var zombie = (IsoZombie) character;
         var previous = (UdpConnection) previousOwner;
         if (!GameServer.server || !ServerHumanFactory.ready() || previous == zombie.getOwner()) return;
+        if (zombie.getOwner() != null) CompanionZombies.revokeForTransfer(zombie, "vanilla_owner_changed");
         ServerZombieController.getInstance().ownerChanged(zombie);
         if (previous != null && (awaitingOwnerUpdate(zombie) || zombie.getOwner() == null && controlled(zombie))) {
             if (ZombieAuthorityPackets.revoke(previous)) {
@@ -58,7 +74,7 @@ public final class NpcZombieHooks {
         var result=new LinkedHashSet<IsoZombie>();
         ServerZombieController.getInstance().addRelays(result);
         ServerCorpseDragAuthority.addRelays(result);
-        CompanionZombies.relays().forEach(result::add);
+        CompanionZombies.relays().forEach(zombie -> { if (CompanionZombies.owns(zombie)) result.add(zombie); });
         relays = List.copyOf(result);
     }
     /** Immutable candidates for the current owner-thread packer frame. */
@@ -158,11 +174,15 @@ public final class NpcZombieHooks {
     public static boolean nativeTargetVisible(Object character) {
         return ServerZombieController.getInstance().nativeTargetVisible((IsoZombie) character);
     }
-    public static boolean usesAmbientVisionLight(IsoZombie subject) {
-        if (!GameServer.server || !(subject.getTarget() instanceof IsoPlayer target)
-            || target.getIndex() != -1 || !ServerHumanFactory.ready()) return false;
-        var human = ServerHumanFactory.tradingHuman(target.getOnlineID());
-        return human != null && human.player == target;
+    public static float visionLight(zombie.iso.IsoGridSquare square, int playerIndex) {
+        // Dedicated remote bodies may have no local JNI lighting slot. Vanilla's
+        // getLightLevel(-1) constructs JNILighting(-1), whose update indexes four slots.
+        // Use the same ambient value as updateVisionRadius's no-player branch.
+        if (GameServer.server && (playerIndex < 0 || playerIndex >= IsoPlayer.players.length)) {
+            var climate = zombie.iso.weather.ClimateManager.getInstance();
+            return Math.min(climate.getDayLightStrength(), climate.getAmbient());
+        }
+        return square.getLightLevel(playerIndex);
     }
     public static void keepLungeDirection(Object character) {
         if (!(character instanceof IsoZombie z) || z.vectorToTarget.x!=0 || z.vectorToTarget.y!=0

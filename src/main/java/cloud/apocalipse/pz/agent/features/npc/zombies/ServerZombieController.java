@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.npc.zombies;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -169,7 +170,11 @@ public final class ServerZombieController {
         return victim==null?rejected(zombie,"npc_ineligible",stamp):acquire(zombie,List.of(victim),true,null,stamp);
     }
     private boolean acquire(IsoZombie zombie,List<Victim> candidates,boolean engaged,Victim reported,long stamp){
-        if(releasing)return false;
+        if(releasing || !GameServer.server || GameServer.mainThread != Thread.currentThread())return false;
+        if(ServerCorpseDragAuthority.controls(zombie))return false;
+        // Roaming reassessment defers to an active companion grant. A validated
+        // combat encounter may take over after victim and body validation below.
+        if(!engaged && reported==null && CompanionZombies.owns(zombie))return false;
         if(controls(zombie)){
             var session=sessions.get(zombie);
             if(engaged && candidates.stream().anyMatch(v->v.body()==session.identity.body()))session.engaged=true;
@@ -217,9 +222,13 @@ public final class ServerZombieController {
         if(current==null || current.body()!=choice.body())return rejected(zombie,"victim_changed",stamp);
         choice=current;
         boolean nativeSimulation=NATIVE_SIMULATION && !DebugOptions.instance.threadAnimation.getValue();
+        var session = new ServerZombieSession(adapter,choice,stamp,engaged||ownerPursuit,nativeSimulation,ownerPursuit);
+        // The owner thread commits the transfer in order. Invalidate any old
+        // companion generation (including an expired one) before native authority.
+        CompanionZombies.revokeForTransfer(zombie, "native_npc_encounter");
         var previousHandoff = handoffs.remove(zombie);
         if (previousHandoff != null) logHandoff(zombie, previousHandoff, "reacquired");
-        sessions.put(zombie,new ServerZombieSession(adapter,choice,stamp,engaged||ownerPursuit,nativeSimulation,ownerPursuit));
+        sessions.put(zombie,session);
         NetworkZombieManager.getInstance().moveZombie(zombie,null,null);
         adapter.target(choice);adapter.present(false,false);
         if(nativeSimulation) {

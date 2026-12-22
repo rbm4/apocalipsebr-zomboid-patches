@@ -82,10 +82,10 @@ public final class NpcModule implements AgentModule {
                     "write",trace,"ownerUpdateEncoded",false));
             }
             checks.add(new HookCheck("npc-zombie-ambient-vision","zombie.characters.IsoZombie",
-                "updateVisionRadius",zombies,"usesAmbientVisionLight",false));
+                "updateVisionRadius",zombies,"visionLight",false));
             for (String phase : List.of("preupdate", "update", "postupdate")) {
                 checks.add(new HookCheck("npc-companion-zombie-" + phase, "zombie.characters.IsoZombie", phase,
-                    "cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies", "owns", false));
+                    zombies, "companionSimulation", false));
             }
             String[][] contracts={
                 {"zombie.popman.NetworkZombieManager","updateAuth",zombies,"auth"},

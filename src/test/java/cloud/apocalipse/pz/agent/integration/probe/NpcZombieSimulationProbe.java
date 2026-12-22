@@ -1,5 +1,9 @@
 package cloud.apocalipse.pz.agent.integration.probe;
 
+import cloud.apocalipse.pz.agent.features.npc.NpcZombieHooks;
+import cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies;
+import cloud.apocalipse.pz.companion.Wire;
+import cloud.apocalipse.pz.companion.ZombieWire;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanDefinition;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanProfiles;
@@ -19,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
 import zombie.VirtualZombieManager;
@@ -300,7 +305,8 @@ public final class NpcZombieSimulationProbe {
         factory.registerDormant(new ServerHumanDefinition(NPC,NPC,"Integration Zombie Victim",
             x+5.5f,y+.5f,0,IsoDirections.W,false,"HospitalPatient",PROFILE));
         registered=true;
-        factory.activate(NPC);
+        short victimId = factory.activate(NPC);
+        checkCompanionTransfer(map, start, victimId);
         subject=spawn(start);
         subject.setWalkType(Boolean.getBoolean(SPRINT) ? "sprint1" : "2");
         subject.setSpeedTypeFromWalkType();
@@ -308,6 +314,64 @@ public final class NpcZombieSimulationProbe {
         sentinel=spawn(map.getGridSquare(x+20,y,0));
         previousX=subject.getX();previousY=subject.getY();
         trace.add("nativeUpdates,state,x,y,stepTiles,npcHealth,uncontrolledUpdates,animationNodes,actionState,attackIntent,facingTarget,targetDistance,attackOutcome,targetSeenSeconds");
+    }
+
+    /** Exercise a real grant, the installed vision hook, native takeover and a late report. */
+    private static void checkCompanionTransfer(ServerMap map, IsoGridSquare start, short victimId)
+            throws ReflectiveOperationException {
+        var factory = ServerHumanFactory.getInstance();
+        String key = "integration-companion-zombie";
+        var square = map.getGridSquare(start.getX() + 10, start.getY(), 0);
+        short companionId = factory.spawnCompanion(new ServerHumanDefinition(key, key, "Integration Companion",
+                square.getX() + .5F, square.getY() + .5F, 0, IsoDirections.W, false, "HospitalPatient", "stationary"), square);
+        var companion = factory.companionPlayer(key, companionId);
+        var lease = new CompanionZombies();
+        var exchange = CompanionZombies.class.getDeclaredMethod("exchange", ZombieWire.Request.class,
+                IsoPlayer.class, Set.class, long.class);
+        var close = CompanionZombies.class.getDeclaredMethod("close");
+        exchange.setAccessible(true);
+        close.setAccessible(true);
+        IsoZombie transfer = null;
+        try {
+            transfer = spawn(start);
+            IsoZombie body = transfer;
+            var chunks = Set.of(Wire.ChunkPosition.at(body.getX(), body.getY()));
+            var controller = ServerZombieController.getInstance();
+            var initial = (ZombieWire.Result) exchange.invoke(lease, new ZombieWire.Request(companionId, List.of()),
+                    companion, chunks, System.nanoTime());
+            var grant = initial.grants().stream().filter(g -> g.id() == body.onlineId).findFirst().orElseThrow();
+            require(CompanionZombies.owns(body) && !controller.controls(body), "Companion grant overlaps native authority");
+            require(!controller.retainOrAcquire(body) && NpcZombieHooks.auth(body), "Roaming reassessment displaced an active companion grant");
+
+            // Force the original private vision method against the detached companion.
+            require(companion.getIndex() == -1, "Companion unexpectedly has a local lighting slot");
+            body.setTarget(companion);
+            body.visionRadiusResult = Float.NaN;
+            var vision = IsoZombie.class.getDeclaredMethod("updateVisionRadius");
+            vision.setAccessible(true);
+            vision.invoke(body);
+            require(Float.isFinite(body.visionRadiusResult), "Companion vision did not complete");
+            require(Float.isFinite(NpcZombieHooks.visionLight(null, -1)), "Slotless lighting fallback depended on a registered target");
+            trace.add("# native vision completed for companion with slot -1; radius=" + body.visionRadiusResult);
+
+            require(controller.engage(body, victimId), "Validated NPC combat did not acquire the companion zombie");
+            require(controller.controls(body) && !CompanionZombies.owns(body), "Native takeover did not revoke companion generation");
+            float x = body.getX(), y = body.getY();
+            var stale = new ZombieWire.Movement(grant.id(), grant.generation(), x + .1F, y,
+                    body.getZ(), body.getDirectionAngleRadians());
+            var response = (ZombieWire.Result) exchange.invoke(lease, new ZombieWire.Request(companionId, List.of(stale)),
+                    companion, chunks, System.nanoTime());
+            require(response.grants().stream().noneMatch(g -> g.id() == grant.id()), "Native-owned zombie was regranted");
+            require(body.getX() == x && body.getY() == y && controller.controls(body), "Stale companion report changed native-owned zombie");
+            trace.add("# companion grant revoked before native combat, stale report ignored and native regrant refused");
+        } finally {
+            try { close.invoke(lease); }
+            finally {
+                factory.removeCompanion(key, companionId);
+                if (transfer != null && !transfer.isDead()) VirtualZombieManager.instance.removeZombieFromWorld(transfer);
+                ServerZombieController.getInstance().beginFrame();
+            }
+        }
     }
 
     private static void startGuardEncounter(ServerMap map) {

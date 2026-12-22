@@ -72,13 +72,10 @@ public final class NpcZombieAdvice {
     }
     public static class CompanionSimulation {
         @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
-        public static boolean enter(@Advice.This zombie.characters.IsoZombie body, @Advice.Origin("#m") String phase) {
-            if (!cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies.owns(body)) return false;
-            if (phase.equals("update") && !body.indoorZombie && body.legsSprite != null) {
-                // Keep the dedicated server's Lua observation while the companion integrates movement.
-                zombie.Lua.LuaEventManager.triggerEvent("OnZombieUpdate", body);
-            }
-            return true;
+        public static boolean enter(@Advice.This Object body, @Advice.Origin("#m") String phase) {
+            // A typed IsoZombie parameter would load the game class while Byte Buddy
+            // reflects on this advice during preflight, before its transformer exists.
+            return NpcZombieHooks.companionSimulation(body, phase);
         }
     }
 

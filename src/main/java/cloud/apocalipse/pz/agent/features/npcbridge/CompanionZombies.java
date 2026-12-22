@@ -38,6 +38,8 @@ public final class CompanionZombies {
     private int cursor;
 
     private static final class Grant {
+        final CompanionZombies lease;
+        final short actorId;
         final IsoZombie zombie;
         final short id;
         final int instanceId;
@@ -47,7 +49,9 @@ public final class CompanionZombies {
         long deadline;
         boolean movementLogged;
 
-        Grant(IsoZombie zombie, long now) {
+        Grant(CompanionZombies lease, short actorId, IsoZombie zombie, long now) {
+            this.lease = lease;
+            this.actorId = actorId;
             this.zombie = zombie;
             id = zombie.onlineId;
             instanceId = zombie.getID();
@@ -70,7 +74,33 @@ public final class CompanionZombies {
         if (!GameServer.server || GameServer.mainThread != Thread.currentThread()) return false;
         var grant = OWNERS.get(zombie);
         return grant != null && grant.matches() && zombie.getOwner() == null
-                && zombie.getHealth() == grant.health && !zombie.isDead() && System.nanoTime() - grant.deadline < 0;
+                && zombie.getHealth() == grant.health && !zombie.isDead() && System.nanoTime() - grant.deadline < 0
+                && !nativeAuthority(zombie);
+    }
+
+    private static boolean nativeAuthority(IsoZombie zombie) {
+        var controller = ServerZombieController.getInstance();
+        return controller.controls(zombie) || controller.relayingHandoff(zombie)
+                || ServerCorpseDragAuthority.controls(zombie);
+    }
+
+    /**
+     * Revoke both indexes on the simulation owner before another controller claims the body.
+     * No vanilla owner reassessment here: the caller is committing the next authority.
+     * The next complete companion result omits the revoked generation.
+     */
+    public static boolean revokeForTransfer(IsoZombie zombie, String reason) {
+        if (!GameServer.server || GameServer.mainThread != Thread.currentThread()) return false;
+        var grant = OWNERS.get(zombie);
+        if (grant == null || !OWNERS.remove(zombie, grant)) return false;
+        grant.lease.grants.remove(grant.id, grant);
+        logRevoked(grant, reason);
+        return true;
+    }
+
+    private static void logRevoked(Grant grant, String reason) {
+        System.out.printf("NPC_COMPANION_ZOMBIE_REVOKED actor=%d zombie=%d grant=%d reason=%s%n",
+                grant.actorId, grant.id, grant.generation, reason);
     }
 
     /** Called from the native packer on the owner thread for relevant observers. */
@@ -79,10 +109,11 @@ public final class CompanionZombies {
     void prune(IsoPlayer player, Set<Wire.ChunkPosition> streamed, long now) {
         for (var it = grants.values().iterator(); it.hasNext();) {
             var grant = it.next();
-            if (now - grant.deadline < 0 && grant.matches() && grant.health == grant.zombie.getHealth()
+            if (OWNERS.get(grant.zombie) == grant && now - grant.deadline < 0 && grant.matches()
+                    && grant.health == grant.zombie.getHealth()
                     && eligible(grant.zombie, player, streamed)) continue;
             it.remove();
-            release(grant);
+            release(grant, "expired_or_ineligible");
         }
     }
 
@@ -91,12 +122,22 @@ public final class CompanionZombies {
         var reports = new HashMap<Short, ZombieWire.Movement>();
         for (var move : request.movements()) reports.put(move.id(), move);
         var result = new ArrayList<ZombieWire.Grant>();
-        for (var grant : grants.values()) {
+        for (var iterator = grants.values().iterator(); iterator.hasNext();) {
+            var grant = iterator.next();
+            // A revoked, expired or superseded token must never be renewed or applied.
+            if (OWNERS.get(grant.zombie) != grant || !owns(grant.zombie)) {
+                iterator.remove();
+                release(grant, "authority_lost");
+                continue;
+            }
             var move = reports.get(grant.id);
             if (move != null && move.grant() == grant.generation && apply(grant, move, player, streamed, now)) {
                 grant.lastUpdate = now;
                 grant.deadline = now + TTL;
                 result.add(new ZombieWire.Grant(grant.id, grant.generation, new byte[0]));
+            } else if (OWNERS.get(grant.zombie) != grant || !owns(grant.zombie)) {
+                iterator.remove();
+                release(grant, "authority_lost");
             } else {
                 // Advance the token before correcting the host so in-flight positions cannot use the old baseline.
                 grant.renew(now);
@@ -110,10 +151,12 @@ public final class CompanionZombies {
             if (cursor >= size) cursor = 0;
             var zombie = zombies.get(cursor++);
             if (OWNERS.containsKey(zombie) || grants.containsKey(zombie.onlineId) || !eligible(zombie, player, streamed)) continue;
-            var grant = new Grant(zombie, now);
-            result.add(snapshot(grant));
+            var grant = new Grant(this, request.actorId(), zombie, now);
+            var baseline = snapshot(grant);
+            if (OWNERS.containsKey(zombie) || !eligible(zombie, player, streamed)) continue;
             grants.put(grant.id, grant);
             OWNERS.put(zombie, grant);
+            result.add(baseline);
             System.out.printf("NPC_COMPANION_ZOMBIE_GRANTED actor=%d zombie=%d grant=%d%n",
                     request.actorId(), grant.id, grant.generation);
         }
@@ -136,8 +179,7 @@ public final class CompanionZombies {
                 || z.getZ() != player.getZ() || ServerMap.instance.zombieMap.get(z.onlineId) != z
                 || !nearPlayer(z.getX(), z.getY(), player)
                 || !streamed.contains(Wire.ChunkPosition.at(z.getX(), z.getY()))
-                || ServerCorpseDragAuthority.controls(z) || ServerZombieController.getInstance().controls(z)
-                || ServerZombieController.getInstance().relayingHandoff(z)) return false;
+                || nativeAuthority(z)) return false;
         return !ordinaryPlayerRelevant(z.getX(), z.getY());
     }
 
@@ -159,6 +201,7 @@ public final class CompanionZombies {
     private static boolean apply(Grant grant, ZombieWire.Movement move, IsoPlayer player,
                                  Set<Wire.ChunkPosition> streamed, long now) {
         var z = grant.zombie;
+        if (OWNERS.get(z) != grant || !owns(z)) return false;
         float x = z.getX(), y = z.getY();
         double distance = Math.hypot(move.x() - x, move.y() - y);
         double budget = Math.min(0.75, Math.max(0, now - grant.lastUpdate) * 2.5e-9);
@@ -185,12 +228,13 @@ public final class CompanionZombies {
         return true;
     }
 
-    private static void release(Grant grant) {
-        OWNERS.remove(grant.zombie, grant);
+    private static void release(Grant grant, String reason) {
+        if (!OWNERS.remove(grant.zombie, grant)) return;
+        logRevoked(grant, reason);
         var zombie = grant.zombie;
         if (!grant.matches() || zombie.isDead() || ServerMap.instance == null
                 || ServerMap.instance.zombieMap.get(grant.id) != zombie || GameServer.udpEngine == null
-                || zombie.getOwner() != null) return;
+                || zombie.getOwner() != null || nativeAuthority(zombie)) return;
         var manager = NetworkZombieManager.getInstance();
         float nearest = Float.POSITIVE_INFINITY;
         IsoPlayer player = null;
@@ -214,7 +258,7 @@ public final class CompanionZombies {
     }
 
     void close() {
-        grants.values().forEach(CompanionZombies::release);
+        grants.values().forEach(grant -> release(grant, "session_close"));
         grants.clear();
     }
 }

@@ -160,6 +160,13 @@ disposable save. The encounter must walk, lunge, deal damage and complete the
 native attack, while the zombie outside the encounter receives zero native
 updates. The sprint variant requires the animator to select the test mod's
 lunge node, which uses the stock `Zombie_Sprint06` clip with a custom scale.
+Before the regular encounter, the fixture creates a separate companion actor
+and zombie, obtains a real companion grant through the owner-thread exchange,
+and executes the transformed `updateVisionRadius` with the companion's index
+`-1`. A validated native NPC combat encounter must revoke the grant first;
+a delayed movement report carrying the old token must neither move the zombie
+nor obtain a new grant while native authority remains active. The fixture
+retires those temporary actors before starting the original encounter.
 After the zombie begins walking, the observer places the detached NPC on its
 loaded square and seeds the zombie's remembered target and sight timer. The
 next regular `IsoZombie.update()` must recalculate vision for player index

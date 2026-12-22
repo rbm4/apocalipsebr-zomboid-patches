@@ -7,13 +7,12 @@ import net.bytebuddy.description.method.MethodList;
 import net.bytebuddy.description.type.TypeDescription;
 import net.bytebuddy.implementation.Implementation;
 import net.bytebuddy.jar.asm.ClassVisitor;
-import net.bytebuddy.jar.asm.Label;
 import net.bytebuddy.jar.asm.MethodVisitor;
 import net.bytebuddy.jar.asm.Opcodes;
 import net.bytebuddy.jar.asm.Type;
 import net.bytebuddy.pool.TypePool;
 
-/** Route detached NPC targets through the existing ambient-light branch. */
+/** Guard the exact native lighting lookup used by zombie vision on the server. */
 final class NpcZombieVisionVisitor extends AsmVisitorWrapper.AbstractBase {
     @Override
     public ClassVisitor wrap(TypeDescription type, ClassVisitor visitor, Implementation.Context context,
@@ -28,31 +27,24 @@ final class NpcZombieVisionVisitor extends AsmVisitorWrapper.AbstractBase {
                 if (!name.equals("updateVisionRadius") || !descriptor.equals("()V")) return method;
                 foundVisionUpdate = true;
                 return new MethodVisitor(Opcodes.ASM9, method) {
-                    private boolean playerCast;
                     private boolean patched;
 
                     @Override
-                    public void visitTypeInsn(int opcode, String type) {
-                        if (opcode == Opcodes.CHECKCAST && type.equals("zombie/characters/IsoPlayer")) playerCast = true;
-                        super.visitTypeInsn(opcode, type);
-                    }
-
-                    @Override
-                    public void visitJumpInsn(int opcode, Label target) {
-                        super.visitJumpInsn(opcode, target);
-                        // A null player already branches to the ambient calculation.
-                        if (!patched && playerCast && opcode == Opcodes.IFNULL) {
-                            super.visitVarInsn(Opcodes.ALOAD, 0);
+                    public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
+                        if (opcode == Opcodes.INVOKEVIRTUAL && owner.equals("zombie/iso/IsoGridSquare")
+                                && name.equals("getLightLevel") && descriptor.equals("(I)F")) {
+                            if (patched) throw new IllegalStateException("Unexpected second zombie vision lighting lookup");
                             super.visitMethodInsn(Opcodes.INVOKESTATIC, Type.getInternalName(NpcZombieHooks.class),
-                                "usesAmbientVisionLight", "(Lzombie/characters/IsoZombie;)Z", false);
-                            super.visitJumpInsn(Opcodes.IFNE, target);
+                                "visionLight", "(Lzombie/iso/IsoGridSquare;I)F", false);
                             patched = true;
+                            return;
                         }
+                        super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
                     }
 
                     @Override
                     public void visitEnd() {
-                        if (!patched) throw new IllegalStateException("Missing zombie vision ambient-light branch");
+                        if (!patched) throw new IllegalStateException("Missing zombie vision lighting lookup");
                         super.visitEnd();
                     }
                 };

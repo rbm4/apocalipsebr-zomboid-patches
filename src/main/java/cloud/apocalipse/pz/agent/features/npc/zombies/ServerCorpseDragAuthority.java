@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.npc.zombies;
 
 import java.util.*;
+import cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies;
 import zombie.characters.IsoZombie;
 import zombie.network.GameServer;
 import zombie.network.NetworkVariables;
@@ -15,7 +16,9 @@ public final class ServerCorpseDragAuthority {
     private ServerCorpseDragAuthority() { }
     public static boolean available(){return bodies.size()<128;}
     public static boolean acquire(IsoZombie body){
-        if(!GameServer.server||!available()||!body.isReanimatedForGrappleOnly()||!body.isBeingGrappled()||body.onlineId==-1||ServerMap.instance.zombieMap.get(body.onlineId)!=body)return false;
+        if(!GameServer.server||GameServer.mainThread!=Thread.currentThread()||!available()||!body.isReanimatedForGrappleOnly()||!body.isBeingGrappled()||body.onlineId==-1||ServerMap.instance.zombieMap.get(body.onlineId)!=body
+                ||ServerZombieController.getInstance().controls(body))return false;
+        CompanionZombies.revokeForTransfer(body,"corpse_drag");
         bodies.put(body,new Lease(body.onlineId,body.getID(),body.getGrappledBy()));return true;
     }
     public static boolean controls(IsoZombie body){

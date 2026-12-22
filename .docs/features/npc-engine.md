@@ -50,7 +50,7 @@ All installation contracts are declared in `hookChecks()` for automatic discover
 | Packer `updateAuth/applyZombie/getZombieData`, `ZombiePacket.set`, character `hitConsequences` | Preserve frame ordering, accepted-owner receive handling and native packet preparation; append eligible controlled relays and NPC/corpse overlays. Frame relay selection is shared across viewers. |
 | `MovingObjectUpdateScheduler.startFrame()`, `IsoGameCharacter` and `IsoZombie` simulation guards | Schedule only the live NPC encounter's controlled zombie in the vanilla full-update bucket. Give it local pathfinding, a private animation variable source and full animation cadence on the simulation thread. |
 | `IsoZombie.setTarget/isTargetVisible`, `LungeState.execute`, `AttackState.enter/triggerPlayerReaction` | Limit targeting to the current encounter NPC, account for its detached line of sight, preserve facing at coincident positions and route the native attack animation's contact event through the NPC damage port once per attack. |
-| `IsoZombie.updateVisionRadius()` | A server-owned human NPC with player index `-1` uses vanilla's ambient-light branch. Other targets retain the native lighting lookup. Weather, vision modifiers, and spotting remain native. |
+| `IsoZombie.updateVisionRadius()` | The server-side square-light lookup uses the native ambient calculation for any invalid local player lighting slot. Valid slots and client vision retain the original lookup. Weather, vision modifiers, and spotting remain native. |
 
 `NpcChat` constructs native say/shout messages with original channel/member/range eligibility, without fake accounts or arbitrary broadcasts. Factory ticks reinstall trusted `ApocBRHumanAPI` version 5 and the seating facade when the Lua environment changes. Announcements use the existing agent Lua/events provider. These trusted server APIs do not authorize arbitrary client commands.
 
@@ -487,14 +487,30 @@ animation variable source, clears pursuit, and returns reassignment to
 vanilla. When threaded debug animation is enabled, newly acquired encounters
 use the legacy driver, which hands weapon reactions back to vanilla.
 
-Detached humans have no player lighting slot. The NPC actor module routes
-their server-side zombie vision checks into the game's existing ambient
-calculation before it can request square lighting for index `-1`. The guard
-matches the server-owned actor by identity and also covers a sight update
-while zombie ownership is being handed back to vanilla.
+Detached humans can have an invalid local player lighting slot, including
+companion actors and other slotless targets. The NPC actor module intercepts
+only the square lighting call inside `IsoZombie.updateVisionRadius` and returns
+the vanilla ambient value for invalid slots on the dedicated server. Valid
+slots and client lookups call the original square method. This avoids the
+original `JNILighting(-1)` indexing failure even before NPC registration or
+during an authority handoff. Advice preflight uses object parameters so it
+cannot eagerly define `IsoZombie` and its superclass before the installed
+agent has registered their transformations.
+
+A live companion grant retains authority during ordinary native roaming
+reassessment. A validated native NPC combat encounter may take over on the
+simulation owner. It removes the companion lease and generation before
+registering its native session; stale movement reports are discarded. Native
+corpse drag and explicit vanilla ownership transfer revoke in the same order.
+Companion eligibility also rejects native encounter, handoff, and corpse
+control. The grant registry emits only currently authoritative zombie relays.
 
 The [isolated zombie scenario](../validation/server-integration.md#npc-zombie-simulation)
-exercises movement, combat and release. Connected-client playback and
+exercises the installed slotless vision fallback, companion-to-native grant
+revocation and stale report rejection, then the separate native movement,
+combat and release sequence. On original build 42.23.0 with Java 25, the
+2026-12-21 fixture completed both sight checks and the authority transfer,
+then finished 113 native updates without lighting index exceptions. Connected-client playback and
 reassignment to a real client require separate live validation.
 
 ## Furniture token lifetime
