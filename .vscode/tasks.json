@@ -5,7 +5,7 @@
             "label": "Agent: install shared NPC brain",
             "type": "shell",
             "command": "mvn",
-            "args": ["-B", "-ntp", "-f", "npc-brain/pom.xml", "install"],
+            "args": ["-B", "-ntp", "-f", "npc-shared/pom.xml", "install"],
             "options": { "cwd": "${workspaceFolder}" },
             "problemMatcher": []
         },

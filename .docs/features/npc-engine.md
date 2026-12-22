@@ -4,7 +4,7 @@ Date: 2026-11-21. Status: **implementation in progress; the complete NPC port an
 
 ## Shared brain module
 
-`npc-brain` is a separate Java 25 Maven library containing the game-independent behavior contracts, scheduler, actions, observation values, profile registry, policy modules and bounded planners. Both this agent and the standalone NPC engine consume `cloud.apocalipse.pz:apocbr-npc-brain:0.1.0-SNAPSHOT` from the matching checkout. Existing class names and packages remain stable. Install the library with `mvn -f npc-brain/pom.xml install` before packaging either consumer.
+`npc-brain` is a separate Java 25 Maven library containing the game-independent behavior contracts, scheduler, actions, observation values, profile registry, policy modules and bounded planners. Both this agent and the standalone NPC engine consume `cloud.apocalipse.pz:apocbr-npc-brain:0.1.0-SNAPSHOT` from the matching checkout. Existing class names and packages remain stable. The `npc-locomotion` library shares the native animation-stride driver against the original game archive. The `npc-shared` reactor installs both libraries with `mvn -f npc-shared/pom.xml install` before packaging either consumer.
 
 The server's registered native hooks, actors, persistence, perception and authority adapters stay in the agent. The standalone engine binds the `companion-roam` profile to its streamed same-floor collision grid and acknowledged movement transport. Other shared policies require corresponding perception and execution ports before they can be enabled. The `door-probe` profile remains available for the native action fixture. The brain runs on the session owner and cancels the owned movement action during shutdown.
 
@@ -193,7 +193,7 @@ loss so subsequent movement can select a limp. The NPC physiology store
 continues to own injury persistence and treatment.
 
 The installed NPC tick in `GameServer.main` drives flat travel through
-`ServerHumanMovement`. While an actor is traveling, `ServerHumanStride`
+`ServerHumanMovement`. While an actor is traveling, `NativeHumanStride`
 advances the native player `AdvancedAnimator` and nonvisual
 `AnimationPlayer` on the simulation thread. The resolved gait selects the
 native `movement`, `run` or `sprint` animation state. The loaded nodes and

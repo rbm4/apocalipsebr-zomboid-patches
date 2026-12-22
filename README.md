@@ -60,11 +60,11 @@ Use **JDK 25**, **Maven**, and a local copy of the original
 root with the absolute path to your archive.
 
 ```sh
-mvn -f npc-brain/pom.xml install
+mvn -f npc-shared/pom.xml "-Dpz.game.jar=/absolute/path/to/projectzomboid.jar" install
 mvn "-Dpz.game.jar=/absolute/path/to/projectzomboid.jar" clean package
 ```
 
-The standalone `npc-brain` Maven module contains the shared game-independent NPC policy. Install it from the matching checkout before building either consumer. The VS Code tasks perform this step automatically.
+The standalone `npc-brain` Maven module contains shared game-independent NPC policy, and `npc-locomotion` contains the common native stride driver. Install both from the matching checkout before building either consumer. The VS Code tasks perform this step automatically.
 
 The platform defaults are
 `Z:/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid.jar` on Windows

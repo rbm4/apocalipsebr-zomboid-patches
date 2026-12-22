@@ -29,6 +29,11 @@
             <artifactId>apocbr-npc-brain</artifactId>
             <version>0.1.0-SNAPSHOT</version>
         </dependency>
+        <dependency>
+            <groupId>cloud.apocalipse.pz</groupId>
+            <artifactId>apocbr-npc-locomotion</artifactId>
+            <version>0.1.0-SNAPSHOT</version>
+        </dependency>
         <!-- Original archive only; never bundled in the agent. -->
         <dependency>
             <groupId>local.projectzomboid</groupId><artifactId>original-game</artifactId><version>42.23.0</version>

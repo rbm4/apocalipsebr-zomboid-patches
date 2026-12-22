@@ -312,7 +312,13 @@ public final class ServerHumanFactory {
             // Moving actors publish each actual simulation tick: clipped prediction can
             // expire before the idle heartbeat. Do not queue or replay missed updates.
             boolean turned = Float.compare(previousDirection, human.player.getDirectionAngleRadians()) != 0;
-            if (shouldPublishMotion(heartbeat, turned, previousMotion, human.movement.presentation())) {
+            if (companionKeys.contains(human.definition.key())) {
+                // Accepted companion steps publish immediately. Repeating the same predicted
+                // position on the brain tick resets observers' interpolation backwards.
+                if (human.movement.expireCompanionMovement(now) || heartbeat && !human.movement.moving()) {
+                    ServerHumanTransport.movement(human);
+                }
+            } else if (shouldPublishMotion(heartbeat, turned, previousMotion, human.movement.presentation())) {
                 ServerHumanTransport.movement(human);
             }
         }

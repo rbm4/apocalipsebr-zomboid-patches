@@ -1,0 +1,20 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>cloud.apocalipse.pz</groupId>
+    <artifactId>apocbr-npc-locomotion</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <properties><maven.compiler.release>25</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+    <dependencies><dependency>
+        <groupId>local.projectzomboid</groupId><artifactId>original-game</artifactId><version>external</version>
+        <scope>system</scope><systemPath>${pz.game.jar}</systemPath>
+    </dependency></dependencies>
+    <build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><version>3.14.1</version></plugin></plugins></build>
+    <profiles>
+        <profile><id>original-game-windows</id><activation><os><family>Windows</family></os></activation>
+            <properties><pz.game.jar>Z:/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid.jar</pz.game.jar></properties></profile>
+        <profile><id>original-game-linux</id><activation><os><name>Linux</name></os></activation>
+            <properties><pz.game.jar>/opt/pzserver/java/projectzomboid.jar</pz.game.jar></properties></profile>
+    </profiles>
+</project>

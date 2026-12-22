@@ -42,13 +42,17 @@ stream {
 
 The `NPC_COMPANION_LISTENING` server log identifies the backend port, native Steam mode, and original game SHA-256. A failed backend bind or archive check logs `NPC_COMPANION_START_FAILED` while the native game listener stays active. The agent closes all sessions on entry to native shutdown.
 
+## Companion locomotion
+
+The standalone engine and server NPCs share `NativeHumanStride` (native animation root displacement) and `MovementPrediction` (collision-clipped straight-line prediction quantization). The companion submits the latest position from a simulation clock independent of the bridge's reply time, retaining exact progress at turns and at arrival. The owner validates the walking budget, streamed destination and collision, then validates prediction up to the supported ten eighth-tile units before sending the native observer packet. The authoritative actor stays at the committed position. The NPC factory skips duplicate moving heartbeat packets for companion actors and publishes a stop when movement becomes stale. Validation on 2026-12-21 against the original 42.23.0 archive passed the isolated non-Steam door workflow with an ordinary observer and autonomous roaming. Both runs reported native stride displacement at approximately 1.474 tiles/s. The observer received 25 moving prediction packets (up to ten units) without consecutive duplicate positions; the median accepted movement interval was approximately 202 ms. The roaming fixture measured approximately 1.35 tiles/s on straight consecutive movement segments and completed multiple routes with orderly shutdown. Visual acceptance on the live Steam modpack remains pending.
+
 ## Temporary owner stalls
 
 The listener waits 7.5 seconds for a zombie exchange on the simulation owner. A timeout cancels queued work and returns an empty complete authority list, allowing subsequent requests on the same connection. Existing grants expire independently. The server logs `NPC_COMPANION_ZOMBIE_TIMEOUT` with the session and request sequence. Other request failures include the request kind and wait duration. Movement and door commands retain their authoritative confirmation rules.
 
 ## Isolated verification
 
-Install the shared library with `mvn -f npc-brain/pom.xml install`, then package the agent with `mvn package` against the selected original archive. From the NPC engine repository run:
+Install the shared library with `mvn -f npc-shared/pom.xml install`, then package the agent with `mvn package` against the selected original archive. From the NPC engine repository run:
 
 ```powershell
 mvn verify -Pserver-bridge-integration "-Dpz.it.agent.jar=Z:/git/Github/apocalipsebr-zomboid-patches/target/apocbr-agent.jar" "-Dpz.steam.build=27379912"

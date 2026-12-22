@@ -386,7 +386,7 @@ ownership, native hooks, and persistence.
 Game-independent behavioral policy and detached values live in the `npc-brain`
 Maven library. Both the agent and standalone NPC engine consume this library.
 Keep native game access, wire transport and authority adapters in their owning
-runtime. Install the matching shared library (`mvn -f npc-brain/pom.xml install`)
+runtime. Install the matching shared library (`mvn -f npc-shared/pom.xml install`)
 before building either runtime after changing shared sources.
 
 Keep lifecycle/composition, behavioral policy, content providers, immutable

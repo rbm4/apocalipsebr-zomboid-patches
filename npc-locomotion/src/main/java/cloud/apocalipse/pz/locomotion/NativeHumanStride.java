@@ -1,14 +1,13 @@
-package cloud.apocalipse.pz.agent.features.npc;
+package cloud.apocalipse.pz.locomotion;
 
-import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import zombie.characters.IsoPlayer;
 import zombie.core.skinnedmodel.ModelManager;
 import zombie.core.skinnedmodel.advancedanimation.AdvancedAnimator;
 import zombie.iso.Vector2;
 
 /** Owner-thread driver for the native player animation tracks used by flat route movement. */
-final class ServerHumanStride {
-    private static final boolean ENABLED = AgentConfiguration.booleanProperty(AgentConfiguration.NPC_NATIVE_HUMAN_STRIDE);
+public final class NativeHumanStride implements AutoCloseable {
+    private final boolean enabled;
     private static final float MAX_SPEED = 8;
     private static final float STALL_SECONDS = 0.75F;
     private final IsoPlayer player;
@@ -16,14 +15,17 @@ final class ServerHumanStride {
     private AdvancedAnimator active;
     private boolean acquiredAnimation;
     private float stalledSeconds;
+    private boolean nativeDisplacement;
 
-    ServerHumanStride(IsoPlayer player) {
+    public NativeHumanStride(IsoPlayer player, boolean enabled) {
         this.player = player;
+        this.enabled = enabled;
     }
 
-    double distance(String state, float elapsed, float fallbackSpeed) {
+    public double distance(String state, float elapsed, float fallbackSpeed) {
+        nativeDisplacement = false;
         if (elapsed <= 0) return 0;
-        if (!ENABLED || !ModelManager.instance.isCreated()) return fallbackSpeed * elapsed;
+        if (!enabled || !ModelManager.instance.isCreated()) return fallbackSpeed * elapsed;
         var animation = player.getAnimationPlayer();
         acquiredAnimation = true;
         var animator = player.getAdvancedAnimator();
@@ -49,6 +51,7 @@ final class ServerHumanStride {
         float distance = animation.getDeferredMovement(rootStep, true).getLength();
         if (Float.isFinite(distance) && distance > 0.00001F) {
             stalledSeconds = 0;
+            nativeDisplacement = true;
             return Math.min(distance, MAX_SPEED * elapsed);
         }
         // Allow native transition/track startup before recovering from a clip
@@ -57,13 +60,15 @@ final class ServerHumanStride {
         return stalledSeconds >= STALL_SECONDS ? fallbackSpeed * elapsed : 0;
     }
 
-    void stop() {
+    public boolean usedNativeDisplacement() { return nativeDisplacement; }
+
+    public void stop() {
         if (active != null) active.reset();
         active = null;
         stalledSeconds = 0;
     }
 
-    void close() {
+    @Override public void close() {
         stop();
         if (acquiredAnimation) player.releaseAnimationPlayer();
         acquiredAnimation = false;

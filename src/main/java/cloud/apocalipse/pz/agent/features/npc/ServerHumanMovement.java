@@ -3,6 +3,9 @@ package cloud.apocalipse.pz.agent.features.npc;
 import java.util.List;
 import java.util.Objects;
 import cloud.apocalipse.pz.companion.Wire;
+import cloud.apocalipse.pz.locomotion.NativeHumanStride;
+import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.agent.features.npc.movement.MovementPrediction;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator;
 import cloud.apocalipse.pz.agent.features.npc.furniture.FurnitureAffordances.Position;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid;
@@ -42,14 +45,18 @@ final class ServerHumanMovement implements MovementGrid {
         double dx=facingX-human.player.getX(),dy=facingY-human.player.getY();
         if(dx*dx+dy*dy>.000001)human.player.setDirectionAngle((float)Math.toDegrees(Math.atan2(dy,dx)));
     }}
-    float travelDirection(){return guarded()||dragging?travelDirection:human.player.getDirectionAngleRadians();}
+    float travelDirection(){return companionMovement ? companionTravelDirection : guarded()||dragging?travelDirection:human.player.getDirectionAngleRadians();}
     private final ServerHuman human;
-    private final ServerHumanStride stride;
+    private final NativeHumanStride stride;
     private float stepSpeed;
-    private static final float COMPANION_WALK_SPEED = 1.5F;
-    private static final double MAX_COMPANION_CREDIT = 0.45;
+    private static final float COMPANION_WALK_SPEED = MovementPrediction.COMPANION_SPEED_LIMIT;
+    private static final double MAX_COMPANION_CREDIT = MovementPrediction.COMPANION_STEP_LIMIT;
     private double companionCredit = MAX_COMPANION_CREDIT;
     private long companionClock;
+    private boolean companionMovement;
+    private int companionPredictionUnits;
+    private float companionTravelDirection;
+    private static final long COMPANION_MOTION_TIMEOUT = 750_000_000L;
     private final HumanTraversal traversal;
     private MovementGrid policy;
     private boolean passNpcBodies;
@@ -77,7 +84,7 @@ final class ServerHumanMovement implements MovementGrid {
 
     ServerHumanMovement(ServerHuman human, TraversalWorld world) {
         this.human = human;
-        stride = new ServerHumanStride(human.player);
+        stride = new NativeHumanStride(human.player, AgentConfiguration.booleanProperty(AgentConfiguration.NPC_NATIVE_HUMAN_STRIDE));
         traversal = new HumanTraversal(human.player, world,
             (from, to) -> policy != null && (policy == this || policy.walkable(from) && policy.walkable(to) && policy.connected(from, to)),
             () -> passNpcBodies,
@@ -255,10 +262,41 @@ final class ServerHumanMovement implements MovementGrid {
             actor.setDirectionAngle((float) Math.toDegrees(Math.IEEEremainder(request.direction(), 2 * Math.PI)));
             human.rememberPost();
         }
+        companionMovement = true;
         moving = accepted && request.speed() > 0 && distance > 0;
         stepSpeed = moving ? request.speed() : 0;
+        companionTravelDirection = (float)Math.IEEEremainder(request.moveDirection(), 2 * Math.PI);
+        companionPredictionUnits = moving ? validateCompanionPrediction(request) : 0;
         applyPresentation();
         return accepted;
+    }
+
+    /** Prediction affects only observer presentation; the submitted position remains authoritative. */
+    private int validateCompanionPrediction(Wire.MovementRequest request) {
+        if (request.type() != 1) return 0;
+        int units = Math.min(request.distance(), MovementPrediction.units(request.distance() / 8.0 + 0.15,
+                request.speed(), MovementPrediction.COMPANION_MAX_UNITS));
+        float x = human.player.getX(), y = human.player.getY();
+        Tile previous = new Tile(human.player.getXi(), human.player.getYi());
+        double dx = Math.cos(companionTravelDirection), dy = Math.sin(companionTravelDirection);
+        // Check each eighth-tile and truncate at the first missing floor, wall or unusable edge.
+        for (int i = 1; i <= units; i++) {
+            float nx = (float)(x + dx * i / 8), ny = (float)(y + dy * i / 8);
+            Tile next = new Tile((int)Math.floor(nx), (int)Math.floor(ny));
+            if (!walkable(next) || !previous.equals(next) && !traversal.walkingEdge(previous, next)
+                    || blocked(x, y, nx, ny)) return i - 1;
+            previous = next;
+        }
+        return units;
+    }
+
+    boolean expireCompanionMovement(long now) {
+        if (!companionMovement || !moving || now - companionClock < COMPANION_MOTION_TIMEOUT) return false;
+        moving = false;
+        stepSpeed = 0;
+        companionPredictionUnits = 0;
+        applyPresentation();
+        return true;
     }
 
     HumanActuator.MotionStatus update(long now) {
@@ -358,6 +396,7 @@ final class ServerHumanMovement implements MovementGrid {
 
     /** Native prediction distance is quantized in eighths of a tile. */
     int predictionDistanceUnits() {
+        if (companionMovement) return moving ? companionPredictionUnits : 0;
         if (stairs!=null || traversal.active() || !moving || stepSpeed <= 0 || waypoint >= route.size()) return 0;
         Tile target = route.get(waypoint);
         float x = human.player.getX(), y = human.player.getY();
@@ -380,7 +419,7 @@ final class ServerHumanMovement implements MovementGrid {
             target = next;
         }
         // Leave headroom for the native client's final frame of extrapolation.
-        int units = Math.min(Byte.MAX_VALUE, (int)Math.floor(Math.min(distance - 0.15, stepSpeed * PREDICTION_SECONDS) * 8));
+        int units = MovementPrediction.units(distance, stepSpeed, Byte.MAX_VALUE);
         if (units <= 0) return 0;
         double projected = units / 8.0;
         float nx = (float)(x + headingX * projected), ny = (float)(y + headingY * projected);
@@ -392,6 +431,7 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     void stop() {
+        companionPredictionUnits = 0;
         traversal.cancel();
         stride.stop();
         stepSpeed = 0;
