@@ -49,11 +49,10 @@ final class ServerHumanMovement implements MovementGrid {
     private final ServerHuman human;
     private final NativeHumanStride stride;
     private float stepSpeed;
-    private static final float COMPANION_WALK_SPEED = MovementPrediction.COMPANION_SPEED_LIMIT;
-    private static final double MAX_COMPANION_CREDIT = MovementPrediction.COMPANION_STEP_LIMIT;
-    private double companionCredit = MAX_COMPANION_CREDIT;
+    private final CompanionMovementBudget companionBudget = new CompanionMovementBudget();
     private long companionClock;
     private boolean companionMovement;
+    private Wire.Gait companionGait = Wire.Gait.IDLE;
     private int companionPredictionUnits;
     private float companionTravelDirection;
     private static final long COMPANION_MOTION_TIMEOUT = 750_000_000L;
@@ -197,11 +196,22 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     private Gait travelGait() {
+        if (companionMovement) return switch (companionGait) {
+            case RUN -> Gait.RUN;
+            case SPRINT -> Gait.SPRINT;
+            default -> Gait.WALK;
+        };
         return switch (resolved.pace()) { case RUN -> Gait.RUN; case SPRINT -> Gait.SPRINT; default -> Gait.WALK; };
     }
 
+    private Animation animation() {
+        var animation = resolved.animation();
+        return companionMovement ? new Animation(animation.walkInjury(), animation.walkSpeed(), animation.runSpeed(),
+                companionGait() == Wire.Gait.SNEAK) : animation;
+    }
+
     Presentation presentation() {
-        return new Presentation(gait(), moving ? stepSpeed : 0, moving ? travelDirection() : 0, resolved.animation());
+        return new Presentation(gait(), moving ? stepSpeed : 0, moving ? travelDirection() : 0, animation());
     }
 
     private void applyPresentation() {
@@ -209,7 +219,7 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     private void applyPresentation(Gait gait) {
-        Animation animation = resolved.animation();
+        Animation animation = animation();
         human.player.setRunning(gait == Gait.RUN);
         human.player.setSprinting(gait == Gait.SPRINT);
         human.player.setSneaking(animation.sneaking());
@@ -221,36 +231,42 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     boolean moving() { return moving; }
+    Wire.Gait companionGait() { return moving ? companionGait : Wire.Gait.IDLE; }
 
     /** Resolved gait/speed for native animation flags and prediction. */
     Snapshot snapshot() {
         return new Snapshot(human.player.getX(), human.player.getY(), human.player.getZ(),
             human.player.getDirectionAngleRadians(), travelDirection(),
-            gait(), moving ? stepSpeed : 0, predictionDistanceUnits(), resolved.animation());
+            gait(), moving ? stepSpeed : 0, predictionDistanceUnits(), animation());
     }
 
-    /** Commits a bounded walking step proposed by an externally simulated actor. */
-    boolean companionStep(Wire.MovementRequest request, boolean inView, long now) {
-        if (companionClock != 0) {
-            companionCredit = Math.min(MAX_COMPANION_CREDIT, companionCredit
-                    + Math.max(0, now - companionClock) / 1_000_000_000.0 * COMPANION_WALK_SPEED);
-        }
+    /** Commits a bounded same-floor step proposed by the leased controller. */
+    boolean companionStep(Wire.MovementRequest request, boolean inView, boolean alife, long now) {
+        double elapsed = companionClock == 0 ? 0 : Math.max(0, now - companionClock) / 1_000_000_000.0;
         companionClock = now;
         var actor = human.player;
+        var proposed = alife ? Wire.Gait.fromMovement(request.speed(), request.booleanVariables())
+                : request.speed() == 0 ? Wire.Gait.IDLE : Wire.Gait.WALK;
+        var previousGait = companionGait();
+        var budgetGait = proposed == null || proposed == Wire.Gait.IDLE ? previousGait : proposed;
+        if (budgetGait == Wire.Gait.IDLE) budgetGait = Wire.Gait.WALK;
+        companionBudget.accrue(elapsed, budgetGait);
         float x = actor.getX(), y = actor.getY();
         float nx = request.x(), ny = request.y();
         double distance = Math.hypot(nx - x, ny - y);
         var from = new Tile(actor.getXi(), actor.getYi());
         var to = new Tile((int) Math.floor(nx), (int) Math.floor(ny));
         var destination = inView ? square(to.x(), to.y()) : null;
-        boolean accepted = inView && !actor.isDead() && human.motionAllowed()
-                && request.z() == actor.getZ() && request.speed() <= COMPANION_WALK_SPEED
-                && distance <= companionCredit && destination != null && walkable(from) && walkable(to)
+        boolean accepted = proposed != null && inView && !actor.isDead() && human.motionAllowed()
+                && (!alife || !actor.isAsleep() && !actor.isOnFloor() && enduranceAllows(proposed))
+                && request.z() == actor.getZ() && request.speed() <= proposed.speedLimit()
+                && (!alife || proposed != Wire.Gait.IDLE || previousGait != Wire.Gait.IDLE || distance <= 0.18)
+                && companionBudget.allows(distance, budgetGait) && destination != null && walkable(from) && walkable(to)
                 && (from.equals(to) || Math.abs((long) from.x() - to.x()) + Math.abs((long) from.y() - to.y()) == 1
                         && traversal.walkingEdge(from, to))
                 && (distance == 0 || occupancyAllows(x, y, nx, ny, false) && !blocked(x, y, nx, ny));
         if (accepted) {
-            companionCredit -= distance;
+            companionBudget.consume(distance, budgetGait);
             var previous = actor.getCurrentSquare();
             if (previous != null && previous != destination) previous.getMovingObjects().remove(actor);
             actor.setX(nx);
@@ -264,11 +280,19 @@ final class ServerHumanMovement implements MovementGrid {
         }
         companionMovement = true;
         moving = accepted && request.speed() > 0 && distance > 0;
+        companionGait = moving ? proposed : Wire.Gait.IDLE;
         stepSpeed = moving ? request.speed() : 0;
         companionTravelDirection = (float)Math.IEEEremainder(request.moveDirection(), 2 * Math.PI);
         companionPredictionUnits = moving ? validateCompanionPrediction(request) : 0;
         applyPresentation();
         return accepted;
+    }
+
+    private boolean enduranceAllows(Wire.Gait gait) {
+        if (gait != Wire.Gait.RUN && gait != Wire.Gait.SPRINT) return true;
+        float endurance = human.player.getStats().get(zombie.characters.CharacterStat.ENDURANCE);
+        var defaults = MovementModifiers.Settings.DEFAULT;
+        return endurance >= (gait == Wire.Gait.SPRINT ? defaults.sprintMinimum() : defaults.jogMinimum());
     }
 
     /** Prediction affects only observer presentation; the submitted position remains authoritative. */

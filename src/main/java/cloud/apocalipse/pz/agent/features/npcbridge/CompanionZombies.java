@@ -17,6 +17,7 @@ import zombie.characters.IsoZombie;
 import zombie.core.network.ByteBufferWriter;
 import zombie.core.raknet.UdpConnection;
 import zombie.iso.IsoWorld;
+import zombie.iso.LosUtil;
 import zombie.network.GameServer;
 import zombie.network.ServerMap;
 import zombie.network.packets.character.ZombiePacket;
@@ -27,7 +28,6 @@ import zombie.popman.NetworkZombieManager;
 public final class CompanionZombies {
     private static final long TTL = TimeUnit.MILLISECONDS.toNanos(1250);
     private static final float RADIUS = 18;
-    private static final float CONTACT_DISTANCE = 2.5f;
     private static final int SEARCH_BUDGET = 256;
     private static final int WORLD_LIMIT = 64;
     private static final Map<IsoZombie, Grant> OWNERS = new IdentityHashMap<>();
@@ -113,7 +113,7 @@ public final class CompanionZombies {
                     && grant.health == grant.zombie.getHealth()
                     && eligible(grant.zombie, player, streamed)) continue;
             it.remove();
-            release(grant, "expired_or_ineligible");
+            release(grant, targetedContact(grant.zombie, player) ? "targeted_contact" : "expired_or_ineligible");
         }
     }
 
@@ -132,6 +132,13 @@ public final class CompanionZombies {
             }
             var move = reports.get(grant.id);
             if (move != null && move.grant() == grant.generation && apply(grant, move, player, streamed, now)) {
+                if (!nearPlayer(grant.zombie.getX(), grant.zombie.getY(), player)) {
+                    // Commit only the validated approach step, then retire the roaming lease.
+                    // Native NPC encounter authority owns the attack and damage at contact range.
+                    iterator.remove();
+                    release(grant, "contact_handoff");
+                    continue;
+                }
                 grant.lastUpdate = now;
                 grant.deadline = now + TTL;
                 result.add(new ZombieWire.Grant(grant.id, grant.generation, new byte[0]));
@@ -179,10 +186,20 @@ public final class CompanionZombies {
                 || z.getZ() != player.getZ() || ServerMap.instance.zombieMap.get(z.onlineId) != z
                 || !nearPlayer(z.getX(), z.getY(), player)
                 || !streamed.contains(Wire.ChunkPosition.at(z.getX(), z.getY()))
-                || nativeAuthority(z)) return false;
+                || nativeAuthority(z) || targetedContact(z, player)) return false;
         return !ordinaryPlayerRelevant(z.getX(), z.getY());
     }
 
+    private static boolean targetedContact(IsoZombie zombie, IsoPlayer player) {
+        if (player == null || player.isDead() || player.getCurrentSquare() == null || zombie.isDead()
+                || zombie.getCurrentSquare() == null || zombie.isUseless() || zombie.getTarget() != player
+                || zombie.getZi() != player.getZi()
+                || Math.hypot(zombie.getX() - player.getX(), zombie.getY() - player.getY()) > 4.5) return false;
+        var sight = LosUtil.lineClear(player.getCell(), zombie.getXi(), zombie.getYi(), zombie.getZi(),
+                player.getXi(), player.getYi(), player.getZi(), false);
+        return sight == LosUtil.TestResults.Clear || sight == LosUtil.TestResults.ClearThroughOpenDoor
+                || sight == LosUtil.TestResults.ClearThroughWindow;
+    }
     private static boolean ordinaryPlayerRelevant(float x, float y) {
         for (var connection : GameServer.udpEngine.connections) {
             if (connection.isFullyConnected() && !GameServer.isDelayedDisconnect(connection)
@@ -195,7 +212,7 @@ public final class CompanionZombies {
         float dx = x - player.getX();
         float dy = y - player.getY();
         float distanceSquared = dx * dx + dy * dy;
-        return distanceSquared >= CONTACT_DISTANCE * CONTACT_DISTANCE && distanceSquared <= RADIUS * RADIUS;
+        return distanceSquared > ZombieWire.CONTACT_DISTANCE * ZombieWire.CONTACT_DISTANCE && distanceSquared <= RADIUS * RADIUS;
     }
 
     private static boolean apply(Grant grant, ZombieWire.Movement move, IsoPlayer player,
@@ -206,7 +223,7 @@ public final class CompanionZombies {
         double distance = Math.hypot(move.x() - x, move.y() - y);
         double budget = Math.min(0.75, Math.max(0, now - grant.lastUpdate) * 2.5e-9);
         if (distance > budget || move.z() != z.getZ() || Math.abs(move.angle()) > 2 * Math.PI
-                || !nearPlayer(move.x(), move.y(), player) || ordinaryPlayerRelevant(move.x(), move.y())
+                || Math.hypot(move.x() - player.getX(), move.y() - player.getY()) > RADIUS || ordinaryPlayerRelevant(move.x(), move.y())
                 || !streamed.contains(Wire.ChunkPosition.at(move.x(), move.y()))) return false;
         var square = ServerMap.instance.getGridSquare((int) Math.floor(move.x()), (int) Math.floor(move.y()), z.getZi());
         if (square == null || !square.TreatAsSolidFloor() || square.HasStairs()

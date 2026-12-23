@@ -10,6 +10,7 @@ import java.util.List;
 /** Bounded movement reports and complete authority lists for one actor lease. */
 public final class ZombieWire {
     public static final int LIMIT = 16;
+    public static final float CONTACT_DISTANCE = 2.5f;
     public static final int REQUEST_BYTES = 3 + LIMIT * 26;
     public static final int MAX_BASELINE = 512;
     public static final int RESULT_BYTES = 3 + LIMIT * (14 + MAX_BASELINE);

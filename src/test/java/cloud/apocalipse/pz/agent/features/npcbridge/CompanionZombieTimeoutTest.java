@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.npcbridge;
 
 import cloud.apocalipse.pz.companion.Wire;
+import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.ZombieWire;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -15,17 +16,19 @@ import static cloud.apocalipse.pz.companion.Wire.Kind.*;
 class CompanionZombieTimeoutTest {
     @Test void stalledOwnerReturnsEmptyAuthorityAndCancelsQueuedWork() throws Exception {
         var request = new ZombieWire.Request((short) 777, List.of());
-        var work = new CompanionListener.ZombieWork(request);
+        var work = new CompanionListener.ZombieWork(request, true);
         var result = CompanionListener.awaitZombieExchange(work, UUID.randomUUID(), 42, 1);
-        assertEquals(request.actorId(), result.actorId());
-        assertTrue(result.grants().isEmpty());
+        assertEquals(request.actorId(), result.zombies().actorId());
+        assertTrue(result.zombies().grants().isEmpty());
+        assertNull(result.snapshot());
         assertTrue(work.result().isCancelled());
         assertFalse(work.result().complete(result));
     }
 
     @Test void completedOwnerResultIsPreserved() throws Exception {
-        var work = new CompanionListener.ZombieWork(new ZombieWire.Request((short) 777, List.of()));
-        var result = new ZombieWire.Result((short) 777, List.of(new ZombieWire.Grant((short) 12, 1, new byte[]{1})));
+        var work = new CompanionListener.ZombieWork(new ZombieWire.Request((short) 777, List.of()), false);
+        var result = new ObservationWire.Exchange(
+                new ZombieWire.Result((short) 777, List.of(new ZombieWire.Grant((short) 12, 1, new byte[]{1}))), null);
         work.result().complete(result);
         assertSame(result, CompanionListener.awaitZombieExchange(work, UUID.randomUUID(), 43, 1));
     }

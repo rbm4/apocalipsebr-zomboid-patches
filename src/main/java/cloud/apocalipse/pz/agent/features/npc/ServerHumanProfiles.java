@@ -119,6 +119,11 @@ public final class ServerHumanProfiles {
         registry.register(modular("lobby-guide","operations",true));
         registry.register(modular("roaming-greeter","none",true));
         registry.register(new HumanProfile("stationary",1,"idle",Map.of(),"","none",true,false));
+        registry.register(new HumanProfile("companion-alife",1,"idle",Map.of(),"","none",true,false,
+            java.util.List.of(),8,100,true,
+            java.util.List.of(cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.indoor()),
+            new HumanCheats(false,false,false),
+            cloud.apocalipse.pz.agent.features.npc.survival.SurvivalSettings.DEFAULT));
         registry.register(new HumanProfile("militia-patrol",1,"modules",Map.of(),"","none",false,false,
             java.util.List.of(new HumanModuleBinding("survival",10,100,Map.of()),new HumanModuleBinding("retaliate-player",11,100,Map.of()),new HumanModuleBinding("engage-zombies",100,100,Map.of()),
                 new HumanModuleBinding("walk",1000,100,Map.of())),8,100,true));

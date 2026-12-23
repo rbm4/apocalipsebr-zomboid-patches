@@ -74,6 +74,9 @@ final class ServerHumanPhysiology {
         projectedHealth=v.health();
         human.player.setHealth(v.health());
         if(human.player.getBodyDamage()!=null)human.player.getBodyDamage().setOverallBodyHealth(v.health()*100);
+        // A-Life owns decisions and observes native stats. Incoming damage still
+        // projects the logical health, but must not reset unrelated native needs.
+        if (!human.runsServerNpcRules) return;
         var stats=human.player.getStats();
         stats.set(CharacterStat.ENDURANCE,v.endurance());stats.set(CharacterStat.HUNGER,v.hunger());
         stats.set(CharacterStat.THIRST,v.thirst());stats.set(CharacterStat.FATIGUE,v.fatigue());

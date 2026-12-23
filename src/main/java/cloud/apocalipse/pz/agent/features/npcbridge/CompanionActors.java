@@ -4,6 +4,7 @@ import cloud.apocalipse.pz.agent.config.AgentConfiguration.NpcCompanionSpawn;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanDefinition;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
 import cloud.apocalipse.pz.companion.Wire;
+import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.ModWire;
 import se.krka.kahlua.vm.KahluaTable;
 import se.krka.kahlua.vm.LuaClosure;
@@ -148,7 +149,10 @@ final class CompanionActors {
                     var request = zombies.request();
                     if (request.actorId() != lease.baseline.onlineId()) throw new java.io.IOException("Zombie actor lease changed");
                     var player = factory.companionPlayer(lease.key, request.actorId());
-                    zombies.result().complete(lease.zombies.exchange(request, player, lease.streamed, System.nanoTime()));
+                    var grants = lease.zombies.exchange(request, player, lease.streamed, System.nanoTime());
+                    var snapshot = zombies.observe() ? CompanionObservations.capture(player,
+                            factory.companionGait(lease.key, request.actorId()), lease.streamed, grants) : null;
+                    zombies.result().complete(new ObservationWire.Exchange(grants, snapshot));
                 } catch (Exception | LinkageError error) {
                     zombies.result().completeExceptionally(error);
                 }
@@ -157,7 +161,8 @@ final class CompanionActors {
                     var request = movement.request();
                     if (request.actorId() != lease.baseline.onlineId()) throw new java.io.IOException("Movement actor lease changed");
                     var destination = Wire.ChunkPosition.at(request.x(), request.y());
-                    var result = factory.moveCompanion(lease.key, request, lease.streamed.contains(destination), System.nanoTime());
+                    var result = factory.moveCompanion(lease.key, request, lease.streamed.contains(destination),
+                            selected.getKey().actorControl == Wire.ActorControl.ALIFE, System.nanoTime());
                     lease.recenter(result);
                     movement.result().complete(result);
                 } catch (Exception | LinkageError error) {
@@ -181,7 +186,7 @@ final class CompanionActors {
         CompanionListener.Session firstAdmission = null;
         CompanionListener.Session nextAdmissionSession = null;
         for (var session : listener.sessions()) {
-            if (!session.actorRequested || leases.containsKey(session)
+            if (session.actorControl == null || leases.containsKey(session)
                     || session.actor.status() == Wire.ActorStatus.UNAVAILABLE || !listener.owns(session)) continue;
             // Keep the saved cell requested during every native relevance pass while admission waits.
             var loading = profiles.get(session);
@@ -237,10 +242,11 @@ final class CompanionActors {
             int z = square.getZ();
             String name = profile == null ? "NPC-" + session.keyId() : profile.username();
             var definition = new ServerHumanDefinition(key, name, name, x, y, z,
-                    IsoDirections.S, false, "Generic01", "stationary");
+                    IsoDirections.S, false, "Generic01", session.actorControl == Wire.ActorControl.ALIFE ? "companion-alife" : "stationary");
             if (!listener.owns(session)) return;
             if (restore) restored = PlayerRuntime.reconstructCompanion(profile);
-            id = factory.spawnCompanion(definition, square, restored, profile != null);
+            id = factory.spawnCompanion(definition, square, restored, profile != null,
+                    session.actorControl == Wire.ActorControl.ALIFE);
             var baseline = new Wire.ActorBaseline(id, session.keyId(), name, x, y, z);
             var lease = new Lease(key, baseline);
             if (profile != null) {

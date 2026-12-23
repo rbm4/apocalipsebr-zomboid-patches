@@ -21,6 +21,7 @@ final class ServerHuman {
     final String incarnation = java.util.UUID.randomUUID().toString();
     final IsoPlayer player;
     final boolean playerAccount;
+    final boolean runsServerNpcRules;
     boolean trackedPlayerAccount;
     final Set<UdpConnection> viewers = Collections.newSetFromMap(new IdentityHashMap<>());
     final java.util.Map<UdpConnection, ServerHumanTransport.MovementPresentation> movementPresentation = new IdentityHashMap<>();
@@ -96,15 +97,16 @@ final class ServerHuman {
 
     ServerHuman(ServerHumanDefinition definition, short onlineId, IsoCell cell, cloud.apocalipse.pz.agent.features.npc.state.HumanStateStore state,
                 cloud.apocalipse.pz.agent.features.npc.traversal.TraversalWorld traversalWorld) {
-        this(definition, onlineId, cell, state, traversalWorld, null, false);
+        this(definition, onlineId, cell, state, traversalWorld, null, false, false);
     }
 
     ServerHuman(ServerHumanDefinition definition, short onlineId, IsoCell cell,
                 cloud.apocalipse.pz.agent.features.npc.state.HumanStateStore state,
                 cloud.apocalipse.pz.agent.features.npc.traversal.TraversalWorld traversalWorld,
-                IsoPlayer restored, boolean playerAccount) {
+                IsoPlayer restored, boolean playerAccount, boolean alifeControlled) {
         this.state=state;
         this.playerAccount = playerAccount;
+        this.runsServerNpcRules = !playerAccount && !alifeControlled;
         this.definition = definition;
         this.profile = ServerHumanProfiles.registry().require(definition.profileId());
         this.activity = new HumanActivityController(ServerHumanProfiles.registry().create(profile),profile.dialogue(),profile.trading());

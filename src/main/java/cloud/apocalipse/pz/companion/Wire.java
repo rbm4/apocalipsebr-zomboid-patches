@@ -9,7 +9,7 @@ import java.util.UUID;
 
 /** Companion wire codec. The mirrored source can build in either repository. */
 public final class Wire {
-    public static final int VERSION = 10;
+    public static final int VERSION = 11;
     public static final int DOOR_REQUEST_BYTES = 20;
     public static final int DOOR_STATE_BYTES = 28;
     public static final int HEARTBEAT_MS = 5_000;
@@ -30,7 +30,8 @@ public final class Wire {
         ACTOR_ACQUIRE(8), ACTOR_STATE(9), CONTENT_MANIFEST(10), CONTENT_OFFER(11),
         CONTENT_FETCH(12), CONTENT_BYTES(13), CONTENT_READY(14), CONTENT_RESULT(15),
         WORLD_BOOTSTRAP(16), WORLD_BASELINE(17), WORLD_CHUNK(18), WORLD_CHUNK_STATE(19), WORLD_TIME(20), WORLD_TIME_STATE(21),
-        ACTOR_MOVEMENT(22), ACTOR_MOVEMENT_RESULT(23), ACTOR_DOOR(24), ACTOR_DOOR_RESULT(25), ZOMBIE_EXCHANGE(26), ZOMBIE_RESULT(27), MOD_COMMAND(28), MOD_RESULT(29);
+        ACTOR_MOVEMENT(22), ACTOR_MOVEMENT_RESULT(23), ACTOR_DOOR(24), ACTOR_DOOR_RESULT(25), ZOMBIE_EXCHANGE(26), ZOMBIE_RESULT(27), MOD_COMMAND(28), MOD_RESULT(29),
+        OBSERVE_EXCHANGE(30), OBSERVE_RESULT(31), ACTOR_ACTION(32), ACTOR_ACTION_RESULT(33);
         private final int code;
 
         Kind(int code) { this.code = code; }
@@ -259,6 +260,35 @@ public final class Wire {
         }
     }
 
+    /** Flat companion gaits and their server speed limits in tiles per second. */
+    public enum Gait {
+        IDLE(0, 0), WALK(2.5F, 2), RUN(4.5F, 4), SPRINT(6.5F, 6), SNEAK(1.5F, 1);
+
+        private final float speedLimit;
+        private final float fallbackSpeed;
+
+        Gait(float speedLimit, float fallbackSpeed) {
+            this.speedLimit = speedLimit;
+            this.fallbackSpeed = fallbackSpeed;
+        }
+
+        public float speedLimit() { return speedLimit; }
+        public float fallbackSpeed() { return fallbackSpeed; }
+
+        public static Gait fromMovement(float speed, short flags) {
+            // Build 42.23 NetworkPlayerVariables.Flags (verified against the original archive).
+            int gaitFlags = flags & (1 | 1 << 3 | 1 << 4);
+            if (speed == 0) return gaitFlags == 0 ? IDLE : null;
+            return switch (gaitFlags) {
+                case 0 -> WALK;
+                case 1 -> SNEAK;
+                case 1 << 3 -> RUN;
+                case 1 << 4 -> SPRINT;
+                default -> null;
+            };
+        }
+    }
+
     /** Native Prediction body (types 0 and 1) and PlayerPacket flags, bound to a leased online ID. */
     public record MovementRequest(short actorId, int type, float x, float y, float z, float direction,
             float moveDirection, float speed, int distance, short booleanVariables) {
@@ -373,6 +403,27 @@ public final class Wire {
                 if (status.code == code) return status;
             }
             throw new IOException("Unknown companion actor status");
+        }
+    }
+
+    public enum ActorControl {
+        DEFAULT, ALIFE;
+
+        public static final int MAX_PAYLOAD_BYTES = 1;
+
+        public void acquire(DataOutputStream output, long generation, long request) throws IOException {
+            if (this == ALIFE) send(output, Kind.ACTOR_ACQUIRE, generation, request, new byte[]{1});
+            else send(output, Kind.ACTOR_ACQUIRE, generation, request);
+        }
+
+        public static ActorControl read(DataInputStream input) throws IOException {
+            int mode = input.read();
+            requireEnd(input);
+            return switch (mode) {
+                case -1 -> DEFAULT;
+                case 1 -> ALIFE;
+                default -> throw new IOException("Unsupported companion actor control");
+            };
         }
     }
 

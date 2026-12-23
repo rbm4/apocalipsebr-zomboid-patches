@@ -1,6 +1,8 @@
 package cloud.apocalipse.pz.agent.features.npcbridge;
 
 import cloud.apocalipse.pz.companion.Wire;
+import cloud.apocalipse.pz.companion.ActionWire;
+import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.ModWire;
 import cloud.apocalipse.pz.companion.ZombieWire;
 import java.io.BufferedOutputStream;
@@ -78,7 +80,7 @@ final class CompanionListener implements AutoCloseable {
         private final UUID id = UUID.randomUUID();
         private final long generation;
         private final String keyId;
-        volatile boolean actorRequested;
+        volatile Wire.ActorControl actorControl;
         boolean contentValidated;
         volatile Wire.ActorState actor = Wire.ActorState.WAITING;
         volatile boolean worldRequested;
@@ -87,6 +89,7 @@ final class CompanionListener implements AutoCloseable {
         volatile MovementWork movementRequest;
         volatile ZombieWork zombieRequest;
         volatile ModWork modRequest;
+        final CompanionActionHistory actions = new CompanionActionHistory();
 
         Session(long generation, String keyId) {
             this.generation = generation;
@@ -102,8 +105,8 @@ final class CompanionListener implements AutoCloseable {
         MovementWork(Wire.MovementRequest request) { this(request, new CompletableFuture<>()); }
     }
 
-    record ZombieWork(ZombieWire.Request request, CompletableFuture<ZombieWire.Result> result) {
-        ZombieWork(ZombieWire.Request request) { this(request, new CompletableFuture<>()); }
+    record ZombieWork(ZombieWire.Request request, boolean observe, CompletableFuture<ObservationWire.Exchange> result) {
+        ZombieWork(ZombieWire.Request request, boolean observe) { this(request, observe, new CompletableFuture<>()); }
     }
 
     record ModWork(ModWire.Command request, CompletableFuture<ModWire.Result> result) {
@@ -197,9 +200,11 @@ final class CompanionListener implements AutoCloseable {
                     case CONTENT_READY -> 1024;
                     case WORLD_BOOTSTRAP, WORLD_TIME -> 2;
                     case WORLD_CHUNK -> 80;
+                    case ACTOR_ACQUIRE -> Wire.ActorControl.MAX_PAYLOAD_BYTES;
                     case ACTOR_MOVEMENT -> Wire.MOVEMENT_REQUEST_BYTES;
                     case ACTOR_DOOR -> Wire.DOOR_REQUEST_BYTES;
-                    case ZOMBIE_EXCHANGE -> ZombieWire.REQUEST_BYTES;
+                    case ACTOR_ACTION -> ActionWire.REQUEST_BYTES;
+                    case ZOMBIE_EXCHANGE, OBSERVE_EXCHANGE -> ZombieWire.REQUEST_BYTES;
                     case MOD_COMMAND -> ModWire.MAX_REQUEST_BYTES;
                     default -> 0;
                 };
@@ -262,12 +267,25 @@ final class CompanionListener implements AutoCloseable {
                     var door = Wire.DoorRequest.read(Wire.payload(input, frame));
                     var capture = captureWorld(session, CompanionWorld.Request.door(door));
                     Wire.send(output, ACTOR_DOOR_RESULT, session.generation(), request, capture.data());
-                } else if (frame.matches(ZOMBIE_EXCHANGE, session.generation(), request)) {
-                    var exchange = ZombieWire.Request.read(Wire.payload(input, frame));
-                    var result = exchangeZombies(session, new ZombieWork(exchange), request);
+                } else if (frame.matches(ACTOR_ACTION, session.generation(), request)) {
+                    var action = ActionWire.Request.read(Wire.payload(input, frame));
+                    var result = executeAction(session, action);
                     bytes.reset();
                     result.write(new DataOutputStream(bytes));
-                    Wire.send(output, ZOMBIE_RESULT, session.generation(), request, bytes.toByteArray());
+                    Wire.send(output, ACTOR_ACTION_RESULT, session.generation(), request, bytes.toByteArray());
+                } else if (frame.matches(ZOMBIE_EXCHANGE, session.generation(), request)
+                        || frame.matches(OBSERVE_EXCHANGE, session.generation(), request)) {
+                    boolean observe = frame.kind() == OBSERVE_EXCHANGE;
+                    if (observe && session.actorControl != Wire.ActorControl.ALIFE) {
+                        throw new IOException("Observations require A-Life actor control");
+                    }
+                    var exchange = ZombieWire.Request.read(Wire.payload(input, frame));
+                    var result = exchangeZombies(session, new ZombieWork(exchange, observe), request);
+                    bytes.reset();
+                    var response = new DataOutputStream(bytes);
+                    if (observe) result.write(response);
+                    else result.zombies().write(response);
+                    Wire.send(output, observe ? OBSERVE_RESULT : ZOMBIE_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(MOD_COMMAND, session.generation(), request)) {
                     var command = ModWire.Command.read(Wire.payload(input, frame));
                     var result = modCommand(session, new ModWork(command));
@@ -276,7 +294,11 @@ final class CompanionListener implements AutoCloseable {
                     Wire.send(output, MOD_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ACTOR_ACQUIRE, session.generation(), request)) {
                     if (!session.contentValidated) throw new IOException("Companion content has not been validated");
-                    session.actorRequested = actorAdmission;
+                    var control = Wire.ActorControl.read(Wire.payload(input, frame));
+                    if (session.actorControl != null && session.actorControl != control) {
+                        throw new IOException("Companion actor control is fixed for the session");
+                    }
+                    if (actorAdmission) session.actorControl = control;
                     bytes.reset();
                     (actorAdmission ? session.actor : Wire.ActorState.UNAVAILABLE).write(new DataOutputStream(bytes));
                     Wire.send(output, ACTOR_STATE, session.generation(), request, bytes.toByteArray());
@@ -329,6 +351,16 @@ final class CompanionListener implements AutoCloseable {
         }
     }
 
+    private ActionWire.Result executeAction(Session session, ActionWire.Request action) throws IOException {
+        var baseline = session.actor.baseline();
+        if (session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+                || !session.worldBootstrapped || baseline == null
+                || baseline.onlineId() != action.door().actorId() || !owns(session)) {
+            throw new IOException("Action requires a bootstrapped A-Life actor lease");
+        }
+        return session.actions.execute(action, door -> captureWorld(session, CompanionWorld.Request.door(door)).data());
+    }
+
     private Wire.MovementResult moveActor(Session session, MovementWork work) throws IOException {
         var baseline = session.actor.baseline();
         if (!session.contentValidated || !session.worldBootstrapped || baseline == null
@@ -349,7 +381,7 @@ final class CompanionListener implements AutoCloseable {
         }
     }
 
-    private ZombieWire.Result exchangeZombies(Session session, ZombieWork work, long sequence) throws IOException {
+    private ObservationWire.Exchange exchangeZombies(Session session, ZombieWork work, long sequence) throws IOException {
         var baseline = session.actor.baseline();
         if (!session.contentValidated || !session.worldBootstrapped || baseline == null
                 || baseline.onlineId() != work.request().actorId() || !owns(session)) {
@@ -369,7 +401,7 @@ final class CompanionListener implements AutoCloseable {
         }
     }
 
-    static ZombieWire.Result awaitZombieExchange(ZombieWork work, UUID session, long sequence, int waitMs)
+    static ObservationWire.Exchange awaitZombieExchange(ZombieWork work, UUID session, long sequence, int waitMs)
             throws InterruptedException, java.util.concurrent.ExecutionException {
         try {
             return work.result().get(waitMs, TimeUnit.MILLISECONDS);
@@ -379,7 +411,7 @@ final class CompanionListener implements AutoCloseable {
             work.result().cancel(false);
             System.err.printf("NPC_COMPANION_ZOMBIE_TIMEOUT session=%s sequence=%d waitMs=%d%n",
                     session, sequence, waitMs);
-            return new ZombieWire.Result(work.request().actorId(), List.of());
+            return new ObservationWire.Exchange(new ZombieWire.Result(work.request().actorId(), List.of()), null);
         }
     }
 
