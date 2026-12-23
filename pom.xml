@@ -93,7 +93,7 @@
                 <directory>${project.basedir}/src/main/resources</directory>
             </resource>
             <resource>
-                <directory>${project.basedir}/../fep-npc-engine/src/main/lua</directory>
+                <directory>${project.basedir}/src/main/lua</directory>
                 <targetPath>lua</targetPath>
                 <includes>
                     <include>ProjectALife/Companions/ALifeCompanionNeeds.lua</include>

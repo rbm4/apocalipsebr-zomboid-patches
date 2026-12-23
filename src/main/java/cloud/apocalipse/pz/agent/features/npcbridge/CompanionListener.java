@@ -105,16 +105,9 @@ final class CompanionListener implements AutoCloseable {
         MovementWork(Wire.MovementRequest request) { this(request, new CompletableFuture<>()); }
     }
 
-    record ZombieWork(ZombieWire.Request request, boolean observe, CompletableFuture<ObservationWire.Exchange> result,
-                      boolean needs) {
-        ZombieWork(ZombieWire.Request request, boolean observe, CompletableFuture<ObservationWire.Exchange> result) {
-            this(request, observe, result, false);
-        }
+    record ZombieWork(ZombieWire.Request request, boolean observe, CompletableFuture<ObservationWire.Exchange> result) {
         ZombieWork(ZombieWire.Request request, boolean observe) {
-            this(request, observe, new CompletableFuture<>(), false);
-        }
-        ZombieWork(ZombieWire.Request request, boolean observe, boolean needs) {
-            this(request, observe, new CompletableFuture<>(), needs);
+            this(request, observe, new CompletableFuture<>());
         }
     }
 
@@ -213,7 +206,7 @@ final class CompanionListener implements AutoCloseable {
                     case ACTOR_MOVEMENT -> Wire.MOVEMENT_REQUEST_BYTES;
                     case ACTOR_DOOR -> Wire.DOOR_REQUEST_BYTES;
                     case ACTOR_ACTION -> ActionWire.REQUEST_BYTES;
-                    case ZOMBIE_EXCHANGE, OBSERVE_EXCHANGE, OBSERVE_NEEDS_EXCHANGE -> ZombieWire.REQUEST_BYTES;
+                    case ZOMBIE_EXCHANGE, OBSERVE_EXCHANGE -> ZombieWire.REQUEST_BYTES;
                     case MOD_COMMAND -> ModWire.MAX_REQUEST_BYTES;
                     default -> 0;
                 };
@@ -283,15 +276,13 @@ final class CompanionListener implements AutoCloseable {
                     result.write(new DataOutputStream(bytes));
                     Wire.send(output, ACTOR_ACTION_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ZOMBIE_EXCHANGE, session.generation(), request)
-                        || frame.matches(OBSERVE_EXCHANGE, session.generation(), request)
-                        || frame.matches(OBSERVE_NEEDS_EXCHANGE, session.generation(), request)) {
+                        || frame.matches(OBSERVE_EXCHANGE, session.generation(), request)) {
                     boolean observe = frame.kind() != ZOMBIE_EXCHANGE;
-                    boolean needs = frame.kind() == OBSERVE_NEEDS_EXCHANGE;
                     if (observe && session.actorControl != Wire.ActorControl.ALIFE) {
                         throw new IOException("Observations require A-Life actor control");
                     }
                     var exchange = ZombieWire.Request.read(Wire.payload(input, frame));
-                    var result = exchangeZombies(session, new ZombieWork(exchange, observe, needs), request);
+                    var result = exchangeZombies(session, new ZombieWork(exchange, observe), request);
                     bytes.reset();
                     var response = new DataOutputStream(bytes);
                     if (observe) result.write(response);

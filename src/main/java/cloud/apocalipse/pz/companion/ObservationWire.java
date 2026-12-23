@@ -13,10 +13,9 @@ public final class ObservationWire {
     public static final int RADIUS = 5;
     public static final int MAX_AGE_MS = 1250;
     public static final int MAX_PLAYER_NAME = 68;
-    public static final int RESULT_BYTES = 2 + 28 + CONTACT_LIMIT * (26 + 3 * MAX_PLAYER_NAME)
+    public static final int RESULT_BYTES = 3 + 28 + CONTACT_LIMIT * (26 + 3 * MAX_PLAYER_NAME)
             + ZombieWire.RESULT_BYTES + 4 * Float.BYTES;
-    private static final int VERSION_WITHOUT_NEEDS = 4;
-    private static final int VERSION_WITH_NEEDS = 5;
+    private static final int VERSION = 5;
 
     private ObservationWire() { }
 
@@ -71,17 +70,17 @@ public final class ObservationWire {
             }
         }
 
-        private static Snapshot read(DataInputStream in, int version) throws IOException {
+        private static Snapshot read(DataInputStream in) throws IOException {
             float x = in.readFloat(), y = in.readFloat(), z = in.readFloat();
             float health = in.readFloat(), endurance = in.readFloat();
-            float direction = version >= 4 ? in.readFloat() : Float.NaN;
+            float direction = in.readFloat();
             int flags = in.readUnsignedByte(), wounded = in.readUnsignedByte(), bleeding = in.readUnsignedByte();
             int count = in.readUnsignedByte();
-            int gait = version == 1 ? ((flags & 8) == 0 ? 0 : 1) : flags >>> 5;
+            int gait = flags >>> 5;
             var gaits = Wire.Gait.values();
             if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)
-                    || version >= 4 && !validDirection(direction) || !ratio(health) || !ratio(endurance) || gait >= gaits.length
-                    || (version == 1 ? flags > 31 : (flags & 8) != 0) || count > CONTACT_LIMIT
+                    || !validDirection(direction) || !ratio(health) || !ratio(endurance) || gait >= gaits.length
+                    || (flags & 8) != 0 || count > CONTACT_LIMIT
                     || wounded > 32 || bleeding > wounded || (flags & 1) == 0 && count != 0) {
                 throw new IOException("Invalid companion observation");
             }
@@ -94,13 +93,13 @@ public final class ObservationWire {
                 short id = in.readShort();
                 int instance = in.readInt();
                 float cx = in.readFloat(), cy = in.readFloat(), cz = in.readFloat();
-                float contactDirection = version >= 4 ? in.readFloat() : Float.NaN;
-                int targeting = version >= 4 ? in.readUnsignedByte() : 0;
+                float contactDirection = in.readFloat();
+                int targeting = in.readUnsignedByte();
                 if (targeting > 1 || targeting == 1 && kinds[kind] == Kind.PLAYER) throw new IOException("Invalid companion contact targeting");
                 boolean targetingActor = targeting == 1;
-                if (version >= 4 && !validDirection(contactDirection)) throw new IOException("Invalid companion contact direction");
-                String playerName = version >= 3 && kinds[kind] == Kind.PLAYER ? in.readUTF() : null;
-                if (version >= 3 && kinds[kind] == Kind.PLAYER && !validPlayerName(playerName)) {
+                if (!validDirection(contactDirection)) throw new IOException("Invalid companion contact direction");
+                String playerName = kinds[kind] == Kind.PLAYER ? in.readUTF() : null;
+                if (kinds[kind] == Kind.PLAYER && !validPlayerName(playerName)) {
                     throw new IOException("Invalid companion player contact name");
                 }
                 var contact = new Contact(kinds[kind], id, instance, cx, cy, cz, playerName, contactDirection, targetingActor);
@@ -128,7 +127,7 @@ public final class ObservationWire {
     }
 
     public record Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs) {
-        /** Creates a legacy observation without needs. */
+        /** Creates an observation without a needs sample. */
         public Exchange(ZombieWire.Result zombies, Snapshot snapshot) {
             this(zombies, snapshot, null);
         }
@@ -140,35 +139,36 @@ public final class ObservationWire {
             if (needs != null && !needs.valid()) {
                 throw new IOException("Invalid companion needs");
             }
-            out.writeByte(needs == null ? VERSION_WITHOUT_NEEDS : VERSION_WITH_NEEDS);
+            out.writeByte(VERSION);
             out.writeByte(snapshot == null ? 0 : 1);
             if (snapshot != null) snapshot.write(out);
-            zombies.write(out);
+            out.writeByte(needs == null ? 0 : 1);
             if (needs != null) {
                 out.writeFloat(needs.hunger());
                 out.writeFloat(needs.thirst());
                 out.writeFloat(needs.fatigue());
                 out.writeFloat(needs.stress());
             }
+            zombies.write(out);
         }
 
         public static Exchange read(DataInputStream in) throws IOException {
             int version = in.readUnsignedByte();
-            if (version < 1 || version > VERSION_WITH_NEEDS) throw new IOException("Unsupported companion observation version");
+            if (version != VERSION) throw new IOException("Unsupported companion observation version");
             int present = in.readUnsignedByte();
             if (present > 1) throw new IOException("Invalid companion observation status");
-            var snapshot = present == 1 ? Snapshot.read(in, version) : null;
-            if (version >= VERSION_WITH_NEEDS && snapshot == null) {
+            var snapshot = present == 1 ? Snapshot.read(in) : null;
+            int needsPresent = in.readUnsignedByte();
+            if (needsPresent > 1) throw new IOException("Invalid companion needs status");
+            if (needsPresent == 1 && snapshot == null) {
                 throw new IOException("Needs require a companion observation snapshot");
             }
-            ZombieWire.Result zombies = version >= VERSION_WITH_NEEDS
-                    ? ZombieWire.Result.readPrefix(in) : ZombieWire.Result.read(in);
             Needs needs = null;
-            if (version >= VERSION_WITH_NEEDS) {
+            if (needsPresent == 1) {
                 needs = new Needs(in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat());
                 if (!needs.valid()) throw new IOException("Invalid companion needs");
-                Wire.requireEnd(in);
             }
+            ZombieWire.Result zombies = ZombieWire.Result.read(in);
             return new Exchange(zombies, snapshot, needs);
         }
     }

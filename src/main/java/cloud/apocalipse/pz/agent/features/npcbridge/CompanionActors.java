@@ -172,7 +172,7 @@ final class CompanionActors {
                     var grants = lease.zombies.exchange(request, player, lease.streamed, System.nanoTime());
                     var snapshot = zombies.observe() ? CompanionObservations.capture(player,
                             factory.companionGait(lease.key, request.actorId()), lease.streamed, grants) : null;
-                    var needs = snapshot != null && snapshot.alive() && zombies.needs() && !needsDisabled
+                    var needs = snapshot != null && snapshot.alive() && !needsDisabled
                             ? lease.needs.poll(now) : null;
                     zombies.result().complete(new ObservationWire.Exchange(grants, snapshot, needs));
                 } catch (Exception | LinkageError error) {

@@ -20,11 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ObservationWireTest {
     private static final ZombieWire.Result NO_GRANTS = new ZombieWire.Result((short) 768, List.of());
 
-    @Test void checksVersionedGoldenReplyAndLeaseFraming() throws IOException {
+    @Test void checksV5GoldenReplyAndLeaseFraming() throws IOException {
         var contact = new ObservationWire.Contact(ObservationWire.Kind.CLIENT_ZOMBIE, (short) 42, 9, 104, 100, 0);
         var result = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of(contact)));
         byte[] payload = encode(result);
-        assertEquals("040142c8000042c80000000000003f4000003f0000003f0000005102010102002a0000000942d0000042c80000000000000000000000030000",
+        assertEquals("050142c8000042c80000000000003f4000003f0000003f0000005102010102002a0000000942d0000042c8000000000000000000000000030000",
                 HexFormat.of().formatHex(payload));
         var bytes = new ByteArrayOutputStream();
         Wire.send(new DataOutputStream(bytes), Wire.Kind.OBSERVE_RESULT, 7, 42, payload);
@@ -37,7 +37,7 @@ class ObservationWireTest {
         assertNull(decoded.needs());
     }
 
-    @Test void verifiesFacingAndDecodesLegacyWithoutInventingDirection() throws IOException {
+    @Test void verifiesFacingAndTargetingAndRejectsLegacyVersions() throws IOException {
         var contact = new ObservationWire.Contact(ObservationWire.Kind.SERVER_ZOMBIE, (short) 42, 9,
                 104, 100, 0, null, -1.5f, true);
         var result = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of(contact)));
@@ -45,15 +45,14 @@ class ObservationWireTest {
         assertEquals(0.5f, decoded.direction());
         assertEquals(-1.5f, decoded.contacts().getFirst().direction());
         assertTrue(decoded.contacts().getFirst().targetingActor());
-        byte[] legacy = HexFormat.of().parseHex("030142c8000042c80000000000003f4000003f0000005102010102002a0000000942d0000042c8000000000000030000");
-        var old = ObservationWire.Exchange.read(input(legacy)).snapshot();
-        assertTrue(Float.isNaN(old.direction()));
-        assertTrue(Float.isNaN(old.contacts().getFirst().direction()));
-        assertFalse(old.contacts().getFirst().targetingActor());
-        assertNull(ObservationWire.Exchange.read(input(legacy)).needs());
         byte[] invalid = encode(result);
         java.nio.ByteBuffer.wrap(invalid).putFloat(22, Float.NaN);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(invalid)));
+        for (int version = 0; version < 5; version++) {
+            byte[] old = encode(result);
+            old[0] = (byte) version;
+            assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(old)));
+        }
     }
     @Test void distinguishesUnavailableFromAnObservedEmptyArea() throws IOException {
         ObservationWire.Exchange unavailable = ObservationWire.Exchange.read(
@@ -88,7 +87,7 @@ class ObservationWireTest {
     void testRejectsInvalidNeedsWhenReading() throws IOException {
         ObservationWire.Needs needs = new ObservationWire.Needs(0, 100, 0, 100);
         byte[] payload = encode(new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), needs));
-        ByteBuffer.wrap(payload).putFloat(payload.length - Float.BYTES, Float.NaN);
+        ByteBuffer.wrap(payload).putFloat(payload.length - 3 - Float.BYTES, Float.NaN);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(payload)));
     }
 
@@ -107,7 +106,10 @@ class ObservationWireTest {
             byte[] bytes = encode(new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of(contact))));
             assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(bytes)));
         }
-        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(new byte[]{6, 0, 3, 0, 0})));
+        byte[] malformedNeeds = encode(new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of())));
+        malformedNeeds[malformedNeeds.length - 4] = 2;
+        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(malformedNeeds)));
+        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(new byte[]{6})));
     }
 
     @Test void carriesTheServerPlayerNameSeparatelyFromOnlineIdentity() throws IOException {
@@ -136,11 +138,13 @@ class ObservationWireTest {
     }
 
     private static byte[] v5WithoutSnapshot() throws IOException {
-        byte[] payload = encode(new ObservationWire.Exchange(NO_GRANTS, null));
-        payload[0] = 5;
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        bytes.writeBytes(payload);
-        writeNeeds(new DataOutputStream(bytes), new ObservationWire.Needs(0, 0, 0, 0));
+        var out = new DataOutputStream(bytes);
+        out.writeByte(5);
+        out.writeByte(0);
+        out.writeByte(1);
+        writeNeeds(out, new ObservationWire.Needs(0, 0, 0, 0));
+        NO_GRANTS.write(out);
         return bytes.toByteArray();
     }
 
