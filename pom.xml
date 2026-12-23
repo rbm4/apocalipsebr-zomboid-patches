@@ -88,6 +88,18 @@
     <build>
         <directory>${pz.build.directory}</directory>
         <finalName>apocbr-agent</finalName>
+        <resources>
+            <resource>
+                <directory>${project.basedir}/src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../fep-npc-engine/src/main/lua</directory>
+                <targetPath>lua</targetPath>
+                <includes>
+                    <include>ProjectALife/Companions/ALifeCompanionNeeds.lua</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

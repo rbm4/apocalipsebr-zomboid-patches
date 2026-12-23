@@ -13,8 +13,10 @@ public final class ObservationWire {
     public static final int RADIUS = 5;
     public static final int MAX_AGE_MS = 1250;
     public static final int MAX_PLAYER_NAME = 68;
-    public static final int RESULT_BYTES = 2 + 28 + CONTACT_LIMIT * (26 + 3 * MAX_PLAYER_NAME) + ZombieWire.RESULT_BYTES;
-    private static final int VERSION = 4;
+    public static final int RESULT_BYTES = 2 + 28 + CONTACT_LIMIT * (26 + 3 * MAX_PLAYER_NAME)
+            + ZombieWire.RESULT_BYTES + 4 * Float.BYTES;
+    private static final int VERSION_WITHOUT_NEEDS = 4;
+    private static final int VERSION_WITH_NEEDS = 5;
 
     private ObservationWire() { }
 
@@ -115,21 +117,59 @@ public final class ObservationWire {
         private static boolean ratio(float value) { return value >= 0 && value <= 1; }
     }
 
-    public record Exchange(ZombieWire.Result zombies, Snapshot snapshot) {
+    /** Four modeled needs carried as one companion observation snapshot. */
+    public record Needs(float hunger, float thirst, float fatigue, float stress) {
+        private boolean valid() {
+            return hunger >= 0 && hunger <= 100
+                    && thirst >= 0 && thirst <= 100
+                    && fatigue >= 0 && fatigue <= 100
+                    && stress >= 0 && stress <= 100;
+        }
+    }
+
+    public record Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs) {
+        /** Creates a legacy observation without needs. */
+        public Exchange(ZombieWire.Result zombies, Snapshot snapshot) {
+            this(zombies, snapshot, null);
+        }
+
         public void write(DataOutputStream out) throws IOException {
-            out.writeByte(VERSION);
+            if (needs != null && snapshot == null) {
+                throw new IOException("Needs require a companion observation snapshot");
+            }
+            if (needs != null && !needs.valid()) {
+                throw new IOException("Invalid companion needs");
+            }
+            out.writeByte(needs == null ? VERSION_WITHOUT_NEEDS : VERSION_WITH_NEEDS);
             out.writeByte(snapshot == null ? 0 : 1);
             if (snapshot != null) snapshot.write(out);
             zombies.write(out);
+            if (needs != null) {
+                out.writeFloat(needs.hunger());
+                out.writeFloat(needs.thirst());
+                out.writeFloat(needs.fatigue());
+                out.writeFloat(needs.stress());
+            }
         }
 
         public static Exchange read(DataInputStream in) throws IOException {
             int version = in.readUnsignedByte();
-            if (version < 1 || version > VERSION) throw new IOException("Unsupported companion observation version");
+            if (version < 1 || version > VERSION_WITH_NEEDS) throw new IOException("Unsupported companion observation version");
             int present = in.readUnsignedByte();
             if (present > 1) throw new IOException("Invalid companion observation status");
             var snapshot = present == 1 ? Snapshot.read(in, version) : null;
-            return new Exchange(ZombieWire.Result.read(in), snapshot);
+            if (version >= VERSION_WITH_NEEDS && snapshot == null) {
+                throw new IOException("Needs require a companion observation snapshot");
+            }
+            ZombieWire.Result zombies = version >= VERSION_WITH_NEEDS
+                    ? ZombieWire.Result.readPrefix(in) : ZombieWire.Result.read(in);
+            Needs needs = null;
+            if (version >= VERSION_WITH_NEEDS) {
+                needs = new Needs(in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat());
+                if (!needs.valid()) throw new IOException("Invalid companion needs");
+                Wire.requireEnd(in);
+            }
+            return new Exchange(zombies, snapshot, needs);
         }
     }
 }

@@ -70,6 +70,14 @@ public final class ZombieWire {
         }
 
         public static Result read(DataInputStream in) throws IOException {
+            return read(in, true);
+        }
+
+        static Result readPrefix(DataInputStream in) throws IOException {
+            return read(in, false);
+        }
+
+        private static Result read(DataInputStream in, boolean requireEnd) throws IOException {
             short actor = in.readShort();
             int count = count(in);
             var grants = new ArrayList<Grant>(count);
@@ -80,7 +88,7 @@ public final class ZombieWire {
                 checkIdentity(id, generation, ids);
                 grants.add(new Grant(id, generation, Wire.readBytes(in, MAX_BASELINE)));
             }
-            Wire.requireEnd(in);
+            if (requireEnd) Wire.requireEnd(in);
             return new Result(actor, grants);
         }
     }

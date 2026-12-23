@@ -12,6 +12,7 @@ import zombie.Lua.LuaManager;
 import cloud.apocalipse.pz.agent.features.postgres.player.PlayerMutations;
 import cloud.apocalipse.pz.agent.features.postgres.player.PlayerRuntime;
 import cloud.apocalipse.pz.agent.features.postgres.player.PlayerRuntime.CompanionProfile;
+import se.krka.kahlua.j2se.J2SEPlatform;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -25,21 +26,31 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import zombie.iso.IsoDirections;
 import zombie.iso.IsoGridSquare;
+import zombie.GameTime;
 import zombie.network.GameServer;
 import zombie.network.ServerMap;
+import zombie.world.moddata.GlobalModData;
 
 /** Native bodies and map relevance live on the dedicated server's simulation thread. */
 final class CompanionActors {
     private static final int SPAWN_RADIUS = 4;
     private static final long ADMISSION_INTERVAL = TimeUnit.MILLISECONDS.toNanos(250);
+    private static final String NEEDS_MOD_DATA = "ApocBR.CompanionNeeds.v1";
+    private static final String HUNGER = "hunger";
+    private static final String THIRST = "thirst";
+    private static final String FATIGUE = "fatigue";
+    private static final String STRESS = "stress";
+    private static final String AT_HOURS = "atHours";
     private static final class Lease {
         final String key;
         final Wire.ActorBaseline baseline;
         final HashSet<Wire.ChunkPosition> streamed = new HashSet<>();
         final CompanionZombies zombies = new CompanionZombies();
+        final CompanionNeedsState needs = new CompanionNeedsState();
         Wire.ChunkPosition center;
         UUID creation;
         boolean persistent;
+        boolean needsLoaded;
 
         Lease(String key, Wire.ActorBaseline baseline) {
             this.key = key;
@@ -65,6 +76,9 @@ final class CompanionActors {
     private long lastWorldGeneration;
     private long nextAdmission = System.nanoTime();
     private long lastAdmissionGeneration;
+    private CompanionNeedsLua needsLua;
+    private boolean needsDisabled;
+    private boolean needsFailureLogged;
 
     CompanionActors(NpcCompanionSpawn configuredSpawn, CompanionAccounts accounts) {
         this.accounts = accounts;
@@ -73,13 +87,18 @@ final class CompanionActors {
 
     void update(CompanionListener listener) {
         if (Thread.currentThread() != GameServer.mainThread) return;
+        long now = System.nanoTime();
         if (!ServerHumanFactory.ready()) {
-            leases.values().forEach(lease -> lease.zombies.close());
+            leases.values().forEach(lease -> {
+                lease.zombies.close();
+                lease.needs.update(null, 0, now, false);
+            });
             return;
         }
         var factory = ServerHumanFactory.getInstance();
         if (owner != factory) {
             // The native actor runtime disposes its bodies before switching worlds.
+            clearNeedsSubsystem();
             leases.keySet().forEach(session -> session.actor = Wire.ActorState.WAITING);
             leases.values().forEach(lease -> lease.zombies.close());
             leases.values().forEach(lease -> PlayerRuntime.forgetCompanionCreation(lease.creation));
@@ -92,11 +111,11 @@ final class CompanionActors {
             entry.getValue().cancel(false);
             return true;
         });
-        long now = System.nanoTime();
         for (var iterator = leases.entrySet().iterator(); iterator.hasNext();) {
             var entry = iterator.next();
             var lease = entry.getValue();
             if (!listener.owns(entry.getKey()) || !factory.hasCompanion(lease.key, lease.baseline.onlineId())) {
+                settleNeedsBeforeRelease(entry.getKey(), lease, factory, now);
                 iterator.remove();
                 lease.zombies.close();
                 PlayerRuntime.forgetCompanionCreation(lease.creation);
@@ -111,6 +130,7 @@ final class CompanionActors {
                 }
                 lease.zombies.prune(factory.companionPlayer(lease.key, lease.baseline.onlineId()), lease.streamed, now);
                 ServerMap.instance.characterIn(lease.center.x(), lease.center.y(), entry.getKey().worldRequested ? 15 : 1);
+                updateNeeds(entry.getKey(), lease, factory, now);
             }
         }
 
@@ -152,7 +172,9 @@ final class CompanionActors {
                     var grants = lease.zombies.exchange(request, player, lease.streamed, System.nanoTime());
                     var snapshot = zombies.observe() ? CompanionObservations.capture(player,
                             factory.companionGait(lease.key, request.actorId()), lease.streamed, grants) : null;
-                    zombies.result().complete(new ObservationWire.Exchange(grants, snapshot));
+                    var needs = snapshot != null && snapshot.alive() && zombies.needs() && !needsDisabled
+                            ? lease.needs.poll(now) : null;
+                    zombies.result().complete(new ObservationWire.Exchange(grants, snapshot, needs));
                 } catch (Exception | LinkageError error) {
                     zombies.result().completeExceptionally(error);
                 }
@@ -292,6 +314,134 @@ final class CompanionActors {
         log("ADMITTED", session, lease.baseline);
     }
 
+    private void updateNeeds(CompanionListener.Session session, Lease lease, ServerHumanFactory factory, long now) {
+        if (session.actorControl != Wire.ActorControl.ALIFE || session.actor.status() != Wire.ActorStatus.ACTIVE) {
+            lease.needs.update(null, 0, now, false);
+            return;
+        }
+        try {
+            IsoPlayer player = factory.companionPlayer(lease.key, lease.baseline.onlineId());
+            if (player == null || player.isDead() || player.getCurrentSquare() == null) {
+                lease.needs.update(null, 0, now, false);
+                return;
+            }
+            CompanionNeedsLua lua = needsRuntime();
+            if (lua == null) {
+                lease.needs.update(null, 0, now, false);
+                return;
+            }
+            double hours = GameTime.getInstance().getWorldAgeHours();
+            loadNeeds(lease, hours);
+            var before = lease.needs.snapshotState();
+            lease.needs.update(lua, hours, now, true);
+            persistNeedsIfChanged(lease, before);
+        } catch (RuntimeException | LinkageError failure) {
+            disableNeeds(failure);
+        }
+    }
+
+    private void settleNeedsBeforeRelease(CompanionListener.Session session, Lease lease,
+                                         ServerHumanFactory factory, long now) {
+        if (Thread.currentThread() != GameServer.mainThread
+                || session.actorControl != Wire.ActorControl.ALIFE
+                || session.actor.status() != Wire.ActorStatus.ACTIVE) return;
+        try {
+            IsoPlayer player = factory.companionPlayer(lease.key, lease.baseline.onlineId());
+            if (player == null || player.isDead() || player.getCurrentSquare() == null) return;
+            CompanionNeedsLua lua = needsRuntime();
+            if (lua == null) return;
+            double hours = GameTime.getInstance().getWorldAgeHours();
+            loadNeeds(lease, hours);
+            var before = lease.needs.snapshotState();
+            lease.needs.settleNow(lua, hours, now);
+            persistNeedsIfChanged(lease, before);
+        } catch (RuntimeException | LinkageError failure) {
+            disableNeeds(failure);
+        }
+    }
+
+    private CompanionNeedsLua needsRuntime() {
+        if (needsDisabled) return null;
+        if (needsLua != null) return needsLua;
+        try {
+            needsLua = new CompanionNeedsLua();
+            return needsLua;
+        } catch (java.io.IOException | RuntimeException | LinkageError failure) {
+            disableNeeds(failure);
+            return null;
+        }
+    }
+
+    private void loadNeeds(Lease lease, double hours) {
+        if (lease.needsLoaded) return;
+        lease.needsLoaded = true;
+        if (!lease.persistent) return;
+        if (GlobalModData.instance == null) throw new IllegalStateException("Global ModData is unavailable");
+        KahluaTable data = GlobalModData.instance.get(NEEDS_MOD_DATA);
+        if (data == null) return;
+        Object saved = data.rawget(lease.key);
+        if (!(saved instanceof KahluaTable row) || row.size() != 5) return;
+        Double hunger = needNumber(row.rawget(HUNGER));
+        Double thirst = needNumber(row.rawget(THIRST));
+        Double fatigue = needNumber(row.rawget(FATIGUE));
+        Double stress = needNumber(row.rawget(STRESS));
+        Double atHours = finiteNumber(row.rawget(AT_HOURS));
+        if (hunger == null || thirst == null || fatigue == null || stress == null || atHours == null) return;
+        var restored = new ObservationWire.Needs(hunger.floatValue(), thirst.floatValue(),
+                fatigue.floatValue(), stress.floatValue());
+        lease.needs.restore(new CompanionNeedsLua.State(restored, hours));
+    }
+
+    private static Double needNumber(Object value) {
+        Double number = finiteNumber(value);
+        return number != null && number >= 0 && number <= 100 ? number : null;
+    }
+
+    private static Double finiteNumber(Object value) {
+        return value instanceof Number number && Double.isFinite(number.doubleValue())
+                ? number.doubleValue() : null;
+    }
+
+    private static boolean needsRowShape(KahluaTable row) {
+        return row.size() == 5 && row.rawget(HUNGER) != null && row.rawget(THIRST) != null
+                && row.rawget(FATIGUE) != null && row.rawget(STRESS) != null && row.rawget(AT_HOURS) != null;
+    }
+
+    private void persistNeedsIfChanged(Lease lease, CompanionNeedsLua.State before) {
+        CompanionNeedsLua.State after = lease.needs.snapshotState();
+        if (!lease.persistent || after == null || after == before) return;
+        if (GlobalModData.instance == null) throw new IllegalStateException("Global ModData is unavailable");
+        KahluaTable data = GlobalModData.instance.getOrCreate(NEEDS_MOD_DATA);
+        if (data == null) throw new IllegalStateException("Global ModData table is unavailable");
+        Object saved = data.rawget(lease.key);
+        KahluaTable row = saved instanceof KahluaTable existing && needsRowShape(existing)
+                ? existing : J2SEPlatform.getInstance().newTable();
+        ObservationWire.Needs needs = after.needs();
+        row.rawset(HUNGER, Double.valueOf(needs.hunger()));
+        row.rawset(THIRST, Double.valueOf(needs.thirst()));
+        row.rawset(FATIGUE, Double.valueOf(needs.fatigue()));
+        row.rawset(STRESS, Double.valueOf(needs.stress()));
+        row.rawset(AT_HOURS, Double.valueOf(after.atHours()));
+        data.rawset(lease.key, row);
+    }
+
+    private void disableNeeds(Throwable failure) {
+        if (!needsFailureLogged) {
+            System.err.println("NPC_COMPANION_NEEDS_DISABLED cause=" + failure.getClass().getSimpleName());
+            needsFailureLogged = true;
+        }
+        needsDisabled = true;
+        needsLua = null;
+        long now = System.nanoTime();
+        leases.values().forEach(lease -> lease.needs.update(null, 0, now, false));
+    }
+
+    private void clearNeedsSubsystem() {
+        needsLua = null;
+        needsDisabled = false;
+        needsFailureLogged = false;
+    }
+
     void observePlayers() {
         if (!ServerHumanFactory.ready() || owner != ServerHumanFactory.getInstance()) return;
         for (var lease : leases.values()) {
@@ -326,6 +476,10 @@ final class CompanionActors {
 
     void shutdown() {
         discardProfiles();
+        long now = System.nanoTime();
+        if (owner != null && ServerHumanFactory.ready() && owner == ServerHumanFactory.getInstance()) {
+            leases.forEach((session, lease) -> settleNeedsBeforeRelease(session, lease, owner, now));
+        }
         leases.values().forEach(lease -> PlayerRuntime.forgetCompanionCreation(lease.creation));
         leases.values().forEach(lease -> lease.zombies.close());
         if (owner != null && ServerHumanFactory.ready() && owner == ServerHumanFactory.getInstance()) {
@@ -339,6 +493,7 @@ final class CompanionActors {
             });
         }
         leases.clear();
+        clearNeedsSubsystem();
     }
 
     private IsoGridSquare findSquare(int x, int y, int z) {

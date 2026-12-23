@@ -5,11 +5,17 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.HexFormat;
 import java.util.List;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ObservationWireTest {
     private static final ZombieWire.Result NO_GRANTS = new ZombieWire.Result((short) 768, List.of());
@@ -26,7 +32,9 @@ class ObservationWireTest {
         var frame = Wire.readHeader(input);
         assertTrue(frame.matches(Wire.Kind.OBSERVE_RESULT, 7, 42));
         assertFalse(frame.matches(Wire.Kind.OBSERVE_RESULT, 8, 42));
-        assertEquals(result, ObservationWire.Exchange.read(Wire.payload(input, frame)));
+        ObservationWire.Exchange decoded = ObservationWire.Exchange.read(Wire.payload(input, frame));
+        assertEquals(result, decoded);
+        assertNull(decoded.needs());
     }
 
     @Test void verifiesFacingAndDecodesLegacyWithoutInventingDirection() throws IOException {
@@ -42,15 +50,54 @@ class ObservationWireTest {
         assertTrue(Float.isNaN(old.direction()));
         assertTrue(Float.isNaN(old.contacts().getFirst().direction()));
         assertFalse(old.contacts().getFirst().targetingActor());
+        assertNull(ObservationWire.Exchange.read(input(legacy)).needs());
         byte[] invalid = encode(result);
         java.nio.ByteBuffer.wrap(invalid).putFloat(22, Float.NaN);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(invalid)));
     }
     @Test void distinguishesUnavailableFromAnObservedEmptyArea() throws IOException {
-        assertNull(ObservationWire.Exchange.read(input(encode(new ObservationWire.Exchange(NO_GRANTS, null)))).snapshot());
+        ObservationWire.Exchange unavailable = ObservationWire.Exchange.read(
+                input(encode(new ObservationWire.Exchange(NO_GRANTS, null))));
+        assertNull(unavailable.snapshot());
+        assertNull(unavailable.needs());
         var empty = ObservationWire.Exchange.read(input(encode(new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of())))));
         assertTrue(empty.snapshot().complete());
         assertTrue(empty.snapshot().contacts().isEmpty());
+    }
+
+    @Test
+    @DisplayName("Round trips needs at inclusive boundary values")
+    void testRoundTripsNeedsAtInclusiveBoundaries() throws IOException {
+        ObservationWire.Needs needs = new ObservationWire.Needs(0, 100, 0, 100);
+        ObservationWire.Exchange exchange = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), needs);
+        byte[] payload = encode(exchange);
+        assertEquals(5, Byte.toUnsignedInt(payload[0]));
+        assertEquals(exchange, ObservationWire.Exchange.read(input(payload)));
+    }
+
+    @Test
+    @DisplayName("Rejects invalid needs before writing")
+    void testRejectsInvalidNeedsBeforeWriting() throws IOException {
+        assertNeedsRejectedBeforeWriting(new ObservationWire.Needs(Float.NaN, 0, 0, 0));
+        assertNeedsRejectedBeforeWriting(new ObservationWire.Needs(Float.POSITIVE_INFINITY, 0, 0, 0));
+        assertNeedsRejectedBeforeWriting(new ObservationWire.Needs(0, 101, 0, 0));
+    }
+
+    @Test
+    @DisplayName("Rejects invalid needs when reading")
+    void testRejectsInvalidNeedsWhenReading() throws IOException {
+        ObservationWire.Needs needs = new ObservationWire.Needs(0, 100, 0, 100);
+        byte[] payload = encode(new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), needs));
+        ByteBuffer.wrap(payload).putFloat(payload.length - Float.BYTES, Float.NaN);
+        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(payload)));
+    }
+
+    @Test
+    @DisplayName("Rejects needs without a body snapshot")
+    void testRejectsNeedsWithoutSnapshot() throws IOException {
+        ObservationWire.Needs needs = new ObservationWire.Needs(0, 0, 0, 0);
+        assertThrows(IOException.class, () -> encode(new ObservationWire.Exchange(NO_GRANTS, null, needs)));
+        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(v5WithoutSnapshot())));
     }
 
     @Test void rejectsContactsOutsideRadiusAndFloorAndUnknownVersion() throws IOException {
@@ -60,7 +107,7 @@ class ObservationWireTest {
             byte[] bytes = encode(new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of(contact))));
             assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(bytes)));
         }
-        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(new byte[]{5, 0, 3, 0, 0})));
+        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(new byte[]{6, 0, 3, 0, 0})));
     }
 
     @Test void carriesTheServerPlayerNameSeparatelyFromOnlineIdentity() throws IOException {
@@ -79,6 +126,29 @@ class ObservationWireTest {
         var bytes = new ByteArrayOutputStream();
         exchange.write(new DataOutputStream(bytes));
         return bytes.toByteArray();
+    }
+
+    private static void assertNeedsRejectedBeforeWriting(ObservationWire.Needs needs) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        ObservationWire.Exchange exchange = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), needs);
+        assertThrows(IOException.class, () -> exchange.write(new DataOutputStream(bytes)));
+        assertEquals(0, bytes.size());
+    }
+
+    private static byte[] v5WithoutSnapshot() throws IOException {
+        byte[] payload = encode(new ObservationWire.Exchange(NO_GRANTS, null));
+        payload[0] = 5;
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        bytes.writeBytes(payload);
+        writeNeeds(new DataOutputStream(bytes), new ObservationWire.Needs(0, 0, 0, 0));
+        return bytes.toByteArray();
+    }
+
+    private static void writeNeeds(DataOutputStream out, ObservationWire.Needs needs) throws IOException {
+        out.writeFloat(needs.hunger());
+        out.writeFloat(needs.thirst());
+        out.writeFloat(needs.fatigue());
+        out.writeFloat(needs.stress());
     }
 
     private static DataInputStream input(byte[] bytes) {
