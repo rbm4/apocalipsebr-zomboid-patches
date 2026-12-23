@@ -105,7 +105,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.14.1</version>
+                <version>3.16.0</version>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -253,7 +253,7 @@
                 </os>
             </activation>
             <properties>
-                <pz.game.jar>Z:/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid.jar</pz.game.jar>
+                <pz.game.jar>${project.basedir}/../fep-npc-engine-jar/projectzomboid.jar</pz.game.jar>
             </properties>
         </profile>
         <profile>
