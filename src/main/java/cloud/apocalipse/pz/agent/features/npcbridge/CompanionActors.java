@@ -6,6 +6,7 @@ import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
 import cloud.apocalipse.pz.companion.Wire;
 import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.ModWire;
+import cloud.apocalipse.pz.companion.FirearmWire;
 import cloud.apocalipse.pz.companion.SelfCareWire;
 import cloud.apocalipse.pz.companion.SelfCareWire.Kind;
 import cloud.apocalipse.pz.companion.SelfCareWire.Status;
@@ -47,6 +48,7 @@ final class CompanionActors {
     private static final long CONSUMPTION_DURATION_NANOS = TimeUnit.SECONDS.toNanos(1);
     private static final long BANDAGE_DURATION_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final long REST_DURATION_NANOS = TimeUnit.SECONDS.toNanos(3);
+    private static final long FIREARM_FIRE_CADENCE_NANOS = TimeUnit.MILLISECONDS.toNanos(750);
     private static final float EAT_AT = 55.0F;
     private static final float DRINK_AT = 50.0F;
     private static final float REST_AT = 70.0F;
@@ -64,6 +66,10 @@ final class CompanionActors {
         final CompanionNeedsState needs = new CompanionNeedsState();
         final CompanionSelfCareHistory selfCare = new CompanionSelfCareHistory();
         final CompanionMeleeHistory melee = new CompanionMeleeHistory();
+        final CompanionFirearmHistory firearm = new CompanionFirearmHistory();
+        final CompanionFirearmTiming firearmTiming = new CompanionFirearmTiming();
+        long lastFireAttemptNanos;
+        boolean hasFireAttempt;
         Wire.ChunkPosition center;
         UUID creation;
         boolean persistent;
@@ -81,6 +87,13 @@ final class CompanionActors {
             center = next;
             streamed.removeIf(chunk -> !next.contains(chunk));
             ServerMap.instance.characterIn(next.x(), next.y(), 15);
+        }
+
+        boolean allowFireAttempt(long now) {
+            if (hasFireAttempt && now - lastFireAttemptNanos < FIREARM_FIRE_CADENCE_NANOS) return false;
+            lastFireAttemptNanos = now;
+            hasFireAttempt = true;
+            return true;
         }
     }
 
@@ -109,6 +122,7 @@ final class CompanionActors {
             leases.values().forEach(lease -> {
                 lease.zombies.close();
                 lease.needs.update(null, 0, now, false);
+                lease.firearmTiming.clear();
             });
             return;
         }
@@ -118,6 +132,7 @@ final class CompanionActors {
             clearNeedsSubsystem();
             leases.keySet().forEach(session -> session.actor = Wire.ActorState.WAITING);
             leases.values().forEach(lease -> lease.zombies.close());
+            leases.values().forEach(lease -> lease.firearmTiming.clear());
             leases.values().forEach(lease -> PlayerRuntime.forgetCompanionCreation(lease.creation));
             leases.clear();
             discardProfiles();
@@ -132,6 +147,12 @@ final class CompanionActors {
             var entry = iterator.next();
             var lease = entry.getValue();
             if (!listener.owns(entry.getKey()) || !factory.hasCompanion(lease.key, lease.baseline.onlineId())) {
+                var firearm = entry.getKey().firearmRequest;
+                if (firearm != null && !firearm.result().isDone()) {
+                    firearm.result().complete(new FirearmWire.Result(firearm.request().operation(),
+                            FirearmWire.Status.REJECTED));
+                }
+                lease.firearmTiming.clear();
                 settleNeedsBeforeRelease(entry.getKey(), lease, factory, now);
                 iterator.remove();
                 lease.zombies.close();
@@ -161,10 +182,13 @@ final class CompanionActors {
             var mod = entry.getKey().modRequest;
             var selfCare = entry.getKey().selfCareRequest;
             var melee = entry.getKey().meleeRequest;
+            var firearm = entry.getKey().firearmRequest;
+            boolean firearmEligible = firearmEligible(entry.getValue(), firearm, now);
             if ((pending == null || pending.result().isDone()) && (movement == null || movement.result().isDone())
                     && (zombies == null || zombies.result().isDone()) && (mod == null || mod.result().isDone())
                     && (selfCare == null || selfCare.result().isDone())
                     && (melee == null || melee.result().isDone())
+                    && !firearmEligible
                     || !listener.owns(entry.getKey())) continue;
             long generation = entry.getKey().generation();
             if (first == null || generation < first.getKey().generation()) first = entry;
@@ -180,7 +204,15 @@ final class CompanionActors {
             var mod = selected.getKey().modRequest;
             var selfCare = selected.getKey().selfCareRequest;
             var melee = selected.getKey().meleeRequest;
-            if (melee != null && !melee.result().isDone()) {
+            var firearm = selected.getKey().firearmRequest;
+            if (firearmEligible(lease, firearm, now)) {
+                try {
+                    firearm.result().complete(handleFirearm(listener, selected.getKey(), lease, factory,
+                            firearm.request(), now));
+                } finally {
+                    lease.firearmTiming.clear();
+                }
+            } else if (melee != null && !melee.result().isDone()) {
                 var session = selected.getKey();
                 var request = melee.request();
                 try {
@@ -375,6 +407,66 @@ final class CompanionActors {
             for (String name : connection.usernames) if (username.equalsIgnoreCase(name)) return true;
         }
         return false;
+    }
+
+    private static boolean firearmEligible(Lease lease, CompanionListener.FirearmWork firearm, long now) {
+        if (firearm == null || firearm.result().isDone()) {
+            lease.firearmTiming.clear();
+            return false;
+        }
+        if (firearm.request().kind() != FirearmWire.Kind.RELOAD) {
+            lease.firearmTiming.clear();
+            return true;
+        }
+        return lease.firearmTiming.ready(firearm.request(), now);
+    }
+
+    private FirearmWire.Result handleFirearm(CompanionListener listener, CompanionListener.Session session,
+            Lease lease, ServerHumanFactory factory, FirearmWire.Request request, long now) {
+        try {
+            Wire.ActorBaseline activeBaseline = session.actor.baseline();
+            if (!listener.owns(session) || leases.get(session) != lease
+                    || session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+                    || !session.worldBootstrapped || session.actor.status() != Wire.ActorStatus.ACTIVE
+                    || activeBaseline == null || !activeBaseline.equals(lease.baseline)
+                    || activeBaseline.onlineId() != request.actorId()
+                    || lease.baseline.onlineId() != request.actorId()) {
+                return new FirearmWire.Result(request.operation(), FirearmWire.Status.REJECTED);
+            }
+            return lease.firearm.execute(request,
+                    () -> validateFirearmPlayer(session, lease, factory, request, now));
+        } catch (RuntimeException | LinkageError failure) {
+            return new FirearmWire.Result(request.operation(), FirearmWire.Status.REJECTED);
+        }
+    }
+
+    private FirearmWire.Status validateFirearmPlayer(CompanionListener.Session session, Lease lease,
+            ServerHumanFactory factory, FirearmWire.Request request, long now) {
+        if ((session.selfCareRequest != null && !session.selfCareRequest.result().isDone())
+                || lease.selfCare.running() || !lease.streamed.contains(lease.center)
+                || !factory.hasCompanion(lease.key, request.actorId())) {
+            return FirearmWire.Status.REJECTED;
+        }
+        if (request.kind() == FirearmWire.Kind.AIM) {
+            return factory.firearmCompanion(lease.key, request, now);
+        }
+        if (request.kind() == FirearmWire.Kind.FIRE) {
+            return factory.firearmCompanion(lease.key, request, now, lease::allowFireAttempt);
+        }
+        IsoPlayer player = factory.companionPlayer(lease.key, request.actorId());
+        if (player == null || player.getID() != request.actorInstance()
+                || player.isDead() || player.isAsleep() || player.isOnFloor()
+                || player.getCurrentSquare() == null
+                || !(player.getPrimaryHandItem() instanceof HandWeapon weapon)
+                || !weapon.isRanged() || weapon.getID() != request.weaponId()
+                || player.getInventory().getItemWithID(weapon.getID()) != weapon) {
+            return FirearmWire.Status.REJECTED;
+        }
+        if (request.kind() == FirearmWire.Kind.RELOAD) {
+            return CompanionFirearmReload.insert(player, weapon, request.reloadMagazineId())
+                    ? FirearmWire.Status.RESOLVED : FirearmWire.Status.REJECTED;
+        }
+        return FirearmWire.Status.UNSUPPORTED;
     }
 
     private static void activate(CompanionListener.Session session, Lease lease) {

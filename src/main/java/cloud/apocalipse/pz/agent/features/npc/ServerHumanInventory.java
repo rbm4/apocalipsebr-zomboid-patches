@@ -62,8 +62,9 @@ final class ServerHumanInventory implements HumanCombatInventory {
     }
     public boolean spendRound(int id){
         human.requireAuthority();
-        var weapon=item(id);
-        if(weapon==null||!weapon.isRanged()||weapon.isJammed()||!weapon.isRoundChambered())return false;
+        var item=human.player.getInventory().getItemWithID(id);
+        if(!(item instanceof HandWeapon weapon)||weapon.getCondition()<=0||!weapon.isRanged()
+            ||weapon.isJammed()||!weapon.isRoundChambered())return false;
         if(weapon.getCurrentAmmoCount()>0)weapon.setCurrentAmmoCount(weapon.getCurrentAmmoCount()-1);
         else weapon.setRoundChambered(false);
         weapon.setSpentRoundChambered(false);

@@ -12,6 +12,10 @@ final class CompanionSelfCareHistory {
     private Execution execution;
     private long dueAt;
 
+    boolean running() {
+        return result != null && result.status() == Status.RUNNING;
+    }
+
     Result execute(Request request, long now, Function<Request, Execution> begin) {
         if (current != null) {
             if (request.operation() < current.operation()) return failed(request.operation());

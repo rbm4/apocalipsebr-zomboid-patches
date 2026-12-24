@@ -1,6 +1,7 @@
 package cloud.apocalipse.pz.agent.features.npc;
 
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
+import cloud.apocalipse.pz.companion.FirearmWire;
 import cloud.apocalipse.pz.companion.Wire;
 
 import java.util.HashMap;
@@ -426,6 +427,71 @@ public final class ServerHumanFactory {
         return true;
     }
 
+    public synchronized FirearmWire.Status firearmCompanion(String key, FirearmWire.Request request, long now) {
+        return firearmCompanion(key, request, now, ignored -> true);
+    }
+
+    public synchronized FirearmWire.Status firearmCompanion(String key, FirearmWire.Request request, long now,
+            java.util.function.LongPredicate fireAttemptAllowed) {
+        requireOwner();
+        if (request == null || fireAttemptAllowed == null || !hasCompanion(key, request.actorId())) {
+            return FirearmWire.Status.REJECTED;
+        }
+        var human = humans.get(key);
+        var actor = human.player;
+        if (actor.getOnlineID() != request.actorId() || actor.getID() != request.actorInstance()
+                || actor.isDead() || actor.isAsleep() || actor.isOnFloor()
+                || human.state.snapshot().dead() || human.movement.traversing() || actor.getCurrentSquare() == null) {
+            return FirearmWire.Status.REJECTED;
+        }
+        if (!(actor.getPrimaryHandItem() instanceof zombie.inventory.types.HandWeapon weapon)
+                || weapon.getID() != request.weaponId() || weapon.getCondition() <= 0 || !weapon.isRanged()
+                || actor.getInventory().getItemWithID(request.weaponId()) != weapon) {
+            return FirearmWire.Status.REJECTED;
+        }
+        var map = zombie.network.ServerMap.instance;
+        var target = map == null ? null : map.zombieMap.get(request.targetId());
+        if (target == null || target.getOnlineID() != request.targetId()
+                || target.getID() != request.targetInstance() || target.isDead() || !(target.getHealth() > 0)
+                || target.getCurrentSquare() == null || actor.getZi() != target.getZi()
+                || !cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies.canStrikeServerOwned(target)) {
+            return FirearmWire.Status.REJECTED;
+        }
+        double dx = target.getX() - actor.getX();
+        double dy = target.getY() - actor.getY();
+        double distance = Math.hypot(dx, dy);
+        float range = weapon.getMaxRange(actor);
+        if (!Double.isFinite(distance) || !Float.isFinite(range) || distance > Math.min(range, 12.0)
+                || !ServerHumanAttackLine.clear(human, target, actor.getX(), actor.getY(), true)) {
+            return FirearmWire.Status.REJECTED;
+        }
+        var los = zombie.iso.LosUtil.lineClear(actor.getCell(), actor.getXi(), actor.getYi(), actor.getZi(),
+                target.getXi(), target.getYi(), target.getZi(), false);
+        if (los == zombie.iso.LosUtil.TestResults.Blocked
+                || los == zombie.iso.LosUtil.TestResults.ClearThroughClosedDoor) {
+            return FirearmWire.Status.REJECTED;
+        }
+        if (request.kind() == FirearmWire.Kind.AIM) {
+            actor.setDirectionAngle((float) Math.toDegrees(Math.atan2(dy, dx)));
+            ServerHumanTransport.aim(human, true);
+            ServerHumanTransport.movement(human);
+            return FirearmWire.Status.RESOLVED;
+        }
+        if (request.kind() != FirearmWire.Kind.FIRE) return FirearmWire.Status.REJECTED;
+        var forward = actor.getForwardDirection();
+        double alignment = forward.x * dx / distance + forward.y * dy / distance;
+        if (!Double.isFinite(alignment) || alignment < 0.95) return FirearmWire.Status.REJECTED;
+        if (!weapon.isRoundChambered()) return FirearmWire.Status.EMPTY;
+        if (weapon.isJammed() || !fireAttemptAllowed.test(now)) return FirearmWire.Status.REJECTED;
+        if (!human.inventory.spendRound(request.weaponId())) return FirearmWire.Status.REJECTED;
+        actor.setUseHandWeapon(weapon);
+        var outcome = ServerHumanCombatNetwork.resolveOwnedAttack(human, weapon, target, target.isOnFloor(),
+                request.operation(), 1, now,
+                ranged -> zombie.core.random.Rand.Next(100) < Math.clamp(ranged.getHitChance(), 0, 100));
+        return outcome == ServerHumanCombatNetwork.AttackOutcome.HIT
+                ? FirearmWire.Status.HIT : FirearmWire.Status.MISS;
+    }
+
     public synchronized void companionTracked(String key, short onlineId) {
         if (!hasCompanion(key, onlineId)) throw new IllegalStateException("Companion lease changed");
         humans.get(key).trackedPlayerAccount = true;
@@ -447,6 +513,7 @@ public final class ServerHumanFactory {
         if (!hasCompanion(key, request.actorId())) throw new java.io.IOException("Movement has no active actor lease");
         var human = humans.get(key);
         boolean accepted = human.movement.companionStep(request, inView, alife, now);
+        if (accepted && companionKeys.contains(key)) ServerHumanTransport.aim(human, false);
         ServerHumanTransport.movement(human);
         var player = human.player;
         return new Wire.MovementResult(request.actorId(), accepted ? Wire.MovementStatus.ACCEPTED : Wire.MovementStatus.CORRECTED,
@@ -605,6 +672,7 @@ public final class ServerHumanFactory {
         if (logical != null) reservedNames.remove(canonicalName(logical.definition().displayName()));
         if (human == null) return;
         byId.remove(onlineId);
+        ServerHumanTransport.aim(human, false);
         try {
             groups.remove(human);
         } finally {

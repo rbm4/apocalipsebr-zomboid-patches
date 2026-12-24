@@ -5,6 +5,7 @@ import cloud.apocalipse.pz.companion.ActionWire;
 import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.ModWire;
 import cloud.apocalipse.pz.companion.MeleeWire;
+import cloud.apocalipse.pz.companion.FirearmWire;
 import cloud.apocalipse.pz.companion.SelfCareWire;
 import cloud.apocalipse.pz.companion.ZombieWire;
 import java.io.BufferedOutputStream;
@@ -93,6 +94,7 @@ final class CompanionListener implements AutoCloseable {
         volatile ModWork modRequest;
         volatile SelfCareWork selfCareRequest;
         volatile MeleeWork meleeRequest;
+        volatile FirearmWork firearmRequest;
         final CompanionActionHistory actions = new CompanionActionHistory();
 
         Session(long generation, String keyId) {
@@ -125,6 +127,10 @@ final class CompanionListener implements AutoCloseable {
 
     record MeleeWork(MeleeWire.Request request, CompletableFuture<Boolean> result) {
         MeleeWork(MeleeWire.Request request) { this(request, new CompletableFuture<>()); }
+    }
+
+    record FirearmWork(FirearmWire.Request request, CompletableFuture<FirearmWire.Result> result) {
+        FirearmWork(FirearmWire.Request request) { this(request, new CompletableFuture<>()); }
     }
 
     java.util.Collection<Session> sessions() { return active.values(); }
@@ -220,6 +226,7 @@ final class CompanionListener implements AutoCloseable {
                     case ACTOR_ACTION -> ActionWire.REQUEST_BYTES;
                     case ACTOR_SELF_CARE -> SelfCareWire.REQUEST_BYTES;
                     case ACTOR_MELEE -> MeleeWire.REQUEST_BYTES;
+                    case ACTOR_FIREARM -> FirearmWire.REQUEST_BYTES;
                     case ZOMBIE_EXCHANGE, OBSERVE_EXCHANGE -> ZombieWire.REQUEST_BYTES;
                     case MOD_COMMAND -> ModWire.MAX_REQUEST_BYTES;
                     default -> 0;
@@ -287,6 +294,12 @@ final class CompanionListener implements AutoCloseable {
                     var intent = MeleeWire.Request.read(Wire.payload(input, frame));
                     Wire.send(output, ACTOR_MELEE_RESULT, session.generation(), request,
                             new byte[]{(byte)(melee(session, new MeleeWork(intent)) ? 1 : 0)});
+                } else if (frame.matches(ACTOR_FIREARM, session.generation(), request)) {
+                    var intent = FirearmWire.Request.read(Wire.payload(input, frame));
+                    var result = firearm(session, new FirearmWork(intent));
+                    bytes.reset();
+                    result.write(new DataOutputStream(bytes));
+                    Wire.send(output, ACTOR_FIREARM_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ACTOR_SELF_CARE, session.generation(), request)) {
                     var requestBody = SelfCareWire.Request.read(Wire.payload(input, frame));
                     var result = selfCare(session, new SelfCareWork(requestBody));
@@ -405,6 +418,28 @@ final class CompanionListener implements AutoCloseable {
         } finally {
             work.result().cancel(false);
             session.movementRequest = null;
+        }
+    }
+
+    private FirearmWire.Result firearm(Session session, FirearmWork work) throws IOException {
+        FirearmWire.Request request = work.request();
+        var baseline = session.actor.baseline();
+        if (session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+                || !session.worldBootstrapped || session.actor.status() != Wire.ActorStatus.ACTIVE
+                || baseline == null || baseline.onlineId() != request.actorId() || !owns(session)) {
+            return new FirearmWire.Result(request.operation(), FirearmWire.Status.REJECTED);
+        }
+        session.firearmRequest = work;
+        try {
+            return work.result().get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Firearm request interrupted", interrupted);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+            throw new IOException("Firearm request failed", failure);
+        } finally {
+            work.result().cancel(false);
+            session.firearmRequest = null;
         }
     }
 
