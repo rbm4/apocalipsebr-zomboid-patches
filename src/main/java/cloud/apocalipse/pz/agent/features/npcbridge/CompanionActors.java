@@ -16,6 +16,8 @@ import cloud.apocalipse.pz.agent.features.postgres.player.PlayerMutations;
 import cloud.apocalipse.pz.agent.features.postgres.player.PlayerRuntime;
 import cloud.apocalipse.pz.agent.features.postgres.player.PlayerRuntime.CompanionProfile;
 import se.krka.kahlua.j2se.J2SEPlatform;
+import java.nio.BufferOverflowException;
+import java.nio.ByteBuffer;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -31,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import zombie.iso.IsoDirections;
 import zombie.iso.IsoGridSquare;
 import zombie.inventory.InventoryItem;
+import zombie.inventory.types.HandWeapon;
 import zombie.GameTime;
 import zombie.network.GameServer;
 import zombie.network.ServerMap;
@@ -39,6 +42,7 @@ import zombie.world.moddata.GlobalModData;
 /** Native bodies and map relevance live on the dedicated server's simulation thread. */
 final class CompanionActors {
     private static final int SPAWN_RADIUS = 4;
+    private static final int FIREARM_ITEM_BUFFER_BYTES = 4096;
     private static final long ADMISSION_INTERVAL = TimeUnit.MILLISECONDS.toNanos(250);
     private static final long CONSUMPTION_DURATION_NANOS = TimeUnit.SECONDS.toNanos(1);
     private static final long BANDAGE_DURATION_NANOS = TimeUnit.SECONDS.toNanos(2);
@@ -59,6 +63,7 @@ final class CompanionActors {
         final CompanionZombies zombies = new CompanionZombies();
         final CompanionNeedsState needs = new CompanionNeedsState();
         final CompanionSelfCareHistory selfCare = new CompanionSelfCareHistory();
+        final CompanionMeleeHistory melee = new CompanionMeleeHistory();
         Wire.ChunkPosition center;
         UUID creation;
         boolean persistent;
@@ -155,9 +160,11 @@ final class CompanionActors {
             var zombies = entry.getKey().zombieRequest;
             var mod = entry.getKey().modRequest;
             var selfCare = entry.getKey().selfCareRequest;
+            var melee = entry.getKey().meleeRequest;
             if ((pending == null || pending.result().isDone()) && (movement == null || movement.result().isDone())
                     && (zombies == null || zombies.result().isDone()) && (mod == null || mod.result().isDone())
                     && (selfCare == null || selfCare.result().isDone())
+                    && (melee == null || melee.result().isDone())
                     || !listener.owns(entry.getKey())) continue;
             long generation = entry.getKey().generation();
             if (first == null || generation < first.getKey().generation()) first = entry;
@@ -172,7 +179,21 @@ final class CompanionActors {
             var zombies = selected.getKey().zombieRequest;
             var mod = selected.getKey().modRequest;
             var selfCare = selected.getKey().selfCareRequest;
-            if (mod != null && !mod.result().isDone()) {
+            var melee = selected.getKey().meleeRequest;
+            if (melee != null && !melee.result().isDone()) {
+                var session = selected.getKey();
+                var request = melee.request();
+                try {
+                    melee.result().complete(listener.owns(session)
+                            && session.actorControl == Wire.ActorControl.ALIFE
+                            && session.actor.status() == Wire.ActorStatus.ACTIVE
+                            && lease.baseline.onlineId() == request.actorId()
+                            && lease.melee.execute(request, now, () -> lease.streamed.contains(lease.center)
+                                    && factory.meleeCompanion(lease.key, request, now)));
+                } catch (RuntimeException | LinkageError failure) {
+                    melee.result().completeExceptionally(failure);
+                }
+            } else if (mod != null && !mod.result().isDone()) {
                 try {
                     var player = factory.companionPlayer(lease.key, mod.request().actorId());
                     mod.result().complete(lease.streamed.contains(lease.center) ? dispatchMod(player, mod.request()) : ModWire.Result.REJECTED);
@@ -208,7 +229,17 @@ final class CompanionActors {
                             ? lease.needs.poll(now) : null;
                     SelfCareWire.View selfCareView = needs != null && snapshot != null && snapshot.alive() && player != null
                             ? CompanionConsumables.observe(player) : null;
-                    zombies.result().complete(new ObservationWire.Exchange(grants, snapshot, needs, selfCareView));
+                    ObservationWire.MeleeEquipment meleeEquipment = null;
+                    if (snapshot != null && snapshot.alive() && player != null
+                            && player.getPrimaryHandItem() instanceof zombie.inventory.types.HandWeapon weapon
+                            && weapon.getID() != 0 && weapon.getCondition() > 0 && !weapon.isRanged()
+                            && player.getInventory().getItemWithID(weapon.getID()) == weapon) {
+                        meleeEquipment = new ObservationWire.MeleeEquipment(player.getID(), weapon.getID());
+                    }
+                    var firearmEquipment = snapshot != null && snapshot.alive() && player != null
+                            ? firearmEquipment(player) : null;
+                    zombies.result().complete(new ObservationWire.Exchange(
+                            grants, snapshot, needs, selfCareView, meleeEquipment, firearmEquipment));
                 } catch (Exception | LinkageError error) {
                     zombies.result().completeExceptionally(error);
                 }
@@ -305,11 +336,14 @@ final class CompanionActors {
                     session.actorControl == Wire.ActorControl.ALIFE);
             var baseline = new Wire.ActorBaseline(id, session.keyId(), name, x, y, z);
             var lease = new Lease(key, baseline);
-            if (profile != null) {
+            if (session.actorControl == Wire.ActorControl.ALIFE || profile != null) {
                 var player = factory.companionPlayer(key, id);
-                lease.creation = PlayerRuntime.trackCompanion(player, worldName, profile);
-                factory.companionTracked(key, id);
-                lease.persistent = true;
+                CompanionStarterLoadout.seed(player, session.actorControl == Wire.ActorControl.ALIFE, restore);
+                if (profile != null) {
+                    lease.creation = PlayerRuntime.trackCompanion(player, worldName, profile);
+                    factory.companionTracked(key, id);
+                    lease.persistent = true;
+                }
             }
             profiles.remove(session);
             leases.put(session, lease);
@@ -691,6 +725,33 @@ final class CompanionActors {
     private static void keepLoaded(int x, int y, int width) {
         // One native server cell ahead of postupdate; no client-specified area or world reference crosses the wire.
         ServerMap.instance.characterIn(x / 8, y / 8, width);
+    }
+
+    private static ObservationWire.FirearmEquipment firearmEquipment(IsoPlayer player) {
+        if (!(player.getPrimaryHandItem() instanceof HandWeapon weapon) || !weapon.isRanged()
+                || weapon.getID() == 0 || player.getInventory().getItemWithID(weapon.getID()) != weapon) {
+            return null;
+        }
+        String magazineType = weapon.getMagazineType();
+        if (magazineType == null || magazineType.isBlank()) {
+            return null;
+        }
+        try {
+            byte[] weaponBytes = serializeEquipmentItem(weapon);
+            InventoryItem magazine = weapon.getBestMagazine(player);
+            byte[] magazineBytes = magazine != null && magazine.getID() != 0 && magazine.getID() != weapon.getID()
+                    && player.getInventory().getItemWithID(magazine.getID()) == magazine
+                    ? serializeEquipmentItem(magazine) : null;
+            return new ObservationWire.FirearmEquipment(player.getID(), weaponBytes, magazineBytes);
+        } catch (java.io.IOException | BufferOverflowException failure) {
+            return null;
+        }
+    }
+
+    private static byte[] serializeEquipmentItem(InventoryItem item) throws java.io.IOException {
+        ByteBuffer buffer = ByteBuffer.allocate(FIREARM_ITEM_BUFFER_BYTES);
+        item.saveWithSize(buffer, false);
+        return java.util.Arrays.copyOf(buffer.array(), buffer.position());
     }
 
     private static void log(String event, CompanionListener.Session session, Wire.ActorBaseline baseline) {

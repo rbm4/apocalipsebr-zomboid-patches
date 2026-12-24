@@ -9,7 +9,7 @@ import java.util.UUID;
 
 /** Companion wire codec. The mirrored source can build in either repository. */
 public final class Wire {
-    public static final int VERSION = 12;
+    public static final int VERSION = 14;
     public static final int DOOR_REQUEST_BYTES = 20;
     public static final int DOOR_STATE_BYTES = 28;
     public static final int HEARTBEAT_MS = 5_000;
@@ -32,7 +32,7 @@ public final class Wire {
         WORLD_BOOTSTRAP(16), WORLD_BASELINE(17), WORLD_CHUNK(18), WORLD_CHUNK_STATE(19), WORLD_TIME(20), WORLD_TIME_STATE(21),
         ACTOR_MOVEMENT(22), ACTOR_MOVEMENT_RESULT(23), ACTOR_DOOR(24), ACTOR_DOOR_RESULT(25), ZOMBIE_EXCHANGE(26), ZOMBIE_RESULT(27), MOD_COMMAND(28), MOD_RESULT(29),
         OBSERVE_EXCHANGE(30), OBSERVE_RESULT(31), ACTOR_ACTION(32), ACTOR_ACTION_RESULT(33),
-        ACTOR_SELF_CARE(34), ACTOR_SELF_CARE_RESULT(35);
+        ACTOR_SELF_CARE(34), ACTOR_SELF_CARE_RESULT(35), ACTOR_MELEE(36), ACTOR_MELEE_RESULT(37);
         private final int code;
 
         Kind(int code) { this.code = code; }

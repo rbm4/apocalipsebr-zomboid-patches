@@ -84,6 +84,12 @@ public final class CompanionZombies {
                 || ServerCorpseDragAuthority.controls(zombie);
     }
 
+    /** Do not strike from the companion path while any other authority may publish this zombie. */
+    public static boolean canStrikeServerOwned(IsoZombie zombie) {
+        return GameServer.server && GameServer.mainThread == Thread.currentThread()
+                && zombie.getOwner() == null && !OWNERS.containsKey(zombie) && !nativeAuthority(zombie);
+    }
+
     /**
      * Revoke both indexes on the simulation owner before another controller claims the body.
      * No vanilla owner reassessment here: the caller is committing the next authority.

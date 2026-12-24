@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 
 /** Server observations are independent of the zombie simulation grants carried in the same reply. */
 public final class ObservationWire {
@@ -13,9 +14,11 @@ public final class ObservationWire {
     public static final int RADIUS = 5;
     public static final int MAX_AGE_MS = 1250;
     public static final int MAX_PLAYER_NAME = 68;
+    private static final int MAX_EQUIPMENT_ITEM_BYTES = 4096;
     public static final int RESULT_BYTES = 3 + 28 + CONTACT_LIMIT * (26 + 3 * MAX_PLAYER_NAME)
-            + ZombieWire.RESULT_BYTES + 4 * Float.BYTES + Byte.BYTES + SelfCareWire.VIEW_BYTES;
-    private static final int VERSION = 6;
+            + ZombieWire.RESULT_BYTES + 4 * Float.BYTES + 2 * Byte.BYTES + SelfCareWire.VIEW_BYTES + 2 * Integer.BYTES
+            + Byte.BYTES + Integer.BYTES + 2 * Short.BYTES + 2 * MAX_EQUIPMENT_ITEM_BYTES;
+    private static final int VERSION = 8;
 
     private ObservationWire() { }
 
@@ -126,17 +129,41 @@ public final class ObservationWire {
         }
     }
 
-    public record Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare) {
+    public record MeleeEquipment(int actorInstance, int weaponId) { }
+
+    public record FirearmEquipment(int actorInstance, byte[] weapon, byte[] magazine) {
+        public FirearmEquipment {
+            weapon = Objects.requireNonNull(weapon, "weapon").clone();
+            magazine = magazine == null ? null : magazine.clone();
+        }
+
+        public byte[] weapon() { return weapon.clone(); }
+
+        public byte[] magazine() { return magazine == null ? null : magazine.clone(); }
+    }
+
+    public record Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare,
+                           MeleeEquipment meleeEquipment, FirearmEquipment firearmEquipment) {
+        public Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare,
+                        MeleeEquipment meleeEquipment) {
+            this(zombies, snapshot, needs, selfCare, meleeEquipment, null);
+        }
+
+        public Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare) {
+            this(zombies, snapshot, needs, selfCare, null, null);
+        }
         /** Creates an observation without a needs sample. */
         public Exchange(ZombieWire.Result zombies, Snapshot snapshot) {
-            this(zombies, snapshot, null, null);
+            this(zombies, snapshot, null, null, null, null);
         }
 
         public Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs) {
-            this(zombies, snapshot, needs, null);
+            this(zombies, snapshot, needs, null, null, null);
         }
 
         public void write(DataOutputStream out) throws IOException {
+            validateMelee(snapshot, meleeEquipment);
+            validateFirearm(snapshot, firearmEquipment);
             if (selfCare != null && (snapshot == null || !snapshot.alive())) {
                 throw new IOException("Self-care requires a live companion observation snapshot");
             }
@@ -158,6 +185,23 @@ public final class ObservationWire {
             }
             out.writeByte(selfCare == null ? 0 : 1);
             if (selfCare != null) selfCare.write(out);
+            out.writeByte(meleeEquipment == null ? 0 : 1);
+            if (meleeEquipment != null) {
+                out.writeInt(meleeEquipment.actorInstance());
+                out.writeInt(meleeEquipment.weaponId());
+            }
+            out.writeByte(firearmEquipment == null ? 0 : 1);
+            if (firearmEquipment != null) {
+                out.writeInt(firearmEquipment.actorInstance());
+                out.writeShort(firearmEquipment.weapon.length);
+                out.write(firearmEquipment.weapon);
+                if (firearmEquipment.magazine == null) {
+                    out.writeShort(0);
+                } else {
+                    out.writeShort(firearmEquipment.magazine.length);
+                    out.write(firearmEquipment.magazine);
+                }
+            }
             zombies.write(out);
         }
 
@@ -183,8 +227,52 @@ public final class ObservationWire {
                 throw new IOException("Self-care requires a live companion observation snapshot");
             }
             SelfCareWire.View selfCare = selfCarePresent == 1 ? SelfCareWire.View.readEmbedded(in) : null;
+            int meleePresent = in.readUnsignedByte();
+            if (meleePresent > 1) throw new IOException("Invalid companion melee equipment status");
+            var melee = meleePresent == 1 ? new MeleeEquipment(in.readInt(), in.readInt()) : null;
+            validateMelee(snapshot, melee);
+            int firearmPresent = in.readUnsignedByte();
+            if (firearmPresent > 1) {
+                throw new IOException("Invalid companion firearm equipment status");
+            }
+            FirearmEquipment firearm = null;
+            if (firearmPresent == 1) {
+                int actorInstance = in.readInt();
+                int weaponLength = in.readUnsignedShort();
+                if (weaponLength == 0 || weaponLength > MAX_EQUIPMENT_ITEM_BYTES) {
+                    throw new IOException("Invalid companion firearm item length");
+                }
+                byte[] weapon = new byte[weaponLength];
+                in.readFully(weapon);
+                int magazineLength = in.readUnsignedShort();
+                if (magazineLength > MAX_EQUIPMENT_ITEM_BYTES) {
+                    throw new IOException("Invalid companion firearm magazine length");
+                }
+                byte[] magazine = null;
+                if (magazineLength > 0) {
+                    magazine = new byte[magazineLength];
+                    in.readFully(magazine);
+                }
+                firearm = new FirearmEquipment(actorInstance, weapon, magazine);
+            }
+            validateFirearm(snapshot, firearm);
             ZombieWire.Result zombies = ZombieWire.Result.read(in);
-            return new Exchange(zombies, snapshot, needs, selfCare);
+            return new Exchange(zombies, snapshot, needs, selfCare, melee, firearm);
+        }
+
+        private static void validateMelee(Snapshot snapshot, MeleeEquipment melee) throws IOException {
+            if (melee != null && (snapshot == null || !snapshot.alive() || melee.weaponId() == 0)) {
+                throw new IOException("Invalid companion melee equipment");
+            }
+        }
+
+        private static void validateFirearm(Snapshot snapshot, FirearmEquipment firearm) throws IOException {
+            if (firearm != null && (snapshot == null || !snapshot.alive()
+                    || firearm.weapon.length == 0 || firearm.weapon.length > MAX_EQUIPMENT_ITEM_BYTES
+                    || firearm.magazine != null
+                            && (firearm.magazine.length == 0 || firearm.magazine.length > MAX_EQUIPMENT_ITEM_BYTES))) {
+                throw new IOException("Invalid companion firearm equipment");
+            }
         }
     }
 }

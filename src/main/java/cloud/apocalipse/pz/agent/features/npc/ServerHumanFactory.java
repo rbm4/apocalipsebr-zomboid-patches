@@ -397,6 +397,35 @@ public final class ServerHumanFactory {
         return hasCompanion(key, onlineId) ? humans.get(key).player : null;
     }
 
+    /** Resolves only identity-based melee intents against an uncontested server-owned zombie. */
+    public synchronized boolean meleeCompanion(String key, cloud.apocalipse.pz.companion.MeleeWire.Request request, long now) {
+        if (!hasCompanion(key, request.actorId())) return false;
+        var human = humans.get(key);
+        var actor = human.player;
+        if (actor.getID() != request.actorInstance() || actor.isDead() || actor.isAsleep() || actor.isOnFloor()
+                || human.state.snapshot().dead() || human.movement.traversing() || actor.getCurrentSquare() == null) return false;
+        if (!(actor.getPrimaryHandItem() instanceof zombie.inventory.types.HandWeapon weapon)
+                || weapon.getID() != request.weaponId() || weapon.getCondition() <= 0 || weapon.isRanged()
+                || actor.getInventory().getItemWithID(request.weaponId()) != weapon) return false;
+        var map = zombie.network.ServerMap.instance;
+        var target = map == null ? null : map.zombieMap.get(request.zombieId());
+        if (target == null || target.getOnlineID() != request.zombieId() || target.getID() != request.zombieInstance()
+                || target.isDead() || !(target.getHealth() > 0) || target.getCurrentSquare() == null
+                || actor.getZi() != target.getZi()
+                || !cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies.canStrikeServerOwned(target)) return false;
+        double distance = Math.hypot(actor.getX() - target.getX(), actor.getY() - target.getY());
+        float range = weapon.getMaxRange(actor);
+        if (!Float.isFinite(range) || !(distance <= Math.min(range, 3.F))
+                || !ServerHumanAttackLine.clear(human, target, actor.getX(), actor.getY(), false)) return false;
+        var los = zombie.iso.LosUtil.lineClear(actor.getCell(), actor.getXi(), actor.getYi(), actor.getZi(),
+                target.getXi(), target.getYi(), target.getZi(), false);
+        if (los == zombie.iso.LosUtil.TestResults.Blocked || los == zombie.iso.LosUtil.TestResults.ClearThroughClosedDoor) return false;
+        actor.setUseHandWeapon(weapon);
+        ServerHumanCombatNetwork.resolveOwnedAttack(human, weapon, target, target.isOnFloor(), request.operation(), 1,
+                now, ignored -> false);
+        return true;
+    }
+
     public synchronized void companionTracked(String key, short onlineId) {
         if (!hasCompanion(key, onlineId)) throw new IllegalStateException("Companion lease changed");
         humans.get(key).trackedPlayerAccount = true;

@@ -4,6 +4,7 @@ import cloud.apocalipse.pz.companion.Wire;
 import cloud.apocalipse.pz.companion.ActionWire;
 import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.ModWire;
+import cloud.apocalipse.pz.companion.MeleeWire;
 import cloud.apocalipse.pz.companion.SelfCareWire;
 import cloud.apocalipse.pz.companion.ZombieWire;
 import java.io.BufferedOutputStream;
@@ -91,6 +92,7 @@ final class CompanionListener implements AutoCloseable {
         volatile ZombieWork zombieRequest;
         volatile ModWork modRequest;
         volatile SelfCareWork selfCareRequest;
+        volatile MeleeWork meleeRequest;
         final CompanionActionHistory actions = new CompanionActionHistory();
 
         Session(long generation, String keyId) {
@@ -119,6 +121,10 @@ final class CompanionListener implements AutoCloseable {
 
     record SelfCareWork(SelfCareWire.Request request, CompletableFuture<SelfCareWire.Result> result) {
         SelfCareWork(SelfCareWire.Request request) { this(request, new CompletableFuture<>()); }
+    }
+
+    record MeleeWork(MeleeWire.Request request, CompletableFuture<Boolean> result) {
+        MeleeWork(MeleeWire.Request request) { this(request, new CompletableFuture<>()); }
     }
 
     java.util.Collection<Session> sessions() { return active.values(); }
@@ -213,6 +219,7 @@ final class CompanionListener implements AutoCloseable {
                     case ACTOR_DOOR -> Wire.DOOR_REQUEST_BYTES;
                     case ACTOR_ACTION -> ActionWire.REQUEST_BYTES;
                     case ACTOR_SELF_CARE -> SelfCareWire.REQUEST_BYTES;
+                    case ACTOR_MELEE -> MeleeWire.REQUEST_BYTES;
                     case ZOMBIE_EXCHANGE, OBSERVE_EXCHANGE -> ZombieWire.REQUEST_BYTES;
                     case MOD_COMMAND -> ModWire.MAX_REQUEST_BYTES;
                     default -> 0;
@@ -276,6 +283,10 @@ final class CompanionListener implements AutoCloseable {
                     var door = Wire.DoorRequest.read(Wire.payload(input, frame));
                     var capture = captureWorld(session, CompanionWorld.Request.door(door));
                     Wire.send(output, ACTOR_DOOR_RESULT, session.generation(), request, capture.data());
+                } else if (frame.matches(ACTOR_MELEE, session.generation(), request)) {
+                    var intent = MeleeWire.Request.read(Wire.payload(input, frame));
+                    Wire.send(output, ACTOR_MELEE_RESULT, session.generation(), request,
+                            new byte[]{(byte)(melee(session, new MeleeWork(intent)) ? 1 : 0)});
                 } else if (frame.matches(ACTOR_SELF_CARE, session.generation(), request)) {
                     var requestBody = SelfCareWire.Request.read(Wire.payload(input, frame));
                     var result = selfCare(session, new SelfCareWork(requestBody));
@@ -394,6 +405,27 @@ final class CompanionListener implements AutoCloseable {
         } finally {
             work.result().cancel(false);
             session.movementRequest = null;
+        }
+    }
+
+    private boolean melee(Session session, MeleeWork work) throws IOException {
+        var baseline = session.actor.baseline();
+        if (session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+                || !session.worldBootstrapped || baseline == null
+                || baseline.onlineId() != work.request().actorId() || !owns(session)) {
+            throw new IOException("Melee requires a bootstrapped A-Life actor lease");
+        }
+        session.meleeRequest = work;
+        try {
+            return work.result().get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Melee request interrupted", interrupted);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+            throw new IOException("Melee request failed", failure);
+        } finally {
+            work.result().cancel(false);
+            session.meleeRequest = null;
         }
     }
 

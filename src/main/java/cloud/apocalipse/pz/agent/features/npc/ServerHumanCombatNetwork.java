@@ -56,24 +56,46 @@ final class ServerHumanCombatNetwork {
         short targetId=target.getOnlineID();
         int targetInstance=target.getID();
         human.biteGuard.clear();
-        boolean hit;
-        try (var attack = new AttackPresentation(actor,weapon.isRanged(),floor)) {
-            hit=commitAttack(human,target,execution,strike,now,weapon,actor);
-        }
-        if(hit&&!floor&&target instanceof IsoZombie)
+        AttackOutcome outcome=resolveOwnedAttack(human,weapon,target,floor,execution,strike,now,
+            rangedWeapon -> Rand.Next(10_000)<Math.round(human.profile.combat().hitChance(rangedWeapon.getHitChance())*100));
+        if(outcome==AttackOutcome.HIT&&!floor&&target instanceof IsoZombie)
             human.biteGuard.hit(targetId,targetInstance,now+human.profile.combat().attackFollowThroughNanos());
         return true;
     }
 
-    private static boolean commitAttack(ServerHuman human,IsoGameCharacter target,long execution,long strike,long now,
-                                        HandWeapon weapon,IsoPlayer actor) {
+    enum AttackOutcome { HIT, MISS }
+
+    @FunctionalInterface
+    interface RangedHitPolicy {
+        boolean hits(HandWeapon weapon);
+    }
+
+    /**
+     * Owner-thread resolution and native presentation for an already validated attack.
+     * The caller owns weapon selection, use-weapon setup, target eligibility, and
+     * bite guard bookkeeping. The target must be a zombie or player. This is not
+     * a network entry point. The policy is called once for ranged attacks and
+     * never for melee. A miss still performs native attack presentation.
+     * Failures propagate after scoped presentation cleanup, without rolling back
+     * native effects already applied.
+     */
+    static AttackOutcome resolveOwnedAttack(ServerHuman human,HandWeapon weapon,IsoGameCharacter target,
+                                            boolean floor,long execution,long strike,long now,RangedHitPolicy rangedHitPolicy) {
+        var actor=human.player;
+        try (var attack = new AttackPresentation(actor,weapon.isRanged(),floor)) {
+            return applyAttack(human,target,execution,strike,now,weapon,actor,rangedHitPolicy);
+        }
+    }
+
+    private static AttackOutcome applyAttack(ServerHuman human,IsoGameCharacter target,long execution,long strike,long now,
+                                             HandWeapon weapon,IsoPlayer actor,RangedHitPolicy rangedHitPolicy) {
         actor.useChargeDelta=2;
         var vars=actor.getAttackVars();vars.clear();vars.setWeapon(weapon);vars.aimAtFloor=target.isOnFloor();vars.useChargeDelta=2;
         vars.targetDistance=(float)Math.hypot(actor.getX()-target.getX(),actor.getY()-target.getY());
         if(target.isOnFloor())vars.targetOnGround.set(target);else vars.targetStanding.set(target);
         actor.getHitInfoList().clear();
         actor.getHitInfoList().add(new HitInfo().init(target,1,vars.targetDistance*vars.targetDistance,target.getX(),target.getY(),target.getZ()));
-        boolean hit=!weapon.isRanged()||Rand.Next(10_000)<Math.round(human.profile.combat().hitChance(weapon.getHitChance())*100);
+        boolean hit=!weapon.isRanged()||rangedHitPolicy.hits(weapon);
         // Native ranged calculateCritChance reads client lighting using playerIndex.
         // Detached server actors have index -1: use the authored firearm chance instead.
         int criticalChance=weapon.isRanged()?Math.round(weapon.getCriticalChance()):actor.calculateCritChance(target);
@@ -130,7 +152,7 @@ final class ServerHumanCombatNetwork {
         else if(before>0&&target.isDead())human.speech.zombieKilled(now);
         HumanLog.log(HumanLog.Level.DEBUG,()->"combat commit key="+human.definition.key()+"; execution="+execution+"; strike="+strike+"; weapon="+weapon.getFullType()
             +"; target="+targetId+"; hit="+hit+"; critical="+critical+"; packetDamage="+packetDamage+"; health="+before+" -> "+after);
-        return hit;
+        return hit?AttackOutcome.HIT:AttackOutcome.MISS;
     }
 
     /** A detached actor never enters SwipeStatePlayer, whose exit normally clears the attack. */
