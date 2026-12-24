@@ -66,4 +66,17 @@ class CompanionFirearmHistoryTest {
                 }));
         assertEquals(1, calls.get());
     }
+
+    @Test
+    void newnessUsesOnlyIncreasingOperationOrderWithoutChangingHistory() {
+        var history = new CompanionFirearmHistory();
+        var first = request(3, 3);
+        assertTrue(history.isNew(first));
+
+        history.execute(first, () -> FirearmWire.Status.RESOLVED);
+        assertFalse(history.isNew(first));
+        assertFalse(history.isNew(request(2, 3)));
+        assertFalse(history.isNew(request(3, 7)));
+        assertTrue(history.isNew(request(4, 7)));
+    }
 }

@@ -398,6 +398,25 @@ public final class ServerHumanFactory {
         return hasCompanion(key, onlineId) ? humans.get(key).player : null;
     }
 
+    public synchronized boolean companionReloadStationary(String key, short onlineId, int actorInstance) {
+        if (!hasCompanion(key, onlineId)) return false;
+        var human = humans.get(key);
+        var player = human.player;
+        return player.getID() == actorInstance && !player.isDead() && !player.isAsleep()
+                && !player.isOnFloor() && player.getCurrentSquare() != null
+                && !human.state.snapshot().dead() && human.movement.stationary();
+    }
+
+    public synchronized void publishCompanionEquipment(String key, short onlineId) {
+        if (!hasCompanion(key, onlineId)) return;
+        ServerHumanTransport.equipment(humans.get(key));
+    }
+
+    public synchronized void presentCompanionReload(String key, short onlineId, boolean playing) {
+        if (!hasCompanion(key, onlineId)) return;
+        ServerHumanTransport.reload(humans.get(key), playing);
+    }
+
     /** Resolves only identity-based melee intents against an uncontested server-owned zombie. */
     public synchronized boolean meleeCompanion(String key, cloud.apocalipse.pz.companion.MeleeWire.Request request, long now) {
         if (!hasCompanion(key, request.actorId())) return false;

@@ -17,7 +17,8 @@ import cloud.apocalipse.pz.agent.features.npc.ServerHumanMovement.Gait;
 final class ServerHumanTransport {
     record MovementPresentation(boolean running, boolean sprinting, Animation animation, long retryAt) { }
     private static final long STATE_RETRY_NANOS = ServerHumanFactory.UPDATE_NANOS;
-    record Equipment(int primary,int secondary,int condition,int ammo,boolean chambered,boolean jammed) { }
+    record Equipment(int primary,int secondary,int condition,int ammo,boolean chambered,boolean jammed,
+            boolean containsClip) { }
     private ServerHumanTransport() {
     }
 
@@ -42,6 +43,7 @@ final class ServerHumanTransport {
         if (human.light != null) human.light.announced(connection, now);
         human.equipmentPresentation.remove(connection);
         equipment(human,connection);
+        if (human.companionReloadPresentation) sendReload(human, connection, true);
         if(human.aiming)new ServerHumanAimPacket(human,true).sendToClient(PacketTypes.PacketType.State,connection);
         human.movementPresentation.remove(connection);
         movementPresentation(human, connection, human.movement.snapshot(), now);
@@ -118,7 +120,7 @@ final class ServerHumanTransport {
         if (human.player.isDoContinueGrapple())
             packet.booleanVariables |= (short)(1 << NetworkPlayerVariables.Flags.isDoContinueGrapple.ordinal());
         // State packets start timed actions; movement flags must preserve them until exit.
-        if (human.player.isPerformingAnAction())
+        if (human.player.isPerformingAnAction() || human.companionReloadPresentation)
             packet.booleanVariables |= (short)(1 << NetworkPlayerVariables.Flags.isPerformingAction.ordinal());
         packet.disconnected = false;
         var animation = motion.animation();
@@ -155,13 +157,33 @@ final class ServerHumanTransport {
     static void emote(ServerHuman human, UdpConnection connection, boolean playing) {
         new ServerHumanEmotePacket(human, playing).sendToClient(PacketTypes.PacketType.State, connection);
     }
+
+    static void reload(ServerHuman human, boolean playing) {
+        human.requireAuthority();
+        if (human.companionReloadPresentation == playing) return;
+        human.companionReloadPresentation = playing;
+        for (var viewer : human.viewers) {
+            if (human.isRelevant(viewer)) sendReload(human, viewer, playing);
+        }
+    }
+
+    private static void sendReload(ServerHuman human, UdpConnection connection, boolean playing) {
+        try {
+            new ServerHumanReloadPacket(human, playing).sendToClient(PacketTypes.PacketType.State, connection);
+        } catch (RuntimeException | LinkageError failure) {
+            HumanLog.log(HumanLog.Level.ERROR, () -> "NPC reload presentation failed key="
+                    + human.definition.key() + " issue=" + failure.getClass().getSimpleName());
+        }
+    }
+
     static void equipment(ServerHuman human){for(var viewer:human.viewers)if(human.isRelevant(viewer))equipment(human,viewer);}
     private static void equipment(ServerHuman human,UdpConnection connection){
         var primary=human.player.getPrimaryHandItem();var secondary=human.player.getSecondaryHandItem();
         var weapon=primary instanceof zombie.inventory.types.HandWeapon w?w:null;
         var snapshot=new Equipment(primary==null?-1:primary.getID(),secondary==null?-1:secondary.getID(),
             primary==null?0:primary.getCondition(),primary==null?0:primary.getCurrentAmmoCount(),
-            weapon!=null&&weapon.isRoundChambered(),weapon!=null&&weapon.isJammed());
+            weapon!=null&&weapon.isRoundChambered(),weapon!=null&&weapon.isJammed(),
+            weapon!=null&&weapon.isContainsClip());
         var previous=human.equipmentPresentation.get(connection);
         if(snapshot.equals(previous)||primary==null&&previous==null)return;
         INetworkPacket.send(connection,PacketTypes.PacketType.Equip,human.player);

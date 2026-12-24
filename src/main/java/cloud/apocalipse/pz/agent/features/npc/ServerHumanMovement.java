@@ -231,6 +231,7 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     boolean moving() { return moving; }
+    boolean stationary() { return !moving && !human.player.isMoving() && !traversal.active(); }
     Wire.Gait companionGait() { return moving ? companionGait : Wire.Gait.IDLE; }
 
     /** Resolved gait/speed for native animation flags and prediction. */
