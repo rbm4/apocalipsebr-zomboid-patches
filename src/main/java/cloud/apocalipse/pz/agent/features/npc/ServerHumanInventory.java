@@ -54,6 +54,19 @@ final class ServerHumanInventory implements HumanCombatInventory {
         human.requireAuthority();
         var weapon=item(id);if(weapon==null||weapon.getCondition()<=0)return false;
         if(human.player.getPrimaryHandItem()==weapon)return true;
+        return equipWeapon(weapon);
+    }
+
+    boolean equipOwnedWeapon(int id) {
+        human.requireAuthority();
+        var inventory = human.player.getInventory();
+        var item = inventory.getItemWithID(id);
+        if (!(item instanceof HandWeapon weapon) || weapon == human.player.bareHands
+                || weapon.getContainer() != inventory || weapon.getCondition() <= 0) return false;
+        return equipWeapon(weapon);
+    }
+
+    private boolean equipWeapon(HandWeapon weapon) {
         human.player.setPrimaryHandItem(weapon);
         human.player.setSecondaryHandItem(weapon.isTwoHandWeapon()?weapon:null);
         human.player.setUseHandWeapon(weapon);

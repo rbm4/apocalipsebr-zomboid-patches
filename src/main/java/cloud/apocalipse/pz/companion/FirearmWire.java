@@ -12,17 +12,24 @@ public final class FirearmWire {
 
     private FirearmWire() { }
 
-    public enum Kind { AIM, FIRE, RELOAD }
+    public enum Kind { AIM, FIRE, RELOAD, CANCEL_RELOAD, EQUIP }
 
-    public enum Status { REJECTED, RESOLVED, UNSUPPORTED, HIT, MISS, EMPTY }
+    public enum Status { REJECTED, RESOLVED, UNSUPPORTED, HIT, MISS, EMPTY, PENDING, CANCELLED }
 
     /**
-     * For RELOAD, targetId is -1 and targetInstance carries the exact source magazine item ID.
+     * For RELOAD and CANCEL_RELOAD, targetId is -1 and targetInstance carries the exact source magazine item ID.
      * For AIM and FIRE, target fields identify the target.
+     * EQUIP identifies a carried weapon by weaponId and has no target.
      */
     public record Request(long operation, short actorId, int actorInstance, int weaponId,
                           Kind kind, short targetId, int targetInstance) {
-        public int reloadMagazineId() { return kind == Kind.RELOAD ? targetInstance : 0; }
+        public int reloadMagazineId() { return isReload() ? targetInstance : 0; }
+
+        public Request withKind(Kind replacement) {
+            return new Request(operation, actorId, actorInstance, weaponId, replacement, targetId, targetInstance);
+        }
+
+        private boolean isReload() { return kind == Kind.RELOAD || kind == Kind.CANCEL_RELOAD; }
 
         public void write(DataOutputStream output) throws IOException {
             validate();
@@ -51,9 +58,10 @@ public final class FirearmWire {
 
         private void validate() throws IOException {
             if (operation <= 0 || actorId < 0 || weaponId == 0 || kind == null
-                    || kind == Kind.RELOAD && (targetId != -1 || targetInstance == 0
+                    || isReload() && (targetId != -1 || targetInstance == 0
                     || targetInstance == weaponId)
-                    || kind != Kind.RELOAD && targetId < 0) {
+                    || kind == Kind.EQUIP && (weaponId < 0 || targetId != -1 || targetInstance != 0)
+                    || !isReload() && kind != Kind.EQUIP && targetId < 0) {
                 throw new IOException("Invalid companion firearm request identity");
             }
         }

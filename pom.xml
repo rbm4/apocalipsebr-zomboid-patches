@@ -265,7 +265,7 @@
                 </os>
             </activation>
             <properties>
-                <pz.game.jar>${project.basedir}/../fep-npc-engine-jar/projectzomboid.jar</pz.game.jar>
+                <pz.game.jar>Z:/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid.jar</pz.game.jar>
             </properties>
         </profile>
         <profile>

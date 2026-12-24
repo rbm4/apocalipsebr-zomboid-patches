@@ -6,6 +6,8 @@ import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
 import cloud.apocalipse.pz.agent.features.npc.HumanLog;
 import cloud.apocalipse.pz.companion.Wire;
 import cloud.apocalipse.pz.companion.ObservationWire;
+import cloud.apocalipse.pz.companion.NearbyWorldWire;
+import cloud.apocalipse.pz.companion.ContainerActionWire;
 import cloud.apocalipse.pz.companion.ModWire;
 import cloud.apocalipse.pz.companion.FirearmWire;
 import cloud.apocalipse.pz.companion.SelfCareWire;
@@ -50,6 +52,7 @@ final class CompanionActors {
     private static final long BANDAGE_DURATION_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final long REST_DURATION_NANOS = TimeUnit.SECONDS.toNanos(3);
     private static final long FIREARM_FIRE_CADENCE_NANOS = TimeUnit.MILLISECONDS.toNanos(750);
+    private static final int EQUIP_SCAN_LIMIT = 64;
     private static final float EAT_AT = 55.0F;
     private static final float DRINK_AT = 50.0F;
     private static final float REST_AT = 70.0F;
@@ -68,15 +71,19 @@ final class CompanionActors {
         final CompanionSelfCareHistory selfCare = new CompanionSelfCareHistory();
         final CompanionMeleeHistory melee = new CompanionMeleeHistory();
         final CompanionFirearmHistory firearm = new CompanionFirearmHistory();
+        final CompanionContainerActions containerActions = new CompanionContainerActions();
         final CompanionFirearmTiming firearmTiming = new CompanionFirearmTiming();
         FirearmWire.Request presentedReload;
-        FirearmWire.Request suppressedReload;
+        FirearmWire.Request aimTarget;
+        long aimExpiresAt;
         long lastFireAttemptNanos;
         boolean hasFireAttempt;
         Wire.ChunkPosition center;
         UUID creation;
         boolean persistent;
         boolean needsLoaded;
+        long nextNearbyWorldAt;
+        NearbyWorldWire.View lastNearbyWorld;
 
         Lease(String key, Wire.ActorBaseline baseline) {
             this.key = key;
@@ -106,6 +113,7 @@ final class CompanionActors {
     private final CompanionAccounts accounts;
     private ServerHumanFactory owner;
     private final CompanionWorld world = new CompanionWorld();
+    private final CompanionNearbyWorld nearbyWorld = new CompanionNearbyWorld();
     private long lastWorldGeneration;
     private long nextAdmission = System.nanoTime();
     private long lastAdmissionGeneration;
@@ -133,12 +141,12 @@ final class CompanionActors {
         if (owner != factory) {
             // The native actor runtime disposes its bodies before switching worlds.
             clearNeedsSubsystem();
+            nearbyWorld.clear();
             leases.keySet().forEach(session -> session.actor = Wire.ActorState.WAITING);
             leases.values().forEach(lease -> lease.zombies.close());
             leases.values().forEach(lease -> {
                 lease.firearmTiming.clear();
                 lease.presentedReload = null;
-                lease.suppressedReload = null;
             });
             leases.values().forEach(lease -> PlayerRuntime.forgetCompanionCreation(lease.creation));
             leases.clear();
@@ -154,10 +162,7 @@ final class CompanionActors {
             var entry = iterator.next();
             var lease = entry.getValue();
             if (!listener.owns(entry.getKey()) || !factory.hasCompanion(lease.key, lease.baseline.onlineId())) {
-                if (lease.presentedReload != null) {
-                    endReloadPresentation(factory, lease, lease.presentedReload);
-                }
-                lease.suppressedReload = null;
+                endReload(factory, lease);
                 var firearm = entry.getKey().firearmRequest;
                 if (firearm != null && !firearm.result().isDone()) {
                     firearm.result().complete(new FirearmWire.Result(firearm.request().operation(),
@@ -172,6 +177,8 @@ final class CompanionActors {
                 entry.getKey().actor = Wire.ActorState.WAITING;
                 log("RELEASED", entry.getKey(), lease.baseline);
             } else {
+                if (lease.aimTarget != null && now - lease.aimExpiresAt >= 0) clearAim(factory, lease);
+                expireReload(factory, lease, now);
                 if (lease.creation != null && PlayerRuntime.companionCreationCommitted(lease.creation)) {
                     PlayerRuntime.forgetCompanionCreation(lease.creation);
                     lease.creation = null;
@@ -180,12 +187,6 @@ final class CompanionActors {
                 lease.zombies.prune(factory.companionPlayer(lease.key, lease.baseline.onlineId()), lease.streamed, now);
                 ServerMap.instance.characterIn(lease.center.x(), lease.center.y(), entry.getKey().worldRequested ? 15 : 1);
                 updateNeeds(entry.getKey(), lease, factory, now);
-            }
-        }
-
-        for (var entry : leases.entrySet()) {
-            if (listener.owns(entry.getKey())) {
-                reconcileReloadPresentation(listener, entry.getKey(), entry.getValue(), factory);
             }
         }
 
@@ -200,11 +201,13 @@ final class CompanionActors {
             var selfCare = entry.getKey().selfCareRequest;
             var melee = entry.getKey().meleeRequest;
             var firearm = entry.getKey().firearmRequest;
-            boolean firearmEligible = firearmEligible(entry.getValue(), firearm, now);
+            var container = entry.getKey().containerRequest;
+            boolean firearmEligible = firearm != null && !firearm.result().isDone();
             if ((pending == null || pending.result().isDone()) && (movement == null || movement.result().isDone())
                     && (zombies == null || zombies.result().isDone()) && (mod == null || mod.result().isDone())
                     && (selfCare == null || selfCare.result().isDone())
                     && (melee == null || melee.result().isDone())
+                    && (container == null || container.result().isDone())
                     && !firearmEligible
                     || !listener.owns(entry.getKey())) continue;
             long generation = entry.getKey().generation();
@@ -222,17 +225,31 @@ final class CompanionActors {
             var selfCare = selected.getKey().selfCareRequest;
             var melee = selected.getKey().meleeRequest;
             var firearm = selected.getKey().firearmRequest;
-            if (firearmEligible(lease, firearm, now)) {
-                try {
-                    firearm.result().complete(handleFirearm(listener, selected.getKey(), lease, factory,
-                            firearm.request(), now));
-                } finally {
-                    try {
-                        endReloadPresentation(factory, lease, firearm.request());
-                    } finally {
-                        lease.firearmTiming.clear();
-                    }
+            var container = selected.getKey().containerRequest;
+            if (container != null && !container.result().isDone()) {
+                var session = selected.getKey();
+                var request = container.request();
+                var actor = session.actor;
+                if (!listener.owns(session) || session.actorControl != Wire.ActorControl.ALIFE
+                        || actor.status() != Wire.ActorStatus.ACTIVE || !lease.baseline.equals(actor.baseline())
+                        || request.actorId() != lease.baseline.onlineId()) {
+                    container.result().complete(CompanionContainerActions.result(request,
+                            ContainerActionWire.Status.REJECTED, 0));
+                } else {
+                    var result = lease.containerActions.execute(request, () -> {
+                        var player = factory.companionPlayer(lease.key, request.actorId());
+                        return player != null && !lease.selfCare.running() && lease.firearmTiming.request() == null
+                                && factory.companionActionStationary(lease.key, request.actorId(), player.getID())
+                                ? CompanionContainerActions.apply(request, player, lease.lastNearbyWorld,
+                                        lease.streamed, nearbyWorld)
+                                : CompanionContainerActions.result(request, ContainerActionWire.Status.REJECTED, 0);
+                    });
+                    lease.nextNearbyWorldAt = 0;
+                    container.result().complete(result);
                 }
+            } else if (firearm != null && !firearm.result().isDone()) {
+                firearm.result().complete(handleFirearm(listener, selected.getKey(), lease, factory,
+                        firearm.request(), now));
             } else if (melee != null && !melee.result().isDone()) {
                 var session = selected.getKey();
                 var request = melee.request();
@@ -278,6 +295,11 @@ final class CompanionActors {
                     var grants = lease.zombies.exchange(request, player, lease.streamed, System.nanoTime());
                     var snapshot = zombies.observe() ? CompanionObservations.capture(player,
                             factory.companionGait(lease.key, request.actorId()), lease.streamed, grants) : null;
+                    if (lease.aimTarget != null && zombies.observe() && (snapshot == null || !snapshot.alive()
+                            || snapshot.asleep() || snapshot.onFloor() || snapshot.contacts().stream().noneMatch(contact ->
+                            contact.kind() == ObservationWire.Kind.SERVER_ZOMBIE
+                            && contact.id() == lease.aimTarget.targetId()
+                            && contact.instance() == lease.aimTarget.targetInstance()))) clearAim(factory, lease);
                     var needs = snapshot != null && snapshot.alive() && !needsDisabled
                             ? lease.needs.poll(now) : null;
                     SelfCareWire.View selfCareView = needs != null && snapshot != null && snapshot.alive() && player != null
@@ -291,8 +313,19 @@ final class CompanionActors {
                     }
                     var firearmEquipment = snapshot != null && snapshot.alive() && player != null
                             ? firearmEquipment(player) : null;
+                    var equipCandidate = snapshot != null && snapshot.alive() && snapshot.complete() && player != null
+                            ? equipCandidate(player) : null;
+                    NearbyWorldWire.View nearby = null;
+                    if (snapshot != null && snapshot.alive() && player != null
+                            && (lease.nextNearbyWorldAt == 0 || now - lease.nextNearbyWorldAt >= 0)) {
+                        nearby = nearbyWorld.capture(player, lease.streamed);
+                        lease.lastNearbyWorld = nearby;
+                        lease.nextNearbyWorldAt = now + TimeUnit.SECONDS.toNanos(1);
+                    } else if (snapshot == null || !snapshot.alive()) {
+                        lease.lastNearbyWorld = null;
+                    }
                     zombies.result().complete(new ObservationWire.Exchange(
-                            grants, snapshot, needs, selfCareView, meleeEquipment, firearmEquipment));
+                            grants, snapshot, needs, selfCareView, meleeEquipment, firearmEquipment, equipCandidate, nearby));
                 } catch (Exception | LinkageError error) {
                     zombies.result().completeExceptionally(error);
                 }
@@ -430,96 +463,29 @@ final class CompanionActors {
         return false;
     }
 
-    private static boolean firearmEligible(Lease lease, CompanionListener.FirearmWork firearm, long now) {
-        if (firearm == null || firearm.result().isDone()) {
-            lease.firearmTiming.clear();
-            return false;
-        }
-        if (firearm.request().kind() != FirearmWire.Kind.RELOAD) {
-            lease.firearmTiming.clear();
-            return true;
-        }
-        return lease.firearmTiming.ready(firearm.request(), now);
+    private static void clearAim(ServerHumanFactory factory, Lease lease) {
+        lease.aimTarget = null;
+        factory.clearCompanionAim(lease.key, lease.baseline.onlineId());
     }
 
-    private void reconcileReloadPresentation(CompanionListener listener, CompanionListener.Session session,
-            Lease lease, ServerHumanFactory factory) {
-        var work = session.firearmRequest;
-        FirearmWire.Request request = work != null && !work.result().isDone()
-                && work.request().kind() == FirearmWire.Kind.RELOAD ? work.request() : null;
-        if (lease.presentedReload != null && lease.presentedReload != request) {
-            endReloadPresentation(factory, lease, lease.presentedReload);
-        }
-        if (lease.suppressedReload != null && lease.suppressedReload != request) {
-            lease.suppressedReload = null;
-        }
-        if (request == null || lease.suppressedReload == request) return;
-        boolean eligible;
-        try {
-            eligible = reloadPresentationEligible(listener, session, lease, factory, work);
-        } catch (RuntimeException | LinkageError failure) {
-            if (lease.presentedReload == request) endReloadPresentation(factory, lease, request);
-            lease.suppressedReload = request;
-            logReloadPresentationFailure(lease, failure);
-            return;
-        }
-        if (lease.presentedReload == request) {
-            if (!eligible) {
-                endReloadPresentation(factory, lease, request);
-                lease.suppressedReload = request;
-            }
-            return;
-        }
-        if (!eligible) return;
-        try {
-            factory.presentCompanionReload(lease.key, request.actorId(), true);
-            lease.presentedReload = request;
-        } catch (RuntimeException | LinkageError failure) {
-            lease.suppressedReload = request;
-            logReloadPresentationFailure(lease, failure);
+    private static void expireReload(ServerHumanFactory factory, Lease lease, long now) {
+        if (lease.firearmTiming.expired(now)) {
+            var request = lease.firearmTiming.request();
+            lease.firearm.execute(request, () -> FirearmWire.Status.REJECTED);
+            endReload(factory, lease);
         }
     }
 
-    private boolean reloadPresentationEligible(CompanionListener listener, CompanionListener.Session session,
-            Lease lease, ServerHumanFactory factory, CompanionListener.FirearmWork work) {
-        if (work == null || work.result().isDone()) return false;
-        FirearmWire.Request request = work.request();
-        Wire.ActorBaseline activeBaseline = session.actor.baseline();
-        if (request.kind() != FirearmWire.Kind.RELOAD
-                || !listener.owns(session) || leases.get(session) != lease
-                || session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
-                || !session.worldBootstrapped || session.actor.status() != Wire.ActorStatus.ACTIVE
-                || activeBaseline == null || !activeBaseline.equals(lease.baseline)
-                || request.actorId() != lease.baseline.onlineId()
-                || !lease.firearm.isNew(request)
-                || (session.selfCareRequest != null && !session.selfCareRequest.result().isDone())
-                || lease.selfCare.running() || !lease.streamed.contains(lease.center)
-                || !factory.hasCompanion(lease.key, request.actorId())) {
-            return false;
-        }
-        IsoPlayer player = factory.companionPlayer(lease.key, request.actorId());
-        return player != null && player.getOnlineID() == request.actorId()
-                && player.getID() == request.actorInstance()
-                && !player.isDead() && !player.isAsleep() && !player.isOnFloor()
-                && player.getCurrentSquare() != null
-                && factory.companionReloadStationary(lease.key, request.actorId(), request.actorInstance())
-                && player.getPrimaryHandItem() instanceof HandWeapon weapon
-                && weapon.isRanged() && weapon.getID() == request.weaponId()
-                && player.getInventory().getItemWithID(request.weaponId()) == weapon
-                && CompanionFirearmReload.canInsert(player, weapon, request.weaponId(), request.reloadMagazineId());
-    }
-
-    private static void endReloadPresentation(ServerHumanFactory factory, Lease lease,
-            FirearmWire.Request request) {
-        if (request == null || lease.presentedReload != request) return;
+    private static void endReload(ServerHumanFactory factory, Lease lease) {
+        lease.firearmTiming.clear();
+        var request = lease.presentedReload;
         lease.presentedReload = null;
-        if (lease.suppressedReload == request) lease.suppressedReload = null;
+        if (request == null) return;
         try {
-            if (request.actorId() != lease.baseline.onlineId()
-                    || !factory.hasCompanion(lease.key, request.actorId())) return;
             IsoPlayer player = factory.companionPlayer(lease.key, request.actorId());
-            if (player == null || player.getID() != request.actorInstance()) return;
-            factory.presentCompanionReload(lease.key, request.actorId(), false);
+            if (player != null && player.getID() == request.actorInstance()) {
+                factory.presentCompanionReload(lease.key, request.actorId(), false);
+            }
         } catch (RuntimeException | LinkageError failure) {
             logReloadPresentationFailure(lease, failure);
         }
@@ -542,45 +508,98 @@ final class CompanionActors {
                     || lease.baseline.onlineId() != request.actorId()) {
                 return new FirearmWire.Result(request.operation(), FirearmWire.Status.REJECTED);
             }
-            return lease.firearm.execute(request,
-                    () -> validateFirearmPlayer(session, lease, factory, request, now));
+            if (request.kind() == FirearmWire.Kind.CANCEL_RELOAD) {
+                var reload = request.withKind(FirearmWire.Kind.RELOAD);
+                if (reload.equals(lease.firearmTiming.request())) {
+                    var result = lease.firearm.execute(reload, () -> FirearmWire.Status.CANCELLED);
+                    endReload(factory, lease);
+                    return result;
+                }
+                return lease.firearm.isNew(reload)
+                        ? new FirearmWire.Result(request.operation(), FirearmWire.Status.REJECTED)
+                        : lease.firearm.execute(reload, () -> FirearmWire.Status.REJECTED);
+            }
+            if (!lease.firearm.isNew(request)) {
+                return lease.firearm.execute(request, () -> FirearmWire.Status.REJECTED);
+            }
+            var activeReload = lease.firearmTiming.request();
+            if (activeReload != null && !request.equals(activeReload)) {
+                return new FirearmWire.Result(request.operation(), FirearmWire.Status.REJECTED);
+            }
+            if (request.kind() == FirearmWire.Kind.RELOAD) {
+                return pollReload(session, lease, factory, request, now);
+            }
+            if (request.kind() == FirearmWire.Kind.EQUIP) {
+                return lease.firearm.execute(request, () -> equip(session, lease, factory, request));
+            }
+            return lease.firearm.execute(request, () -> aimOrFire(session, lease, factory, request, now));
         } catch (RuntimeException | LinkageError failure) {
             return new FirearmWire.Result(request.operation(), FirearmWire.Status.REJECTED);
         }
     }
 
-    private FirearmWire.Status validateFirearmPlayer(CompanionListener.Session session, Lease lease,
+    private static boolean firearmAvailable(CompanionListener.Session session, Lease lease) {
+        return (session.selfCareRequest == null || session.selfCareRequest.result().isDone())
+                && !lease.selfCare.running() && lease.streamed.contains(lease.center);
+    }
+
+    private static FirearmWire.Status equip(CompanionListener.Session session, Lease lease,
+            ServerHumanFactory factory, FirearmWire.Request request) {
+        if (!firearmAvailable(session, lease) || !factory.equipCompanionWeapon(lease.key, request.actorId(),
+                request.actorInstance(), request.weaponId())) return FirearmWire.Status.REJECTED;
+        lease.aimTarget = null;
+        return FirearmWire.Status.RESOLVED;
+    }
+
+    private FirearmWire.Status aimOrFire(CompanionListener.Session session, Lease lease,
             ServerHumanFactory factory, FirearmWire.Request request, long now) {
-        if ((session.selfCareRequest != null && !session.selfCareRequest.result().isDone())
-                || lease.selfCare.running() || !lease.streamed.contains(lease.center)
-                || !factory.hasCompanion(lease.key, request.actorId())) {
-            return FirearmWire.Status.REJECTED;
-        }
-        if (request.kind() == FirearmWire.Kind.AIM) {
-            return factory.firearmCompanion(lease.key, request, now);
-        }
-        if (request.kind() == FirearmWire.Kind.FIRE) {
-            return factory.firearmCompanion(lease.key, request, now, lease::allowFireAttempt);
-        }
-        IsoPlayer player = factory.companionPlayer(lease.key, request.actorId());
-        if (player == null || player.getID() != request.actorInstance()
-                || player.isDead() || player.isAsleep() || player.isOnFloor()
-                || player.getCurrentSquare() == null
-                || !(player.getPrimaryHandItem() instanceof HandWeapon weapon)
-                || !weapon.isRanged() || weapon.getID() != request.weaponId()
-                || player.getInventory().getItemWithID(weapon.getID()) != weapon) {
-            return FirearmWire.Status.REJECTED;
-        }
-        if (request.kind() == FirearmWire.Kind.RELOAD) {
-            if (!factory.companionReloadStationary(lease.key, request.actorId(), request.actorInstance())
-                    || !CompanionFirearmReload.insert(player, weapon, request.weaponId(),
-                            request.reloadMagazineId())) {
-                return FirearmWire.Status.REJECTED;
+        var status = firearmAvailable(session, lease)
+                ? factory.firearmCompanion(lease.key, request, now, lease::allowFireAttempt)
+                : FirearmWire.Status.REJECTED;
+        switch (status) {
+            case RESOLVED, HIT, MISS -> {
+                lease.aimTarget = request;
+                lease.aimExpiresAt = now + TimeUnit.MILLISECONDS.toNanos(ObservationWire.MAX_AGE_MS);
             }
-            factory.publishCompanionEquipment(lease.key, request.actorId());
-            return FirearmWire.Status.RESOLVED;
+            default -> clearAim(factory, lease);
         }
-        return FirearmWire.Status.UNSUPPORTED;
+        return status;
+    }
+
+    private FirearmWire.Result pollReload(CompanionListener.Session session, Lease lease,
+            ServerHumanFactory factory, FirearmWire.Request request, long now) {
+        IsoPlayer player = factory.companionPlayer(lease.key, request.actorId());
+        if (!firearmAvailable(session, lease) || player == null || player.getID() != request.actorInstance()
+                || !factory.companionActionStationary(lease.key, request.actorId(), request.actorInstance())
+                || !(player.getPrimaryHandItem() instanceof HandWeapon weapon)
+                || !CompanionFirearmReload.canInsert(player, weapon, request.weaponId(), request.reloadMagazineId())) {
+            endReload(factory, lease);
+            return lease.firearm.execute(request, () -> FirearmWire.Status.REJECTED);
+        }
+        if (lease.firearmTiming.request() == null) {
+            clearAim(factory, lease);
+            lease.firearmTiming.begin(request, now);
+            try {
+                lease.presentedReload = request;
+                factory.presentCompanionReload(lease.key, request.actorId(), true);
+            } catch (RuntimeException | LinkageError failure) {
+                logReloadPresentationFailure(lease, failure);
+            }
+        }
+        if (!lease.firearmTiming.ready(now)) {
+            return new FirearmWire.Result(request.operation(), FirearmWire.Status.PENDING);
+        }
+        try {
+            return lease.firearm.execute(request, () -> {
+                if (!CompanionFirearmReload.insert(player, weapon, request.weaponId(), request.reloadMagazineId())) {
+                    return FirearmWire.Status.REJECTED;
+                }
+                factory.publishCompanionEquipment(lease.key, request.actorId());
+                return FirearmWire.Status.RESOLVED;
+            });
+        } finally {
+            endReload(factory, lease);
+        }
     }
 
     private static void activate(CompanionListener.Session session, Lease lease) {
@@ -902,6 +921,7 @@ final class CompanionActors {
         if (owner != null && ServerHumanFactory.ready() && owner == ServerHumanFactory.getInstance()) {
             leases.forEach((session, lease) -> {
                 try {
+                    endReload(owner, lease);
                     owner.removeCompanion(lease.key, lease.baseline.onlineId());
                     log("RELEASED", session, lease.baseline);
                 } catch (RuntimeException | LinkageError failure) {
@@ -911,6 +931,7 @@ final class CompanionActors {
         }
         leases.clear();
         clearNeedsSubsystem();
+        nearbyWorld.clear();
     }
 
     private IsoGridSquare findSquare(int x, int y, int z) {
@@ -931,6 +952,20 @@ final class CompanionActors {
     private static void keepLoaded(int x, int y, int width) {
         // One native server cell ahead of postupdate; no client-specified area or world reference crosses the wire.
         ServerMap.instance.characterIn(x / 8, y / 8, width);
+    }
+
+    private static ObservationWire.EquipCandidate equipCandidate(IsoPlayer player) {
+        if (player.getPrimaryHandItem() instanceof HandWeapon current && current.isRanged()) return null;
+        var inventory = player.getInventory();
+        var items = inventory.getItems();
+        for (int index = 0; index < Math.min(items.size(), EQUIP_SCAN_LIMIT); index++) {
+            if (items.get(index) instanceof HandWeapon weapon && weapon.isRanged() && weapon.getID() > 0
+                    && weapon.getContainer() == inventory && weapon.getCondition() > 0 && !weapon.isJammed()
+                    && weapon.usesExternalMagazine() && weapon.isRoundChambered()) {
+                return new ObservationWire.EquipCandidate(player.getID(), weapon.getID());
+            }
+        }
+        return null;
     }
 
     private static ObservationWire.FirearmEquipment firearmEquipment(IsoPlayer player) {

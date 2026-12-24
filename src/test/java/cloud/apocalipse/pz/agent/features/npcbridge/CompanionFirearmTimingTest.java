@@ -1,69 +1,36 @@
 package cloud.apocalipse.pz.agent.features.npcbridge;
 
 import cloud.apocalipse.pz.companion.FirearmWire;
-import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class CompanionFirearmTimingTest {
-    private static FirearmWire.Request reload(long operation) {
-        return new FirearmWire.Request(operation, (short) 1, 2, 3,
+    private static FirearmWire.Request reload() {
+        return new FirearmWire.Request(1, (short) 1, 2, 3,
                 FirearmWire.Kind.RELOAD, (short) -1, 4);
     }
 
     @Test
-    void reloadStaysPendingUntilDeadlineThenFencesOneCommit() {
+    void reloadHasACommitWindowAndThenExpires() {
         var timing = new CompanionFirearmTiming();
-        var history = new CompanionFirearmHistory();
-        var request = reload(1);
-        var work = new CompanionListener.FirearmWork(request);
-        var commits = new AtomicInteger();
-
-        ownerTick(work, timing, history, 100, commits);
-        ownerTick(work, timing, history, 100 + CompanionFirearmTiming.RELOAD_NANOS - 1, commits);
-        assertFalse(work.result().isDone());
-        assertEquals(0, commits.get());
-
-        ownerTick(work, timing, history, 100 + CompanionFirearmTiming.RELOAD_NANOS, commits);
-        assertEquals(new FirearmWire.Result(1, FirearmWire.Status.RESOLVED), work.result().join());
-        assertEquals(1, commits.get());
-        ownerTick(work, timing, history, 100 + 2 * CompanionFirearmTiming.RELOAD_NANOS, commits);
-        assertEquals(1, commits.get());
+        var request = reload();
+        timing.begin(request, 100);
+        assertEquals(reload(), timing.request(), "A separately decoded repeat identifies the same reload");
+        assertFalse(timing.ready(100 + CompanionFirearmTiming.RELOAD_NANOS - 1));
+        assertTrue(timing.ready(100 + CompanionFirearmTiming.RELOAD_NANOS));
+        assertFalse(timing.expired(100 + CompanionFirearmTiming.EXPIRY_NANOS - 1));
+        assertTrue(timing.expired(100 + CompanionFirearmTiming.EXPIRY_NANOS));
+        assertFalse(timing.ready(100 + CompanionFirearmTiming.EXPIRY_NANOS));
     }
 
     @Test
-    void recreatedRequestAndClearedClockMustWaitAgain() {
+    void cancellingClearsThePendingRequestAndItsDeadline() {
         var timing = new CompanionFirearmTiming();
-        var original = reload(1);
-        var recreated = reload(1);
-        assertEquals(original, recreated);
-        assertNotSame(original, recreated);
-
-        assertFalse(timing.ready(original, 50));
-        assertFalse(timing.ready(recreated, 50 + CompanionFirearmTiming.RELOAD_NANOS));
-        assertTrue(timing.ready(recreated, 50 + 2 * CompanionFirearmTiming.RELOAD_NANOS));
-
+        timing.begin(reload(), 50);
         timing.clear();
-        assertFalse(timing.ready(recreated, 50 + 2 * CompanionFirearmTiming.RELOAD_NANOS + 1));
-        assertTrue(timing.ready(new FirearmWire.Request(2, (short) 1, 2, 3,
-                FirearmWire.Kind.AIM, (short) 4, 5), 51));
-    }
-
-    private static void ownerTick(CompanionListener.FirearmWork work, CompanionFirearmTiming timing,
-            CompanionFirearmHistory history, long now, AtomicInteger commits) {
-        if (work.result().isDone()) {
-            timing.clear();
-            return;
-        }
-        if (work.request().kind() == FirearmWire.Kind.RELOAD && !timing.ready(work.request(), now)) return;
-        try {
-            work.result().complete(history.execute(work.request(), () -> {
-                commits.incrementAndGet();
-                return FirearmWire.Status.RESOLVED;
-            }));
-        } finally {
-            timing.clear();
-        }
+        assertNull(timing.request());
+        assertFalse(timing.ready(50 + CompanionFirearmTiming.RELOAD_NANOS));
+        assertFalse(timing.expired(50 + CompanionFirearmTiming.EXPIRY_NANOS));
     }
 }

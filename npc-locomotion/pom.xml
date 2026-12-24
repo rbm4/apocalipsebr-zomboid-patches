@@ -13,7 +13,7 @@
     <build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><version>3.16.0</version></plugin></plugins></build>
     <profiles>
         <profile><id>original-game-windows</id><activation><os><family>Windows</family></os></activation>
-            <properties><pz.game.jar>C:/Users/x316739/git/fep-npc-engine-jar/projectzomboid.jar</pz.game.jar></properties></profile>
+            <properties><pz.game.jar>Z:/SteamLibrary/steamapps/common/ProjectZomboid/projectzomboid.jar</pz.game.jar></properties></profile>
         <profile><id>original-game-linux</id><activation><os><name>Linux</name></os></activation>
             <properties><pz.game.jar>/opt/pzserver/java/projectzomboid.jar</pz.game.jar></properties></profile>
     </profiles>

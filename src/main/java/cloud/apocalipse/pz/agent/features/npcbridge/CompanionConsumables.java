@@ -142,7 +142,7 @@ final class CompanionConsumables {
         return amount * fraction > MAX_WATER_SERVING_LITERS ? Math.nextDown(fraction) : fraction;
     }
 
-    private static Kind classify(InventoryItem item) {
+    static Kind classify(InventoryItem item) {
         String fullType = item.getFullType();
         if ("Base.Bandage".equals(fullType) || "Base.RippedSheets".equals(fullType)) {
             return !item.isInfected() && item.isDisappearOnUse() && item.getCurrentUses() == 1

@@ -113,14 +113,18 @@ final class CompanionObservations {
     }
 
     private static boolean visible(IsoPlayer actor, IsoGameCharacter body, Set<Wire.ChunkPosition> streamed) {
+        return visibleSquare(actor, body.getXi(), body.getYi(), streamed);
+    }
+
+    static boolean visibleSquare(IsoPlayer actor, int targetX, int targetY, Set<Wire.ChunkPosition> streamed) {
         int x = actor.getXi(), y = actor.getYi(), z = actor.getZi();
-        int dx = body.getXi() - x, dy = body.getYi() - y;
+        int dx = targetX - x, dy = targetY - y;
         int steps = Math.max(Math.abs(dx), Math.abs(dy));
         for (int i = 1; i <= steps; i++) {
             int sx = x + Math.round((float) dx * i / steps), sy = y + Math.round((float) dy * i / steps);
             if (!streamed.contains(Wire.ChunkPosition.at(sx, sy)) || actor.getCell().getGridSquare(sx, sy, z) == null) return false;
         }
-        var result = LosUtil.lineClear(actor.getCell(), x, y, z, body.getXi(), body.getYi(), z, false);
+        var result = LosUtil.lineClear(actor.getCell(), x, y, z, targetX, targetY, z, false);
         return result == LosUtil.TestResults.Clear || result == LosUtil.TestResults.ClearThroughOpenDoor
                 || result == LosUtil.TestResults.ClearThroughWindow;
     }

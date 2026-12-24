@@ -31,7 +31,14 @@ class FirearmWireTest {
         assertEquals(FirearmWire.REQUEST_BYTES, reload.length);
         assertEquals(RELOAD, FirearmWire.Request.read(stream(reload)));
         assertEquals(92, RELOAD.reloadMagazineId());
+        var cancel = RELOAD.withKind(FirearmWire.Kind.CANCEL_RELOAD);
+        assertEquals(cancel, FirearmWire.Request.read(stream(requestBytes(cancel))));
+        assertEquals(92, cancel.reloadMagazineId());
         assertEquals(0, AIM.reloadMagazineId());
+        var equip = new FirearmWire.Request(10, (short) 768, 42, 91,
+                FirearmWire.Kind.EQUIP, (short) -1, 0);
+        assertEquals(equip, FirearmWire.Request.read(stream(requestBytes(equip))));
+        assertThrows(IOException.class, () -> requestBytes(AIM.withKind(FirearmWire.Kind.EQUIP)));
 
         for (FirearmWire.Status status : FirearmWire.Status.values()) {
             var result = new FirearmWire.Result(7, status);
@@ -70,13 +77,13 @@ class FirearmWireTest {
         assertThrows(IOException.class, () -> FirearmWire.Request.read(stream(badTarget)));
 
         byte[] badKind = requestBytes(AIM);
-        badKind[18] = (byte) 3;
+        badKind[18] = (byte) FirearmWire.Kind.values().length;
         assertThrows(IOException.class, () -> FirearmWire.Request.read(stream(badKind)));
         assertThrows(IOException.class, () -> FirearmWire.Request.read(stream(Arrays.copyOf(requestBytes(AIM),
                 FirearmWire.REQUEST_BYTES + 1))));
 
         byte[] badStatus = resultBytes(new FirearmWire.Result(7, FirearmWire.Status.REJECTED));
-        badStatus[8] = (byte) 6;
+        badStatus[8] = (byte) FirearmWire.Status.values().length;
         assertThrows(IOException.class, () -> FirearmWire.Result.read(stream(badStatus)));
         assertThrows(IOException.class, () -> FirearmWire.Result.read(stream(Arrays.copyOf(badStatus,
                 FirearmWire.RESULT_BYTES + 1))));

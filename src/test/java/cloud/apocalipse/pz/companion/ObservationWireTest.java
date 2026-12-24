@@ -22,11 +22,11 @@ class ObservationWireTest {
     private static final ZombieWire.Result NO_GRANTS = new ZombieWire.Result((short) 768, List.of());
     private static final int SNAPSHOT_FLAGS_OFFSET = 2 + 6 * Float.BYTES;
 
-    @Test void checksV8GoldenReplyAndLeaseFraming() throws IOException {
+    @Test void checksV11GoldenReplyAndLeaseFraming() throws IOException {
         var contact = new ObservationWire.Contact(ObservationWire.Kind.CLIENT_ZOMBIE, (short) 42, 9, 104, 100, 0);
         var result = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of(contact)));
         byte[] payload = encode(result);
-        assertEquals("080142c8000042c80000000000003f4000003f0000003f0000005102010102002a0000000942d0000042c8000000000000000000000000000000030000",
+        assertEquals("0b0142c8000042c80000000000003f4000003f0000003f0000005102010102002a0000000942d0000042c80000000000000000000000000000000000030000",
                 HexFormat.of().formatHex(payload));
         var bytes = new ByteArrayOutputStream();
         Wire.send(new DataOutputStream(bytes), Wire.Kind.OBSERVE_RESULT, 7, 42, payload);
@@ -46,7 +46,7 @@ class ObservationWireTest {
         var exchange = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), null, null, equipment);
         byte[] payload = encode(exchange);
         assertEquals(exchange, ObservationWire.Exchange.read(input(payload)));
-        ByteBuffer.wrap(payload).putInt(payload.length - Short.BYTES - 2 * Byte.BYTES - Integer.BYTES, 0);
+        ByteBuffer.wrap(payload).putInt(payload.length - Short.BYTES - 4 * Byte.BYTES - Integer.BYTES, 0);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(payload)));
         assertThrows(IOException.class, () -> encode(new ObservationWire.Exchange(NO_GRANTS, null, null, null, equipment)));
         assertThrows(IOException.class, () -> encode(new ObservationWire.Exchange(
@@ -87,18 +87,46 @@ class ObservationWireTest {
                 NO_GRANTS, null, null, null, null, equipment)), "equipment requires a live snapshot");
 
         byte[] malformedWeapon = payload.clone();
-        int zombieResultBytes = Short.BYTES + Byte.BYTES;
-        int weaponLengthOffset = malformedWeapon.length - zombieResultBytes
+        int trailingBytes = Short.BYTES + 3 * Byte.BYTES;
+        int weaponLengthOffset = malformedWeapon.length - trailingBytes
                 - 2 * Short.BYTES - 3 - magazineBytes.length;
         ByteBuffer.wrap(malformedWeapon).putShort(weaponLengthOffset, (short) 4097);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(malformedWeapon)),
                 "oversized weapon length must be rejected before allocation");
 
         byte[] malformedMagazine = payload.clone();
-        int magazineLengthOffset = malformedMagazine.length - zombieResultBytes - Short.BYTES - magazineBytes.length;
+        int magazineLengthOffset = malformedMagazine.length - trailingBytes - Short.BYTES - magazineBytes.length;
         ByteBuffer.wrap(malformedMagazine).putShort(magazineLengthOffset, (short) 4097);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(malformedMagazine)),
                 "oversized magazine length must be rejected before allocation");
+    }
+
+    @Test void roundTripsAnOwnedWeaponCandidateWithoutEquippingIt() throws IOException {
+        var candidate = new ObservationWire.EquipCandidate(23, 91);
+        var exchange = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), null, null, null, null,
+                candidate);
+        var decoded = ObservationWire.Exchange.read(input(encode(exchange)));
+        assertEquals(candidate, decoded.equipCandidate());
+        assertNull(decoded.firearmEquipment());
+        assertNull(decoded.meleeEquipment());
+        assertThrows(IOException.class, () -> encode(new ObservationWire.Exchange(
+                NO_GRANTS, snapshot(false, List.of()), null, null, null, null, candidate)));
+    }
+
+    @Test void preservesRoomAndContainerIdentityAndDistinguishesUnexploredInventory() throws IOException {
+        long roomId = 9_007_199_254_740_993L;
+        var room = new NearbyWorldWire.Room(roomId, 4, 99, 99, 103, 103, 0, "kitchen");
+        var explored = new NearbyWorldWire.Container(1, 7, roomId, 101, 101, 0, "counter",
+                true, 1, List.of(new NearbyWorldWire.Item(14, "Base.Bandage", 1, 1, NearbyWorldWire.Use.BANDAGE)));
+        var closed = new NearbyWorldWire.Container(2, 8, roomId, 100, 101, 0, "crate", false, 0, List.of());
+        var world = new NearbyWorldWire.View(true, List.of(room), List.of(explored, closed));
+        var result = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), null, null, null, null, null, world);
+        var decoded = ObservationWire.Exchange.read(input(encode(result))).nearbyWorld();
+        assertEquals(world, decoded);
+        assertTrue(decoded.containers().getFirst().contentsComplete());
+        assertFalse(decoded.containers().getLast().contentsComplete());
+        assertThrows(IOException.class, () -> encode(new ObservationWire.Exchange(
+                NO_GRANTS, null, null, null, null, null, null, world)));
     }
 
     @Test void verifiesFacingAndTargetingAndRejectsLegacyVersions() throws IOException {
@@ -112,7 +140,7 @@ class ObservationWireTest {
         byte[] invalid = encode(result);
         java.nio.ByteBuffer.wrap(invalid).putFloat(22, Float.NaN);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(invalid)));
-        for (int version = 0; version < 8; version++) {
+        for (int version = 0; version < 11; version++) {
             byte[] old = encode(result);
             old[0] = (byte) version;
             assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(old)));
@@ -134,7 +162,7 @@ class ObservationWireTest {
         ObservationWire.Needs needs = new ObservationWire.Needs(0, 100, 0, 100);
         ObservationWire.Exchange exchange = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), needs);
         byte[] payload = encode(exchange);
-        assertEquals(8, Byte.toUnsignedInt(payload[0]));
+        assertEquals(11, Byte.toUnsignedInt(payload[0]));
         assertEquals(exchange, ObservationWire.Exchange.read(input(payload)));
     }
 
@@ -189,7 +217,7 @@ class ObservationWireTest {
     void testRejectsInvalidNeedsWhenReading() throws IOException {
         ObservationWire.Needs needs = new ObservationWire.Needs(0, 100, 0, 100);
         byte[] payload = encode(new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), needs));
-        ByteBuffer.wrap(payload).putFloat(payload.length - Short.BYTES - 4 * Byte.BYTES - Float.BYTES, Float.NaN);
+        ByteBuffer.wrap(payload).putFloat(payload.length - Short.BYTES - 6 * Byte.BYTES - Float.BYTES, Float.NaN);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(payload)));
     }
 
@@ -209,7 +237,7 @@ class ObservationWireTest {
             assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(bytes)));
         }
         byte[] malformedNeeds = encode(new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of())));
-        malformedNeeds[malformedNeeds.length - 6] = 2;
+        malformedNeeds[malformedNeeds.length - 9] = 2;
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(malformedNeeds)));
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(new byte[]{6})));
     }
@@ -252,11 +280,13 @@ class ObservationWireTest {
     private static byte[] selfCareWithoutSnapshot(SelfCareWire.View view) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(bytes);
-        out.writeByte(8);
+        out.writeByte(11);
         out.writeByte(0);
         out.writeByte(0);
         out.writeByte(1);
         view.write(out);
+        out.writeByte(0);
+        out.writeByte(0);
         out.writeByte(0);
         out.writeByte(0);
         NO_GRANTS.write(out);
@@ -266,10 +296,12 @@ class ObservationWireTest {
     private static byte[] needsWithoutSnapshot() throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         var out = new DataOutputStream(bytes);
-        out.writeByte(8);
+        out.writeByte(11);
         out.writeByte(0);
         out.writeByte(1);
         writeNeeds(out, new ObservationWire.Needs(0, 0, 0, 0));
+        out.writeByte(0);
+        out.writeByte(0);
         out.writeByte(0);
         out.writeByte(0);
         out.writeByte(0);

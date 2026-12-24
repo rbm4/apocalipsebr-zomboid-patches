@@ -398,13 +398,21 @@ public final class ServerHumanFactory {
         return hasCompanion(key, onlineId) ? humans.get(key).player : null;
     }
 
-    public synchronized boolean companionReloadStationary(String key, short onlineId, int actorInstance) {
+    public synchronized boolean companionActionStationary(String key, short onlineId, int actorInstance) {
         if (!hasCompanion(key, onlineId)) return false;
         var human = humans.get(key);
         var player = human.player;
         return player.getID() == actorInstance && !player.isDead() && !player.isAsleep()
                 && !player.isOnFloor() && player.getCurrentSquare() != null
                 && !human.state.snapshot().dead() && human.movement.stationary();
+    }
+
+    public synchronized boolean equipCompanionWeapon(String key, short onlineId, int actorInstance, int weaponId) {
+        if (!companionActionStationary(key, onlineId, actorInstance)) return false;
+        var human = humans.get(key);
+        if (!human.inventory.equipOwnedWeapon(weaponId)) return false;
+        ServerHumanTransport.aim(human, false);
+        return true;
     }
 
     public synchronized void publishCompanionEquipment(String key, short onlineId) {
@@ -446,8 +454,9 @@ public final class ServerHumanFactory {
         return true;
     }
 
-    public synchronized FirearmWire.Status firearmCompanion(String key, FirearmWire.Request request, long now) {
-        return firearmCompanion(key, request, now, ignored -> true);
+    public synchronized void clearCompanionAim(String key, short actorId) {
+        requireOwner();
+        if (hasCompanion(key, actorId)) ServerHumanTransport.aim(humans.get(key), false);
     }
 
     public synchronized FirearmWire.Status firearmCompanion(String key, FirearmWire.Request request, long now,
@@ -503,6 +512,7 @@ public final class ServerHumanFactory {
         if (!weapon.isRoundChambered()) return FirearmWire.Status.EMPTY;
         if (weapon.isJammed() || !fireAttemptAllowed.test(now)) return FirearmWire.Status.REJECTED;
         if (!human.inventory.spendRound(request.weaponId())) return FirearmWire.Status.REJECTED;
+        ServerHumanTransport.aim(human, true);
         actor.setUseHandWeapon(weapon);
         var outcome = ServerHumanCombatNetwork.resolveOwnedAttack(human, weapon, target, target.isOnFloor(),
                 request.operation(), 1, now,

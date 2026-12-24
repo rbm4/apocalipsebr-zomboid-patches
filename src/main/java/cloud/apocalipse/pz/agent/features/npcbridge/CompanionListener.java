@@ -6,6 +6,7 @@ import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.ModWire;
 import cloud.apocalipse.pz.companion.MeleeWire;
 import cloud.apocalipse.pz.companion.FirearmWire;
+import cloud.apocalipse.pz.companion.ContainerActionWire;
 import cloud.apocalipse.pz.companion.SelfCareWire;
 import cloud.apocalipse.pz.companion.ZombieWire;
 import java.io.BufferedOutputStream;
@@ -95,6 +96,7 @@ final class CompanionListener implements AutoCloseable {
         volatile SelfCareWork selfCareRequest;
         volatile MeleeWork meleeRequest;
         volatile FirearmWork firearmRequest;
+        volatile ContainerWork containerRequest;
         final CompanionActionHistory actions = new CompanionActionHistory();
 
         Session(long generation, String keyId) {
@@ -131,6 +133,10 @@ final class CompanionListener implements AutoCloseable {
 
     record FirearmWork(FirearmWire.Request request, CompletableFuture<FirearmWire.Result> result) {
         FirearmWork(FirearmWire.Request request) { this(request, new CompletableFuture<>()); }
+    }
+
+    record ContainerWork(ContainerActionWire.Request request, CompletableFuture<ContainerActionWire.Result> result) {
+        ContainerWork(ContainerActionWire.Request request) { this(request, new CompletableFuture<>()); }
     }
 
     java.util.Collection<Session> sessions() { return active.values(); }
@@ -227,6 +233,7 @@ final class CompanionListener implements AutoCloseable {
                     case ACTOR_SELF_CARE -> SelfCareWire.REQUEST_BYTES;
                     case ACTOR_MELEE -> MeleeWire.REQUEST_BYTES;
                     case ACTOR_FIREARM -> FirearmWire.REQUEST_BYTES;
+                    case ACTOR_CONTAINER -> ContainerActionWire.REQUEST_BYTES;
                     case ZOMBIE_EXCHANGE, OBSERVE_EXCHANGE -> ZombieWire.REQUEST_BYTES;
                     case MOD_COMMAND -> ModWire.MAX_REQUEST_BYTES;
                     default -> 0;
@@ -294,6 +301,12 @@ final class CompanionListener implements AutoCloseable {
                     var intent = MeleeWire.Request.read(Wire.payload(input, frame));
                     Wire.send(output, ACTOR_MELEE_RESULT, session.generation(), request,
                             new byte[]{(byte)(melee(session, new MeleeWork(intent)) ? 1 : 0)});
+                } else if (frame.matches(ACTOR_CONTAINER, session.generation(), request)) {
+                    var intent = ContainerActionWire.Request.read(Wire.payload(input, frame));
+                    var result = container(session, new ContainerWork(intent));
+                    bytes.reset();
+                    result.write(new DataOutputStream(bytes));
+                    Wire.send(output, ACTOR_CONTAINER_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ACTOR_FIREARM, session.generation(), request)) {
                     var intent = FirearmWire.Request.read(Wire.payload(input, frame));
                     var result = firearm(session, new FirearmWork(intent));
@@ -367,6 +380,28 @@ final class CompanionListener implements AutoCloseable {
             if (session != null) release(session, reason);
             peers.remove(raw);
             capacity.release();
+        }
+    }
+
+    private ContainerActionWire.Result container(Session session, ContainerWork work) throws IOException {
+        var baseline = session.actor.baseline();
+        var request = work.request();
+        if (session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+                || !session.worldBootstrapped || session.actor.status() != Wire.ActorStatus.ACTIVE
+                || baseline == null || baseline.onlineId() != request.actorId() || !owns(session)) {
+            return CompanionContainerActions.result(request, ContainerActionWire.Status.REJECTED, 0);
+        }
+        session.containerRequest = work;
+        try {
+            return work.result().get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Container action interrupted", interrupted);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+            throw new IOException("Container action failed", failure);
+        } finally {
+            work.result().cancel(false);
+            session.containerRequest = null;
         }
     }
 

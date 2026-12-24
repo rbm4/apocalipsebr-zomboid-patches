@@ -17,8 +17,9 @@ public final class ObservationWire {
     private static final int MAX_EQUIPMENT_ITEM_BYTES = 4096;
     public static final int RESULT_BYTES = 3 + 28 + CONTACT_LIMIT * (26 + 3 * MAX_PLAYER_NAME)
             + ZombieWire.RESULT_BYTES + 4 * Float.BYTES + 2 * Byte.BYTES + SelfCareWire.VIEW_BYTES + 2 * Integer.BYTES
-            + Byte.BYTES + Integer.BYTES + 2 * Short.BYTES + 2 * MAX_EQUIPMENT_ITEM_BYTES;
-    private static final int VERSION = 8;
+            + Byte.BYTES + Integer.BYTES + 2 * Short.BYTES + 2 * MAX_EQUIPMENT_ITEM_BYTES
+            + 2 * Byte.BYTES + 2 * Integer.BYTES + NearbyWorldWire.MAX_BYTES;
+    private static final int VERSION = 11;
 
     private ObservationWire() { }
 
@@ -129,6 +130,9 @@ public final class ObservationWire {
         }
     }
 
+    /** A bounded hint for one owned weapon, without cloning it into the headless inventory. */
+    public record EquipCandidate(int actorInstance, int weaponId) { }
+
     public record MeleeEquipment(int actorInstance, int weaponId) { }
 
     public record FirearmEquipment(int actorInstance, byte[] weapon, byte[] magazine) {
@@ -143,7 +147,18 @@ public final class ObservationWire {
     }
 
     public record Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare,
-                           MeleeEquipment meleeEquipment, FirearmEquipment firearmEquipment) {
+                           MeleeEquipment meleeEquipment, FirearmEquipment firearmEquipment,
+                           EquipCandidate equipCandidate, NearbyWorldWire.View nearbyWorld) {
+        public Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare,
+                        MeleeEquipment meleeEquipment, FirearmEquipment firearmEquipment, EquipCandidate equipCandidate) {
+            this(zombies, snapshot, needs, selfCare, meleeEquipment, firearmEquipment, equipCandidate, null);
+        }
+
+        public Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare,
+                        MeleeEquipment meleeEquipment, FirearmEquipment firearmEquipment) {
+            this(zombies, snapshot, needs, selfCare, meleeEquipment, firearmEquipment, null);
+        }
+
         public Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare,
                         MeleeEquipment meleeEquipment) {
             this(zombies, snapshot, needs, selfCare, meleeEquipment, null);
@@ -164,6 +179,8 @@ public final class ObservationWire {
         public void write(DataOutputStream out) throws IOException {
             validateMelee(snapshot, meleeEquipment);
             validateFirearm(snapshot, firearmEquipment);
+            validateEquipCandidate(snapshot, equipCandidate);
+            validateNearbyWorld(snapshot, nearbyWorld);
             if (selfCare != null && (snapshot == null || !snapshot.alive())) {
                 throw new IOException("Self-care requires a live companion observation snapshot");
             }
@@ -202,6 +219,13 @@ public final class ObservationWire {
                     out.write(firearmEquipment.magazine);
                 }
             }
+            out.writeByte(equipCandidate == null ? 0 : 1);
+            if (equipCandidate != null) {
+                out.writeInt(equipCandidate.actorInstance());
+                out.writeInt(equipCandidate.weaponId());
+            }
+            out.writeByte(nearbyWorld == null ? 0 : 1);
+            if (nearbyWorld != null) nearbyWorld.write(out);
             zombies.write(out);
         }
 
@@ -256,8 +280,39 @@ public final class ObservationWire {
                 firearm = new FirearmEquipment(actorInstance, weapon, magazine);
             }
             validateFirearm(snapshot, firearm);
+            int equipPresent = in.readUnsignedByte();
+            if (equipPresent > 1) throw new IOException("Invalid companion equip candidate status");
+            var equip = equipPresent == 1 ? new EquipCandidate(in.readInt(), in.readInt()) : null;
+            validateEquipCandidate(snapshot, equip);
+            int worldPresent = in.readUnsignedByte();
+            if (worldPresent > 1) throw new IOException("Invalid nearby world status");
+            var nearbyWorld = worldPresent == 1 ? NearbyWorldWire.View.read(in) : null;
+            validateNearbyWorld(snapshot, nearbyWorld);
             ZombieWire.Result zombies = ZombieWire.Result.read(in);
-            return new Exchange(zombies, snapshot, needs, selfCare, melee, firearm);
+            return new Exchange(zombies, snapshot, needs, selfCare, melee, firearm, equip, nearbyWorld);
+        }
+
+        private static void validateNearbyWorld(Snapshot snapshot, NearbyWorldWire.View world) throws IOException {
+            if (world == null) return;
+            if (snapshot == null || !snapshot.alive()) throw new IOException("Nearby world requires a live body");
+            int x = (int) Math.floor(snapshot.x()), y = (int) Math.floor(snapshot.y());
+            for (var room : world.rooms()) {
+                if (room.z() != snapshot.z() || room.minX() > (long) x + RADIUS || room.maxX() <= (long) x - RADIUS
+                        || room.minY() > (long) y + RADIUS || room.maxY() <= (long) y - RADIUS) {
+                    throw new IOException("Room outside nearby world");
+                }
+            }
+            for (var container : world.containers()) {
+                long dx = (long) container.x() - x, dy = (long) container.y() - y;
+                if (container.z() != snapshot.z() || Math.abs(dx) > RADIUS || Math.abs(dy) > RADIUS
+                        || dx * dx + dy * dy > RADIUS * RADIUS) throw new IOException("Container outside nearby world");
+            }
+        }
+
+        private static void validateEquipCandidate(Snapshot snapshot, EquipCandidate equip) throws IOException {
+            if (equip != null && (snapshot == null || !snapshot.alive() || equip.weaponId() <= 0)) {
+                throw new IOException("Invalid companion equip candidate");
+            }
         }
 
         private static void validateMelee(Snapshot snapshot, MeleeEquipment melee) throws IOException {
