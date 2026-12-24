@@ -38,6 +38,11 @@ final class CompanionNeedsState {
         emissionScheduled = false;
     }
 
+    void applyRelief(CompanionNeedsLua.State relieved) {
+        snapshot = relieved;
+        emissionScheduled = false;
+    }
+
     ObservationWire.Needs poll(long now) {
         if (!active || snapshot == null || (emissionScheduled && now - nextEmissionNanos < 0)) return null;
         nextEmissionNanos = now + REFRESH_NANOS;

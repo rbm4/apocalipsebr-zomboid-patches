@@ -6,6 +6,9 @@ import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
 import cloud.apocalipse.pz.companion.Wire;
 import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.ModWire;
+import cloud.apocalipse.pz.companion.SelfCareWire;
+import cloud.apocalipse.pz.companion.SelfCareWire.Kind;
+import cloud.apocalipse.pz.companion.SelfCareWire.Status;
 import se.krka.kahlua.vm.KahluaTable;
 import se.krka.kahlua.vm.LuaClosure;
 import zombie.Lua.LuaManager;
@@ -17,6 +20,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import zombie.characters.Capability;
+import zombie.characters.BodyDamage.BodyPart;
 import zombie.characters.IsoPlayer;
 import zombie.characters.Roles;
 import zombie.core.Core;
@@ -26,6 +30,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import zombie.iso.IsoDirections;
 import zombie.iso.IsoGridSquare;
+import zombie.inventory.InventoryItem;
 import zombie.GameTime;
 import zombie.network.GameServer;
 import zombie.network.ServerMap;
@@ -35,6 +40,12 @@ import zombie.world.moddata.GlobalModData;
 final class CompanionActors {
     private static final int SPAWN_RADIUS = 4;
     private static final long ADMISSION_INTERVAL = TimeUnit.MILLISECONDS.toNanos(250);
+    private static final long CONSUMPTION_DURATION_NANOS = TimeUnit.SECONDS.toNanos(1);
+    private static final long BANDAGE_DURATION_NANOS = TimeUnit.SECONDS.toNanos(2);
+    private static final long REST_DURATION_NANOS = TimeUnit.SECONDS.toNanos(3);
+    private static final float EAT_AT = 55.0F;
+    private static final float DRINK_AT = 50.0F;
+    private static final float REST_AT = 70.0F;
     private static final String NEEDS_MOD_DATA = "ApocBR.CompanionNeeds.v1";
     private static final String HUNGER = "hunger";
     private static final String THIRST = "thirst";
@@ -47,6 +58,7 @@ final class CompanionActors {
         final HashSet<Wire.ChunkPosition> streamed = new HashSet<>();
         final CompanionZombies zombies = new CompanionZombies();
         final CompanionNeedsState needs = new CompanionNeedsState();
+        final CompanionSelfCareHistory selfCare = new CompanionSelfCareHistory();
         Wire.ChunkPosition center;
         UUID creation;
         boolean persistent;
@@ -134,7 +146,7 @@ final class CompanionActors {
             }
         }
 
-        // One world, movement or zombie request per owner tick, rotating by session generation.
+        // One owner request per tick, rotating by session generation.
         Map.Entry<CompanionListener.Session, Lease> first = null;
         Map.Entry<CompanionListener.Session, Lease> next = null;
         for (var entry : leases.entrySet()) {
@@ -142,8 +154,10 @@ final class CompanionActors {
             var movement = entry.getKey().movementRequest;
             var zombies = entry.getKey().zombieRequest;
             var mod = entry.getKey().modRequest;
+            var selfCare = entry.getKey().selfCareRequest;
             if ((pending == null || pending.result().isDone()) && (movement == null || movement.result().isDone())
                     && (zombies == null || zombies.result().isDone()) && (mod == null || mod.result().isDone())
+                    && (selfCare == null || selfCare.result().isDone())
                     || !listener.owns(entry.getKey())) continue;
             long generation = entry.getKey().generation();
             if (first == null || generation < first.getKey().generation()) first = entry;
@@ -157,12 +171,30 @@ final class CompanionActors {
             var movement = selected.getKey().movementRequest;
             var zombies = selected.getKey().zombieRequest;
             var mod = selected.getKey().modRequest;
+            var selfCare = selected.getKey().selfCareRequest;
             if (mod != null && !mod.result().isDone()) {
                 try {
                     var player = factory.companionPlayer(lease.key, mod.request().actorId());
                     mod.result().complete(lease.streamed.contains(lease.center) ? dispatchMod(player, mod.request()) : ModWire.Result.REJECTED);
                 } catch (RuntimeException | LinkageError failure) {
                     mod.result().completeExceptionally(failure);
+                }
+            } else if (selfCare != null && !selfCare.result().isDone()) {
+                SelfCareWire.Request request = selfCare.request();
+                if (!listener.owns(selected.getKey())
+                        || selected.getKey().actor.status() != Wire.ActorStatus.ACTIVE
+                        || request.actorId() != lease.baseline.onlineId()) {
+                    selfCare.result().complete(new SelfCareWire.Result(request.operation(), Status.FAILED));
+                } else {
+                    try {
+                        SelfCareWire.Result result = lease.selfCare.execute(request, now, ignored -> {
+                            IsoPlayer player = factory.companionPlayer(lease.key, request.actorId());
+                            return beginSelfCare(selected.getKey(), lease, player, request);
+                        });
+                        selfCare.result().complete(result);
+                    } catch (RuntimeException | LinkageError failure) {
+                        selfCare.result().completeExceptionally(failure);
+                    }
                 }
             } else if (zombies != null && !zombies.result().isDone()) {
                 try {
@@ -174,7 +206,9 @@ final class CompanionActors {
                             factory.companionGait(lease.key, request.actorId()), lease.streamed, grants) : null;
                     var needs = snapshot != null && snapshot.alive() && !needsDisabled
                             ? lease.needs.poll(now) : null;
-                    zombies.result().complete(new ObservationWire.Exchange(grants, snapshot, needs));
+                    SelfCareWire.View selfCareView = needs != null && snapshot != null && snapshot.alive() && player != null
+                            ? CompanionConsumables.observe(player) : null;
+                    zombies.result().complete(new ObservationWire.Exchange(grants, snapshot, needs, selfCareView));
                 } catch (Exception | LinkageError error) {
                     zombies.result().completeExceptionally(error);
                 }
@@ -337,6 +371,149 @@ final class CompanionActors {
             persistNeedsIfChanged(lease, before);
         } catch (RuntimeException | LinkageError failure) {
             disableNeeds(failure);
+        }
+    }
+
+    private CompanionSelfCareHistory.Execution beginSelfCare(CompanionListener.Session session, Lease lease,
+            IsoPlayer player, SelfCareWire.Request request) {
+        if (request == null || request.actorId() != lease.baseline.onlineId()
+                || (request.kind() != Kind.DRINK && request.kind() != Kind.EAT
+                        && request.kind() != Kind.BANDAGE && request.kind() != Kind.REST)) {
+            return null;
+        }
+        if (player == null) {
+            return null;
+        }
+        Kind kind = request.kind();
+        boolean itemRequired = kind == Kind.DRINK || kind == Kind.EAT || kind == Kind.BANDAGE;
+        InventoryItem item = itemRequired ? CompanionConsumables.resolve(player, request) : null;
+        if (itemRequired && item == null) {
+            return null;
+        }
+        BodyPart part = kind == Kind.BANDAGE
+                ? CompanionConsumables.resolveBodyPart(player, request.bodyPart()) : null;
+        if (kind == Kind.BANDAGE && !CompanionConsumables.needsBandage(part)) {
+            return null;
+        }
+        if (kind == Kind.REST && (request.itemId() != 0 || request.bodyPart() != -1)) {
+            return null;
+        }
+        float x = player.getX();
+        float y = player.getY();
+        float z = player.getZ();
+        CompanionSelfCareHistory.Execution execution = new CompanionSelfCareHistory.Execution() {
+            @Override
+            public long durationNanos() {
+                return switch (kind) {
+                    case BANDAGE -> BANDAGE_DURATION_NANOS;
+                    case REST -> REST_DURATION_NANOS;
+                    case DRINK, EAT -> CONSUMPTION_DURATION_NANOS;
+                    default -> 0;
+                };
+            }
+
+            @Override
+            public boolean valid() {
+                return validSelfCare(session, lease, player, item, part, request, x, y, z);
+            }
+
+            @Override
+            public boolean commit() {
+                return commitSelfCare(lease, player, item, part, request.kind());
+            }
+        };
+        return execution.valid() ? execution : null;
+    }
+
+    private boolean validSelfCare(CompanionListener.Session session, Lease lease, IsoPlayer player,
+            InventoryItem item, BodyPart part, SelfCareWire.Request request, float x, float y, float z) {
+        ServerHumanFactory currentOwner = owner;
+        if (player == null || request == null || request.actorId() != lease.baseline.onlineId()
+                || currentOwner == null || leases.get(session) != lease
+                || session.actorControl != Wire.ActorControl.ALIFE
+                || session.actor.status() != Wire.ActorStatus.ACTIVE) {
+            return false;
+        }
+        Wire.ActorBaseline activeBaseline = session.actor.baseline();
+        if (activeBaseline == null || activeBaseline.onlineId() != lease.baseline.onlineId()
+                || !currentOwner.hasCompanion(lease.key, lease.baseline.onlineId())
+                || currentOwner.companionPlayer(lease.key, lease.baseline.onlineId()) != player) {
+            return false;
+        }
+        if (player.isDead() || player.getCurrentSquare() == null || player.isAsleep() || player.isOnFloor()
+                || Float.compare(player.getX(), x) != 0
+                || Float.compare(player.getY(), y) != 0
+                || Float.compare(player.getZ(), z) != 0) {
+            return false;
+        }
+        if (request.kind() == Kind.BANDAGE) {
+            return CompanionConsumables.resolve(player, request) == item
+                    && CompanionConsumables.resolveBodyPart(player, request.bodyPart()) == part
+                    && CompanionConsumables.needsBandage(part);
+        }
+        if (request.kind() != Kind.DRINK && request.kind() != Kind.EAT && request.kind() != Kind.REST) {
+            return false;
+        }
+        if (request.kind() != Kind.REST && CompanionConsumables.resolve(player, request) != item) {
+            return false;
+        }
+        if (needsDisabled || needsLua == null) {
+            return false;
+        }
+        CompanionNeedsLua.State state = lease.needs.snapshotState();
+        if (state == null || state.needs() == null) {
+            return false;
+        }
+        if (request.kind() == Kind.DRINK) {
+            return state.needs().thirst() >= DRINK_AT;
+        }
+        if (request.kind() == Kind.EAT) {
+            return state.needs().hunger() >= EAT_AT;
+        }
+        return request.kind() == Kind.REST && request.itemId() == 0 && request.bodyPart() == -1
+                && state.needs().fatigue() >= REST_AT;
+    }
+
+    private boolean commitSelfCare(Lease lease, IsoPlayer player, InventoryItem item, BodyPart part, Kind kind) {
+        if (kind == Kind.BANDAGE) {
+            if (item == null || part == null) {
+                return false;
+            }
+            part.setBandaged(true, Math.max(1.0F, item.getBandagePower() + 1.0F),
+                    item.isAlcoholic(), item.getFullType());
+            item.UseAndSync();
+            return true;
+        }
+        CompanionNeedsLua lua = needsRuntime();
+        if (lua == null) {
+            return false;
+        }
+        CompanionNeedsLua.State before = lease.needs.snapshotState();
+        double hours = GameTime.getInstance().getWorldAgeHours();
+        try {
+            lease.needs.settleNow(lua, hours, System.nanoTime());
+            CompanionNeedsLua.State settled = lease.needs.snapshotState();
+            if (kind == Kind.REST && settled.needs().fatigue() < REST_AT) {
+                return false;
+            }
+            String reliefKind = switch (kind) {
+                case DRINK -> "drink";
+                case EAT -> "food";
+                case REST -> "rest";
+                default -> throw new IllegalArgumentException("Unsupported modeled self-care kind");
+            };
+            CompanionNeedsLua.State relieved = lua.relieve(settled, reliefKind);
+            if (kind == Kind.REST) {
+                lease.needs.applyRelief(relieved);
+                return true;
+            }
+            boolean consumed = kind == Kind.DRINK ? CompanionConsumables.drink(player, item) : player.Eat(item);
+            if (consumed) {
+                lease.needs.applyRelief(relieved);
+            }
+            return consumed;
+        } finally {
+            persistNeedsIfChanged(lease, before);
         }
     }
 

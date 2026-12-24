@@ -19,12 +19,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ObservationWireTest {
     private static final ZombieWire.Result NO_GRANTS = new ZombieWire.Result((short) 768, List.of());
+    private static final int SNAPSHOT_FLAGS_OFFSET = 2 + 6 * Float.BYTES;
 
-    @Test void checksV5GoldenReplyAndLeaseFraming() throws IOException {
+    @Test void checksV6GoldenReplyAndLeaseFraming() throws IOException {
         var contact = new ObservationWire.Contact(ObservationWire.Kind.CLIENT_ZOMBIE, (short) 42, 9, 104, 100, 0);
         var result = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of(contact)));
         byte[] payload = encode(result);
-        assertEquals("050142c8000042c80000000000003f4000003f0000003f0000005102010102002a0000000942d0000042c8000000000000000000000000030000",
+        assertEquals("060142c8000042c80000000000003f4000003f0000003f0000005102010102002a0000000942d0000042c800000000000000000000000000030000",
                 HexFormat.of().formatHex(payload));
         var bytes = new ByteArrayOutputStream();
         Wire.send(new DataOutputStream(bytes), Wire.Kind.OBSERVE_RESULT, 7, 42, payload);
@@ -35,6 +36,7 @@ class ObservationWireTest {
         ObservationWire.Exchange decoded = ObservationWire.Exchange.read(Wire.payload(input, frame));
         assertEquals(result, decoded);
         assertNull(decoded.needs());
+        assertNull(decoded.selfCare());
     }
 
     @Test void verifiesFacingAndTargetingAndRejectsLegacyVersions() throws IOException {
@@ -48,7 +50,7 @@ class ObservationWireTest {
         byte[] invalid = encode(result);
         java.nio.ByteBuffer.wrap(invalid).putFloat(22, Float.NaN);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(invalid)));
-        for (int version = 0; version < 5; version++) {
+        for (int version = 0; version < 6; version++) {
             byte[] old = encode(result);
             old[0] = (byte) version;
             assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(old)));
@@ -70,8 +72,46 @@ class ObservationWireTest {
         ObservationWire.Needs needs = new ObservationWire.Needs(0, 100, 0, 100);
         ObservationWire.Exchange exchange = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), needs);
         byte[] payload = encode(exchange);
-        assertEquals(5, Byte.toUnsignedInt(payload[0]));
+        assertEquals(6, Byte.toUnsignedInt(payload[0]));
         assertEquals(exchange, ObservationWire.Exchange.read(input(payload)));
+    }
+
+    @Test
+    @DisplayName("Distinguishes absent and empty self-care views and round trips populated views")
+    void testRoundTripsSelfCareViews() throws IOException {
+        ObservationWire.Exchange absent = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()));
+        assertNull(ObservationWire.Exchange.read(input(encode(absent))).selfCare());
+
+        SelfCareWire.View empty = new SelfCareWire.View(List.of(), 0, false, false);
+        ObservationWire.Exchange emptyExchange = new ObservationWire.Exchange(
+                NO_GRANTS, snapshot(List.of()), null, empty);
+        assertEquals(empty, ObservationWire.Exchange.read(input(encode(emptyExchange))).selfCare());
+
+        SelfCareWire.View populated = new SelfCareWire.View(List.of(
+                new SelfCareWire.Item(-7, SelfCareWire.Kind.DRINK),
+                new SelfCareWire.Item(12, SelfCareWire.Kind.BANDAGE)), 0x10001, true, true);
+        ObservationWire.Exchange populatedExchange = new ObservationWire.Exchange(
+                NO_GRANTS, snapshot(List.of()), null, populated);
+        assertEquals(populated, ObservationWire.Exchange.read(input(encode(populatedExchange))).selfCare());
+        assertNull(ObservationWire.Exchange.read(input(encode(
+                new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()),
+                        new ObservationWire.Needs(0, 0, 0, 0))))).selfCare());
+    }
+
+    @Test
+    @DisplayName("Rejects self-care views without a live snapshot")
+    void testRejectsSelfCareWithoutLiveSnapshot() throws IOException {
+        SelfCareWire.View view = new SelfCareWire.View(List.of(), 0, false, false);
+        assertSelfCareRejectedBeforeWriting(new ObservationWire.Exchange(NO_GRANTS, null, null, view));
+        assertSelfCareRejectedBeforeWriting(new ObservationWire.Exchange(
+                NO_GRANTS, snapshot(false, List.of()), null, view));
+
+        byte[] deadPayload = encode(new ObservationWire.Exchange(
+                NO_GRANTS, snapshot(List.of()), null, view));
+        ByteBuffer.wrap(deadPayload).put(SNAPSHOT_FLAGS_OFFSET,
+                (byte) (Byte.toUnsignedInt(deadPayload[SNAPSHOT_FLAGS_OFFSET]) & ~1));
+        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(deadPayload)));
+        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(selfCareWithoutSnapshot(view))));
     }
 
     @Test
@@ -87,7 +127,7 @@ class ObservationWireTest {
     void testRejectsInvalidNeedsWhenReading() throws IOException {
         ObservationWire.Needs needs = new ObservationWire.Needs(0, 100, 0, 100);
         byte[] payload = encode(new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), needs));
-        ByteBuffer.wrap(payload).putFloat(payload.length - 3 - Float.BYTES, Float.NaN);
+        ByteBuffer.wrap(payload).putFloat(payload.length - 3 - Byte.BYTES - Float.BYTES, Float.NaN);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(payload)));
     }
 
@@ -96,7 +136,7 @@ class ObservationWireTest {
     void testRejectsNeedsWithoutSnapshot() throws IOException {
         ObservationWire.Needs needs = new ObservationWire.Needs(0, 0, 0, 0);
         assertThrows(IOException.class, () -> encode(new ObservationWire.Exchange(NO_GRANTS, null, needs)));
-        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(v5WithoutSnapshot())));
+        assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(v6WithoutSnapshot())));
     }
 
     @Test void rejectsContactsOutsideRadiusAndFloorAndUnknownVersion() throws IOException {
@@ -120,7 +160,11 @@ class ObservationWireTest {
     }
 
     private static ObservationWire.Snapshot snapshot(List<ObservationWire.Contact> contacts) {
-        return new ObservationWire.Snapshot(100, 100, 0, 0.75f, 0.5f, true, false, false,
+        return snapshot(true, contacts);
+    }
+
+    private static ObservationWire.Snapshot snapshot(boolean alive, List<ObservationWire.Contact> contacts) {
+        return new ObservationWire.Snapshot(100, 100, 0, 0.75f, 0.5f, alive, false, false,
                 Wire.Gait.RUN, true, 2, 1, 0.5f, contacts);
     }
 
@@ -137,13 +181,32 @@ class ObservationWireTest {
         assertEquals(0, bytes.size());
     }
 
-    private static byte[] v5WithoutSnapshot() throws IOException {
+    private static void assertSelfCareRejectedBeforeWriting(ObservationWire.Exchange exchange) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        assertThrows(IOException.class, () -> exchange.write(new DataOutputStream(bytes)));
+        assertEquals(0, bytes.size());
+    }
+
+    private static byte[] selfCareWithoutSnapshot(SelfCareWire.View view) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeByte(6);
+        out.writeByte(0);
+        out.writeByte(0);
+        out.writeByte(1);
+        view.write(out);
+        NO_GRANTS.write(out);
+        return bytes.toByteArray();
+    }
+
+    private static byte[] v6WithoutSnapshot() throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         var out = new DataOutputStream(bytes);
-        out.writeByte(5);
+        out.writeByte(6);
         out.writeByte(0);
         out.writeByte(1);
         writeNeeds(out, new ObservationWire.Needs(0, 0, 0, 0));
+        out.writeByte(0);
         NO_GRANTS.write(out);
         return bytes.toByteArray();
     }

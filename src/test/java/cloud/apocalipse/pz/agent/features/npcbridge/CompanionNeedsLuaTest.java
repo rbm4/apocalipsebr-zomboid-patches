@@ -33,6 +33,30 @@ class CompanionNeedsLuaTest {
     }
 
     @Test
+    @DisplayName("Relieves food, drink, and rest from detached checkpoints")
+    void testRelievesNeedsAndForcesFreshEmission() throws Exception {
+        try (RuntimeFixture runtime = RuntimeFixture.open()) {
+            Object initial = runtime.advance(null, 20);
+            Object settled = runtime.advance(initial, 30);
+            Object food = runtime.relieve(settled, "food");
+            Object drink = runtime.relieve(settled, "drink");
+            Object rest = runtime.relieve(settled, "rest");
+            runtime.assertState(settled, 30, 50, 75, 55, 0);
+            runtime.assertState(food, 30, 15, 75, 55, 0);
+            runtime.assertState(drink, 30, 50, 30, 55, 0);
+            runtime.assertState(rest, 30, 50, 75, 25, 0);
+
+            long now = 100;
+            runtime.restoreTracker(settled);
+            runtime.updateTracker(30, now, true);
+            runtime.assertTrackerState(now, 30, 50, 75, 55, 0);
+            Assertions.assertNull(runtime.pollTracker(now + 1));
+            runtime.applyReliefTracker(food);
+            runtime.assertTrackerState(now + 1, 30, 15, 75, 55, 0);
+        }
+    }
+
+    @Test
     @DisplayName("Rejects nonfinite world time")
     void testRejectsNonfiniteWorldHours() throws Exception {
         try (RuntimeFixture runtime = RuntimeFixture.open()) {
@@ -80,25 +104,29 @@ class CompanionNeedsLuaTest {
         private final URLClassLoader loader;
         private final Object runtime;
         private final Method advance;
+        private final Method relieve;
         private final Object tracker;
         private final Method trackerUpdate;
         private final Method trackerPoll;
         private final Method trackerSnapshot;
         private final Method trackerRestore;
         private final Method trackerSettleNow;
+        private final Method trackerApplyRelief;
 
-        private RuntimeFixture(URLClassLoader loader, Object runtime, Method advance, Object tracker,
+        private RuntimeFixture(URLClassLoader loader, Object runtime, Method advance, Method relieve, Object tracker,
                                Method trackerUpdate, Method trackerPoll, Method trackerSnapshot, Method trackerRestore,
-                               Method trackerSettleNow) {
+                               Method trackerSettleNow, Method trackerApplyRelief) {
             this.loader = loader;
             this.runtime = runtime;
             this.advance = advance;
+            this.relieve = relieve;
             this.tracker = tracker;
             this.trackerUpdate = trackerUpdate;
             this.trackerPoll = trackerPoll;
             this.trackerSnapshot = trackerSnapshot;
             this.trackerRestore = trackerRestore;
             this.trackerSettleNow = trackerSettleNow;
+            this.trackerApplyRelief = trackerApplyRelief;
         }
 
         private static RuntimeFixture open() throws Exception {
@@ -111,7 +139,9 @@ class CompanionNeedsLuaTest {
                 Object runtime = constructor.newInstance();
                 Class<?> stateClass = Class.forName(RUNTIME_CLASS + "$State", true, loader);
                 Method advance = runtimeClass.getDeclaredMethod("advance", stateClass, double.class);
+                Method relieve = runtimeClass.getDeclaredMethod("relieve", stateClass, String.class);
                 advance.setAccessible(true);
+                relieve.setAccessible(true);
                 Class<?> trackerClass = Class.forName(
                         "cloud.apocalipse.pz.agent.features.npcbridge.CompanionNeedsState", true, loader);
                 Constructor<?> trackerConstructor = trackerClass.getDeclaredConstructor();
@@ -124,13 +154,16 @@ class CompanionNeedsLuaTest {
                 Method trackerRestore = trackerClass.getDeclaredMethod("restore", stateClass);
                 Method trackerSettleNow = trackerClass.getDeclaredMethod(
                         "settleNow", runtimeClass, double.class, long.class);
+                Method trackerApplyRelief = trackerClass.getDeclaredMethod("applyRelief", stateClass);
                 trackerUpdate.setAccessible(true);
                 trackerPoll.setAccessible(true);
                 trackerSnapshot.setAccessible(true);
                 trackerRestore.setAccessible(true);
                 trackerSettleNow.setAccessible(true);
-                RuntimeFixture fixture = new RuntimeFixture(loader, runtime, advance, tracker,
-                        trackerUpdate, trackerPoll, trackerSnapshot, trackerRestore, trackerSettleNow);
+                trackerApplyRelief.setAccessible(true);
+                RuntimeFixture fixture = new RuntimeFixture(loader, runtime, advance, relieve, tracker,
+                        trackerUpdate, trackerPoll, trackerSnapshot, trackerRestore, trackerSettleNow,
+                        trackerApplyRelief);
                 initialized = true;
                 return fixture;
             } finally {
@@ -170,6 +203,10 @@ class CompanionNeedsLuaTest {
             return advance.invoke(runtime, previous, worldHours);
         }
 
+        private Object relieve(Object previous, String kind) throws InvocationTargetException, IllegalAccessException {
+            return relieve.invoke(runtime, previous, kind);
+        }
+
         private void updateTracker(double hours, long now, boolean active)
                 throws InvocationTargetException, IllegalAccessException {
             trackerUpdate.invoke(tracker, runtime, hours, now, active);
@@ -190,6 +227,10 @@ class CompanionNeedsLuaTest {
         private void settleTrackerNow(double hours, long now)
                 throws InvocationTargetException, IllegalAccessException {
             trackerSettleNow.invoke(tracker, runtime, hours, now);
+        }
+
+        private void applyReliefTracker(Object relieved) throws InvocationTargetException, IllegalAccessException {
+            trackerApplyRelief.invoke(tracker, relieved);
         }
 
         private Object trackerSnapshot() throws InvocationTargetException, IllegalAccessException {

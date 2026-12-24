@@ -14,8 +14,8 @@ public final class ObservationWire {
     public static final int MAX_AGE_MS = 1250;
     public static final int MAX_PLAYER_NAME = 68;
     public static final int RESULT_BYTES = 3 + 28 + CONTACT_LIMIT * (26 + 3 * MAX_PLAYER_NAME)
-            + ZombieWire.RESULT_BYTES + 4 * Float.BYTES;
-    private static final int VERSION = 5;
+            + ZombieWire.RESULT_BYTES + 4 * Float.BYTES + Byte.BYTES + SelfCareWire.VIEW_BYTES;
+    private static final int VERSION = 6;
 
     private ObservationWire() { }
 
@@ -126,13 +126,20 @@ public final class ObservationWire {
         }
     }
 
-    public record Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs) {
+    public record Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare) {
         /** Creates an observation without a needs sample. */
         public Exchange(ZombieWire.Result zombies, Snapshot snapshot) {
-            this(zombies, snapshot, null);
+            this(zombies, snapshot, null, null);
+        }
+
+        public Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs) {
+            this(zombies, snapshot, needs, null);
         }
 
         public void write(DataOutputStream out) throws IOException {
+            if (selfCare != null && (snapshot == null || !snapshot.alive())) {
+                throw new IOException("Self-care requires a live companion observation snapshot");
+            }
             if (needs != null && snapshot == null) {
                 throw new IOException("Needs require a companion observation snapshot");
             }
@@ -149,6 +156,8 @@ public final class ObservationWire {
                 out.writeFloat(needs.fatigue());
                 out.writeFloat(needs.stress());
             }
+            out.writeByte(selfCare == null ? 0 : 1);
+            if (selfCare != null) selfCare.write(out);
             zombies.write(out);
         }
 
@@ -168,8 +177,14 @@ public final class ObservationWire {
                 needs = new Needs(in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat());
                 if (!needs.valid()) throw new IOException("Invalid companion needs");
             }
+            int selfCarePresent = in.readUnsignedByte();
+            if (selfCarePresent > 1) throw new IOException("Invalid companion self-care status");
+            if (selfCarePresent == 1 && (snapshot == null || !snapshot.alive())) {
+                throw new IOException("Self-care requires a live companion observation snapshot");
+            }
+            SelfCareWire.View selfCare = selfCarePresent == 1 ? SelfCareWire.View.readEmbedded(in) : null;
             ZombieWire.Result zombies = ZombieWire.Result.read(in);
-            return new Exchange(zombies, snapshot, needs);
+            return new Exchange(zombies, snapshot, needs, selfCare);
         }
     }
 }

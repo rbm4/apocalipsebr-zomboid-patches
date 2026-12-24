@@ -34,6 +34,7 @@ final class CompanionNeedsLua {
     private final J2SEPlatform platform;
     private final KahluaThread thread;
     private final LuaClosure needsAt;
+    private final LuaClosure relieve;
 
     CompanionNeedsLua() throws IOException {
         ownerThread = Thread.currentThread();
@@ -45,7 +46,9 @@ final class CompanionNeedsLua {
         BaseLib.register(environment);
         LuaCompiler.register(environment);
         thread = new KahluaThread(platform, environment);
-        needsAt = loadNeedsAt(environment);
+        LuaFunctions functions = loadFunctions(environment);
+        needsAt = functions.needsAt();
+        relieve = functions.relieve();
     }
 
     State advance(State previous, double worldHours) {
@@ -64,15 +67,39 @@ final class CompanionNeedsLua {
             if (!(result instanceof KahluaTable needs)) {
                 throw new IOException("Companion needs Lua returned an invalid result");
             }
-            ObservationWire.Needs snapshot = new ObservationWire.Needs(
-                    need(needs, HUNGER), need(needs, THIRST), need(needs, FATIGUE), need(needs, STRESS));
-            return new State(snapshot, number(needs, AT_HOURS));
+            return readState(needs);
         } catch (IOException failure) {
             throw new IllegalStateException("Companion needs Lua evaluation failed", failure);
         }
     }
 
-    private LuaClosure loadNeedsAt(KahluaTable environment) throws IOException {
+    State relieve(State previous, String kind) {
+        if (previous == null || previous.needs() == null || !Double.isFinite(previous.atHours())) {
+            throw new IllegalArgumentException("Previous needs state must be complete and finite");
+        }
+        if (!"food".equals(kind) && !"drink".equals(kind) && !"rest".equals(kind)) {
+            throw new IllegalArgumentException("Unsupported companion needs relief kind");
+        }
+        if (Thread.currentThread() != ownerThread) {
+            throw new IllegalStateException("Companion needs Lua must run on its owner thread");
+        }
+        try {
+            KahluaTable state = stateTable(previous);
+            Object result = call(relieve, state, Double.valueOf(previous.atHours()), kind);
+            if (!Boolean.TRUE.equals(result)) {
+                throw new IOException("Companion needs Lua rejected relief");
+            }
+            Object needsValue = state.rawget("needs");
+            if (!(needsValue instanceof KahluaTable needs)) {
+                throw new IOException("Companion needs Lua returned an invalid relief state");
+            }
+            return readState(needs);
+        } catch (IOException failure) {
+            throw new IllegalStateException("Companion needs Lua relief failed", failure);
+        }
+    }
+
+    private LuaFunctions loadFunctions(KahluaTable environment) throws IOException {
         InputStream stream = CompanionNeedsLua.class.getResourceAsStream(RESOURCE);
         if (stream == null) {
             throw new IOException("Missing bundled companion needs Lua resource");
@@ -84,12 +111,17 @@ final class CompanionNeedsLua {
             if (!(module instanceof KahluaTable needsModule)) {
                 throw new IOException("Companion needs Lua returned an invalid module");
             }
-            Object function = needsModule.rawget("needsAt");
-            if (!(function instanceof LuaClosure needsAtFunction)) {
+            Object needsAtValue = needsModule.rawget("needsAt");
+            if (!(needsAtValue instanceof LuaClosure needsAtFunction)) {
                 throw new IOException("Companion needs Lua module has no needsAt function");
             }
+            Object relieveValue = needsModule.rawget("relieve");
+            if (!(relieveValue instanceof LuaClosure relieveFunction)) {
+                throw new IOException("Companion needs Lua module has no relieve function");
+            }
             needsAtFunction.env = environment;
-            return needsAtFunction;
+            relieveFunction.env = environment;
+            return new LuaFunctions(needsAtFunction, relieveFunction);
         }
     }
 
@@ -104,6 +136,12 @@ final class CompanionNeedsLua {
         KahluaTable state = platform.newTable();
         state.rawset("needs", needsTable);
         return state;
+    }
+
+    private State readState(KahluaTable needs) throws IOException {
+        ObservationWire.Needs snapshot = new ObservationWire.Needs(
+                need(needs, HUNGER), need(needs, THIRST), need(needs, FATIGUE), need(needs, STRESS));
+        return new State(snapshot, number(needs, AT_HOURS));
     }
 
     private Object call(Object function, Object... arguments) throws IOException {
@@ -156,6 +194,8 @@ final class CompanionNeedsLua {
         }
         return frame.push(Double.valueOf(maximum));
     }
+
+    private record LuaFunctions(LuaClosure needsAt, LuaClosure relieve) { }
 
     record State(ObservationWire.Needs needs, double atHours) { }
 }

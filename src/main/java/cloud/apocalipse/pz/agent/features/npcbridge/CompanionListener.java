@@ -4,6 +4,7 @@ import cloud.apocalipse.pz.companion.Wire;
 import cloud.apocalipse.pz.companion.ActionWire;
 import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.ModWire;
+import cloud.apocalipse.pz.companion.SelfCareWire;
 import cloud.apocalipse.pz.companion.ZombieWire;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -89,6 +90,7 @@ final class CompanionListener implements AutoCloseable {
         volatile MovementWork movementRequest;
         volatile ZombieWork zombieRequest;
         volatile ModWork modRequest;
+        volatile SelfCareWork selfCareRequest;
         final CompanionActionHistory actions = new CompanionActionHistory();
 
         Session(long generation, String keyId) {
@@ -113,6 +115,10 @@ final class CompanionListener implements AutoCloseable {
 
     record ModWork(ModWire.Command request, CompletableFuture<ModWire.Result> result) {
         ModWork(ModWire.Command request) { this(request, new CompletableFuture<>()); }
+    }
+
+    record SelfCareWork(SelfCareWire.Request request, CompletableFuture<SelfCareWire.Result> result) {
+        SelfCareWork(SelfCareWire.Request request) { this(request, new CompletableFuture<>()); }
     }
 
     java.util.Collection<Session> sessions() { return active.values(); }
@@ -206,6 +212,7 @@ final class CompanionListener implements AutoCloseable {
                     case ACTOR_MOVEMENT -> Wire.MOVEMENT_REQUEST_BYTES;
                     case ACTOR_DOOR -> Wire.DOOR_REQUEST_BYTES;
                     case ACTOR_ACTION -> ActionWire.REQUEST_BYTES;
+                    case ACTOR_SELF_CARE -> SelfCareWire.REQUEST_BYTES;
                     case ZOMBIE_EXCHANGE, OBSERVE_EXCHANGE -> ZombieWire.REQUEST_BYTES;
                     case MOD_COMMAND -> ModWire.MAX_REQUEST_BYTES;
                     default -> 0;
@@ -269,6 +276,12 @@ final class CompanionListener implements AutoCloseable {
                     var door = Wire.DoorRequest.read(Wire.payload(input, frame));
                     var capture = captureWorld(session, CompanionWorld.Request.door(door));
                     Wire.send(output, ACTOR_DOOR_RESULT, session.generation(), request, capture.data());
+                } else if (frame.matches(ACTOR_SELF_CARE, session.generation(), request)) {
+                    var requestBody = SelfCareWire.Request.read(Wire.payload(input, frame));
+                    var result = selfCare(session, new SelfCareWork(requestBody));
+                    bytes.reset();
+                    result.write(new DataOutputStream(bytes));
+                    Wire.send(output, ACTOR_SELF_CARE_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ACTOR_ACTION, session.generation(), request)) {
                     var action = ActionWire.Request.read(Wire.payload(input, frame));
                     var result = executeAction(session, action);
@@ -355,7 +368,8 @@ final class CompanionListener implements AutoCloseable {
 
     private ActionWire.Result executeAction(Session session, ActionWire.Request action) throws IOException {
         var baseline = session.actor.baseline();
-        if (session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+        if (session.actorControl != Wire.ActorControl.ALIFE
+                || session.actor.status() != Wire.ActorStatus.ACTIVE || !session.contentValidated
                 || !session.worldBootstrapped || baseline == null
                 || baseline.onlineId() != action.door().actorId() || !owns(session)) {
             throw new IOException("Action requires a bootstrapped A-Life actor lease");
@@ -380,6 +394,27 @@ final class CompanionListener implements AutoCloseable {
         } finally {
             work.result().cancel(false);
             session.movementRequest = null;
+        }
+    }
+
+    private SelfCareWire.Result selfCare(Session session, SelfCareWork work) throws IOException {
+        var baseline = session.actor.baseline();
+        if (session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+                || !session.worldBootstrapped || baseline == null
+                || baseline.onlineId() != work.request().actorId() || !owns(session)) {
+            throw new IOException("Self-care requires a bootstrapped A-Life actor lease");
+        }
+        session.selfCareRequest = work;
+        try {
+            return work.result().get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Self-care request interrupted", interrupted);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+            throw new IOException("Self-care request failed", failure);
+        } finally {
+            work.result().cancel(false);
+            session.selfCareRequest = null;
         }
     }
 
