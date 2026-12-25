@@ -55,9 +55,10 @@ final class CompanionWorldSounds {
         List<WorldKnowledgeWire.Clue> result = new ArrayList<>(SOUND_LIMIT);
         for (Sound sound : history.reversed()) {
             long age = (now - sound.at()) / 1_000_000L;
-            double distance = Math.hypot(sound.x() - player.getX(), sound.y() - player.getY());
             if (age < 0 || age > WorldKnowledgeWire.SOUND_MAX_AGE_MS || sound.z() != player.getZi()
-                    || sound.sourceIdentity() == System.identityHashCode(player) || distance > sound.radius()) {
+                    || sound.sourceIdentity() == System.identityHashCode(player)
+                    || !WorldKnowledgeWire.soundInRange(player.getX(), player.getY(),
+                            sound.x(), sound.y(), sound.radius())) {
                 continue;
             }
             result.add(new WorldKnowledgeWire.Clue(sound.id(), -1, WorldKnowledgeWire.Kind.SOUND,

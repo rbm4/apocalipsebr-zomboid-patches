@@ -13,6 +13,7 @@ import zombie.ai.states.AttackNetworkState;
 import zombie.ai.states.AttackState;
 import zombie.ai.states.LungeNetworkState;
 import zombie.ai.states.LungeState;
+import zombie.characters.IsoPlayer;
 import zombie.characters.IsoZombie;
 import zombie.core.raknet.UdpConnection;
 import zombie.characters.IsoGameCharacter;
@@ -75,6 +76,11 @@ public final class ServerZombieController {
         return GameServer.server && session!=null && session.nativeBody.onlineId==zombie.onlineId
             && session.nativeBody.instanceId==zombie.getID();
     }
+    public boolean acceptsCompanionShove(IsoZombie zombie, IsoPlayer actor) {
+        return Thread.currentThread() == GameServer.mainThread && nativeSimulation(zombie)
+                && sessions.get(zombie).identity.body() == actor && zombie.getTarget() == actor;
+    }
+
     public boolean nativeSimulation(IsoZombie zombie) {
         if(!NATIVE_SIMULATION || !GameServer.server || zombie.getOwner()!=null)return false;
         var session=sessions.get(zombie);

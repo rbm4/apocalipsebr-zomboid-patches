@@ -45,6 +45,8 @@ final class ServerHumanTransport {
         equipment(human,connection);
         if (human.companionReloadPresentation) sendReload(human, connection, true);
         if(human.aiming)new ServerHumanAimPacket(human,true).sendToClient(PacketTypes.PacketType.State,connection);
+        var vehicle = human.player.getVehicle();
+        if (vehicle != null) vehicleSeat(human, connection, vehicle, vehicle.getSeat(human.player), true);
         human.movementPresentation.remove(connection);
         movementPresentation(human, connection, human.movement.snapshot(), now);
         // Also clear a previously interrupted emote when a known client reloads.
@@ -53,6 +55,13 @@ final class ServerHumanTransport {
         human.actuator.announceCorpseDrag(connection);
         if(human.healing!=null)human.healing.requestAnnouncement(connection);
         if(human.seating!=null)human.seating.transport.announce(connection);
+    }
+
+    static void vehicleSeat(ServerHuman human, UdpConnection viewer, zombie.vehicles.BaseVehicle car, int seat,
+                            boolean entering) {
+        if (seat < 0 || !human.isRelevant(viewer)) return;
+        zombie.network.packets.INetworkPacket.send(viewer,
+                entering ? PacketTypes.PacketType.VehicleEnter : PacketTypes.PacketType.VehicleExit, car, human.player, seat);
     }
 
     static void idle(ServerHuman human, UdpConnection connection) {

@@ -90,6 +90,14 @@ public final class CompanionZombies {
                 && zombie.getOwner() == null && !OWNERS.containsKey(zombie) && !nativeAuthority(zombie);
     }
 
+    public static boolean canShoveServerOwned(IsoZombie zombie, IsoPlayer actor) {
+        if (canStrikeServerOwned(zombie)) return true;
+        if (!GameServer.server || Thread.currentThread() != GameServer.mainThread || zombie.getOwner() != null
+                || OWNERS.containsKey(zombie) || ServerCorpseDragAuthority.controls(zombie)) return false;
+        var controller = ServerZombieController.getInstance();
+        return !controller.relayingHandoff(zombie) && controller.acceptsCompanionShove(zombie, actor);
+    }
+
     /**
      * Revoke both indexes on the simulation owner before another controller claims the body.
      * No vanilla owner reassessment here: the caller is committing the next authority.

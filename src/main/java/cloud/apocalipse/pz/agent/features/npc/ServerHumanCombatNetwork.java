@@ -83,14 +83,23 @@ final class ServerHumanCombatNetwork {
                                             boolean floor,long execution,long strike,long now,RangedHitPolicy rangedHitPolicy) {
         var actor=human.player;
         try (var attack = new AttackPresentation(actor,weapon.isRanged(),floor)) {
-            return applyAttack(human,target,execution,strike,now,weapon,actor,rangedHitPolicy);
+            return applyAttack(human,target,execution,strike,now,weapon,actor,rangedHitPolicy,false);
+        }
+    }
+
+    static void resolveOwnedShove(ServerHuman human, IsoZombie target, long execution, long now) {
+        var actor = human.player;
+        try (var attack = new AttackPresentation(actor, false, false)) {
+            actor.setDoShove(true);
+            actor.setAttackType(AttackType.SHOVE);
+            applyAttack(human, target, execution, 1, now, actor.bareHands, actor, ignored -> false, true);
         }
     }
 
     private static AttackOutcome applyAttack(ServerHuman human,IsoGameCharacter target,long execution,long strike,long now,
-                                             HandWeapon weapon,IsoPlayer actor,RangedHitPolicy rangedHitPolicy) {
+                                             HandWeapon weapon,IsoPlayer actor,RangedHitPolicy rangedHitPolicy,boolean shove) {
         actor.useChargeDelta=2;
-        var vars=actor.getAttackVars();vars.clear();vars.setWeapon(weapon);vars.aimAtFloor=target.isOnFloor();vars.useChargeDelta=2;
+        var vars=actor.getAttackVars();vars.clear();vars.setWeapon(weapon);vars.aimAtFloor=target.isOnFloor();vars.useChargeDelta=2;vars.doShove=shove;
         vars.targetDistance=(float)Math.hypot(actor.getX()-target.getX(),actor.getY()-target.getY());
         if(target.isOnFloor())vars.targetOnGround.set(target);else vars.targetStanding.set(target);
         actor.getHitInfoList().clear();
@@ -98,7 +107,7 @@ final class ServerHumanCombatNetwork {
         boolean hit=!weapon.isRanged()||rangedHitPolicy.hits(weapon);
         // Native ranged calculateCritChance reads client lighting using playerIndex.
         // Detached server actors have index -1: use the authored firearm chance instead.
-        int criticalChance=weapon.isRanged()?Math.round(weapon.getCriticalChance()):actor.calculateCritChance(target);
+        int criticalChance=shove?0:weapon.isRanged()?Math.round(weapon.getCriticalChance()):actor.calculateCritChance(target);
         boolean critical=hit&&Rand.Next(100)<Math.clamp(criticalChance,0,100);
         actor.setCriticalHit(critical);
         float before=target.getHealth();
@@ -112,14 +121,14 @@ final class ServerHumanCombatNetwork {
             // Use a concrete non-fall reaction here without rerolling criticals
             // through the client-only lighting/ballistics path on this NPC.
             target.setHitReaction(weapon.isRanged()?(target.isOnFloor()?"Floor":"ShotChestL"):"HeadLeft");
-            float rolled=Rand.Next(weapon.getMinDamage(),weapon.getMaxDamage());
+            float rolled=shove?0:Rand.Next(weapon.getMinDamage(),weapon.getMaxDamage());
             if(!weapon.isRanged())rolled*=weapon.getDamageMod(actor)*actor.getHittingMod();
             // Let native code resolve hit force/modifiers first; calibration must not inflate knockback.
-            float resolved=target.processHitDamage(weapon,actor,rolled,false,1);
-            float damage=target instanceof IsoZombie?cloud.apocalipse.pz.agent.features.npc.brain.HumanCombatDamage.packetDamage(resolved,weapon.isRanged()):Math.clamp(resolved,0,100);
+            float resolved=target.processHitDamage(weapon,actor,rolled,shove,1);
+            float damage=shove?0:target instanceof IsoZombie?cloud.apocalipse.pz.agent.features.npc.brain.HumanCombatDamage.packetDamage(resolved,weapon.isRanged()):Math.clamp(resolved,0,100);
             committed=damage;
             double dx=target.getX()-actor.getX(),dy=target.getY()-actor.getY(),distance=Math.max(.001,Math.hypot(dx,dy));
-            hits.add(new ServerHumanCommittedHit(damage,target.getHitForce(),(float)(dx/distance),(float)(dy/distance)));
+            hits.add(new ServerHumanCommittedHit(damage,target.getHitForce(),(float)(dx/distance),(float)(dy/distance),shove));
         }
         actor.setAttackTargetSquare(target.getCurrentSquare());
         PlayerHit packet=hit?(target instanceof IsoZombie z?new ServerHumanHitPacket(actor,weapon,z,hits):new ServerHumanPlayerHitPacket(actor,weapon,(zombie.characters.IsoPlayer)target,hits)):new ServerHumanMissPacket(actor,weapon);
@@ -168,6 +177,7 @@ final class ServerHumanCombatNetwork {
 
         @Override public void close() {
             actor.setAttackType(AttackType.NONE);
+            actor.setDoShove(false);
             actor.setAimAtFloor(false);
             actor.clearVariable("ZombieHitReaction");
         }

@@ -29,6 +29,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static cloud.apocalipse.pz.companion.Wire.Kind.*;
 
@@ -78,6 +79,8 @@ final class CompanionListener implements AutoCloseable {
     private static final class Peer {
         volatile long deadline = deadlineAfter(HANDSHAKE_MS);
         Thread worker;
+        final AtomicBoolean chunkInFlight = new AtomicBoolean();
+        Thread chunkWorker;
     }
 
     static final class Session {
@@ -92,6 +95,7 @@ final class CompanionListener implements AutoCloseable {
         volatile Wire.ActorState actor = Wire.ActorState.WAITING;
         volatile boolean worldRequested;
         volatile CompanionWorld.Request worldRequest;
+        volatile CompanionWorld.Request chunkRequest;
         boolean worldBootstrapped;
         volatile MovementWork movementRequest;
         volatile ZombieWork zombieRequest;
@@ -223,7 +227,7 @@ final class CompanionListener implements AutoCloseable {
                     session.id(), session.generation(), session.keyId());
             var bytes = new ByteArrayOutputStream();
             new Wire.Welcome(session.id(), build, steam, actorAdmission, session.keyId()).write(new DataOutputStream(bytes));
-            Wire.send(output, WELCOME, session.generation(), 1, bytes.toByteArray());
+            send(output, WELCOME, session.generation(), 1, bytes.toByteArray());
             peer.deadline = deadlineAfter(Wire.IDLE_MS);
             for (long request = 2; request > 0; request++) {
                 frame = Wire.readHeader(input);
@@ -270,30 +274,30 @@ final class CompanionListener implements AutoCloseable {
                 if (frame.size() > maximum) throw new IOException("Unexpected companion payload");
                 if (frame.matches(CLOSE, session.generation(), request)) {
                     release(session, "CLIENT_CLOSE");
-                    Wire.send(output, CLOSED, session.generation(), request);
+                    send(output, CLOSED, session.generation(), request);
                     return;
                 }
                 if (frame.matches(PING, session.generation(), request)) {
-                    Wire.send(output, PONG, session.generation(), request);
+                    send(output, PONG, session.generation(), request);
                 } else if (frame.matches(CONTENT_MANIFEST, session.generation(), request)) {
                     var offer = content.offer();
                     bytes.reset();
                     var response = new DataOutputStream(bytes);
                     response.writeByte(offer != null ? 1 : content.failed() ? 2 : 0);
                     if (offer != null) offer.write(response);
-                    Wire.send(output, CONTENT_OFFER, session.generation(), request, bytes.toByteArray());
+                    send(output, CONTENT_OFFER, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(CONTENT_FETCH, session.generation(), request)) {
                     var payload = Wire.payload(input, frame);
                     String digest = payload.readUTF();
                     long offset = payload.readLong();
                     Wire.requireEnd(payload);
-                    Wire.send(output, CONTENT_BYTES, session.generation(), request, content.read(digest, offset));
+                    send(output, CONTENT_BYTES, session.generation(), request, content.read(digest, offset));
                 } else if (frame.matches(CONTENT_READY, session.generation(), request)) {
                     var payload = Wire.payload(input, frame);
                     String digest = payload.readUTF();
                     var proof = Wire.Checksums.read(payload);
                     session.contentValidated = content.accepts(digest, proof);
-                    Wire.send(output, CONTENT_RESULT, session.generation(), request,
+                    send(output, CONTENT_RESULT, session.generation(), request,
                             new byte[]{(byte) (session.contentValidated ? 1 : 0)});
                     System.out.printf("NPC_COMPANION_CONTENT_%s session=%s%n",
                             session.contentValidated ? "VALIDATED" : "REJECTED", session.id());
@@ -303,57 +307,56 @@ final class CompanionListener implements AutoCloseable {
                     short actor = payload.readShort();
                     Wire.requireEnd(payload);
                     var capture = captureWorld(session, new CompanionWorld.Request(actor, null));
-                    Wire.send(output, WORLD_BASELINE, session.generation(), request, capture.data());
+                    send(output, WORLD_BASELINE, session.generation(), request, capture.data());
                     session.worldBootstrapped = true;
                 } else if (frame.matches(WORLD_TIME, session.generation(), request)) {
                     var payload = Wire.payload(input, frame);
                     short actor = payload.readShort();
                     Wire.requireEnd(payload);
                     var capture = captureWorld(session, CompanionWorld.Request.clock(actor));
-                    Wire.send(output, WORLD_TIME_STATE, session.generation(), request, capture.data());
+                    send(output, WORLD_TIME_STATE, session.generation(), request, capture.data());
                 } else if (frame.matches(WORLD_CHUNK, session.generation(), request)) {
                     var query = Wire.ChunkQuery.read(Wire.payload(input, frame));
-                    var capture = captureWorld(session, new CompanionWorld.Request(query.actorId(), query));
-                    Wire.send(output, WORLD_CHUNK_STATE, session.generation(), request, CompanionWorld.encodeChunk(query, capture));
+                    startChunk(raw, peer, output, session, request, query);
                 } else if (frame.matches(ACTOR_MOVEMENT, session.generation(), request)) {
                     var movement = Wire.MovementRequest.read(Wire.payload(input, frame));
                     var result = moveActor(session, new MovementWork(movement));
                     bytes.reset();
                     result.write(new DataOutputStream(bytes));
-                    Wire.send(output, ACTOR_MOVEMENT_RESULT, session.generation(), request, bytes.toByteArray());
+                    send(output, ACTOR_MOVEMENT_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ACTOR_DOOR, session.generation(), request)) {
                     if (!session.worldBootstrapped) throw new IOException("Door action requires a world baseline");
                     var door = Wire.DoorRequest.read(Wire.payload(input, frame));
                     var capture = captureWorld(session, CompanionWorld.Request.door(door));
-                    Wire.send(output, ACTOR_DOOR_RESULT, session.generation(), request, capture.data());
+                    send(output, ACTOR_DOOR_RESULT, session.generation(), request, capture.data());
                 } else if (frame.matches(ACTOR_MELEE, session.generation(), request)) {
                     var intent = MeleeWire.Request.read(Wire.payload(input, frame));
-                    Wire.send(output, ACTOR_MELEE_RESULT, session.generation(), request,
+                    send(output, ACTOR_MELEE_RESULT, session.generation(), request,
                             new byte[]{(byte)(melee(session, new MeleeWork(intent)) ? 1 : 0)});
                 } else if (frame.matches(ACTOR_CONTAINER, session.generation(), request)) {
                     var intent = ContainerActionWire.Request.read(Wire.payload(input, frame));
                     var result = container(session, new ContainerWork(intent));
                     bytes.reset();
                     result.write(new DataOutputStream(bytes));
-                    Wire.send(output, ACTOR_CONTAINER_RESULT, session.generation(), request, bytes.toByteArray());
+                    send(output, ACTOR_CONTAINER_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ACTOR_FIREARM, session.generation(), request)) {
                     var intent = FirearmWire.Request.read(Wire.payload(input, frame));
                     var result = firearm(session, new FirearmWork(intent));
                     bytes.reset();
                     result.write(new DataOutputStream(bytes));
-                    Wire.send(output, ACTOR_FIREARM_RESULT, session.generation(), request, bytes.toByteArray());
+                    send(output, ACTOR_FIREARM_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ACTOR_SELF_CARE, session.generation(), request)) {
                     var requestBody = SelfCareWire.Request.read(Wire.payload(input, frame));
                     var result = selfCare(session, new SelfCareWork(requestBody));
                     bytes.reset();
                     result.write(new DataOutputStream(bytes));
-                    Wire.send(output, ACTOR_SELF_CARE_RESULT, session.generation(), request, bytes.toByteArray());
+                    send(output, ACTOR_SELF_CARE_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ACTOR_ACTION, session.generation(), request)) {
                     var action = ActionWire.Request.read(Wire.payload(input, frame));
                     var result = executeAction(session, action);
                     bytes.reset();
                     result.write(new DataOutputStream(bytes));
-                    Wire.send(output, ACTOR_ACTION_RESULT, session.generation(), request, bytes.toByteArray());
+                    send(output, ACTOR_ACTION_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ZOMBIE_EXCHANGE, session.generation(), request)
                         || frame.matches(OBSERVE_EXCHANGE, session.generation(), request)) {
                     boolean observe = frame.kind() != ZOMBIE_EXCHANGE;
@@ -366,13 +369,13 @@ final class CompanionListener implements AutoCloseable {
                     var response = new DataOutputStream(bytes);
                     if (observe) result.write(response);
                     else result.zombies().write(response);
-                    Wire.send(output, observe ? OBSERVE_RESULT : ZOMBIE_RESULT, session.generation(), request, bytes.toByteArray());
+                    send(output, observe ? OBSERVE_RESULT : ZOMBIE_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(MOD_COMMAND, session.generation(), request)) {
                     var command = ModWire.Command.read(Wire.payload(input, frame));
                     var result = modCommand(session, new ModWork(command));
                     bytes.reset();
                     result.write(new DataOutputStream(bytes));
-                    Wire.send(output, MOD_RESULT, session.generation(), request, bytes.toByteArray());
+                    send(output, MOD_RESULT, session.generation(), request, bytes.toByteArray());
                 } else if (frame.matches(ACTOR_ACQUIRE, session.generation(), request)) {
                     if (!session.contentValidated) throw new IOException("Companion content has not been validated");
                     var control = Wire.ActorControl.read(Wire.payload(input, frame));
@@ -383,7 +386,7 @@ final class CompanionListener implements AutoCloseable {
                     if (actorAdmission) session.actorControl = control;
                     bytes.reset();
                     (actorAdmission ? session.actor : Wire.ActorState.UNAVAILABLE).write(new DataOutputStream(bytes));
-                    Wire.send(output, ACTOR_STATE, session.generation(), request, bytes.toByteArray());
+                    send(output, ACTOR_STATE, session.generation(), request, bytes.toByteArray());
                 } else {
                     throw new IOException("Unexpected companion message or sequence");
                 }
@@ -407,6 +410,7 @@ final class CompanionListener implements AutoCloseable {
                         failure.getCause() == null ? failure.getMessage() : failure.getCause());
             }
         } finally {
+            if (peer.chunkWorker != null) peer.chunkWorker.interrupt();
             if (session != null) release(session, reason);
             peers.remove(raw);
             capacity.release();
@@ -433,6 +437,48 @@ final class CompanionListener implements AutoCloseable {
             work.result().cancel(false);
             session.containerRequest = null;
         }
+    }
+
+    private void startChunk(Socket raw, Peer peer, DataOutputStream output, Session session, long sequence,
+                            Wire.ChunkQuery query) throws IOException {
+        var baseline = session.actor.baseline();
+        if (!owns(session) || !session.contentValidated || !session.worldBootstrapped
+                || baseline == null || baseline.onlineId() != query.actorId()) {
+            throw new IOException("World streaming requires an admitted actor");
+        }
+        if (!peer.chunkInFlight.compareAndSet(false, true)) throw new IOException("Companion chunk window exceeded");
+        var work = new CompanionWorld.Request(query.actorId(), query);
+        session.worldRequested = true;
+        session.chunkRequest = work;
+        peer.chunkWorker = Thread.ofVirtual().name("npc-companion-chunk").start(() -> {
+            try {
+                var capture = work.result().get(10, TimeUnit.SECONDS);
+                var payload = CompanionWorld.encodeChunk(query, capture);
+                synchronized (output) {
+                    session.chunkRequest = null;
+                    peer.chunkInFlight.set(false);
+                    if (owns(session)) send(output, WORLD_CHUNK_STATE, session.generation(), sequence, payload);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (Exception failure) {
+                System.err.println("NPC_COMPANION_CHUNK_FAILED sequence=" + sequence + " reason=" + failure);
+                closeSocket(raw);
+            } finally {
+                work.result().cancel(false);
+            }
+        });
+    }
+
+    private static void send(DataOutputStream output, Wire.Kind kind, long generation, long sequence, byte[] payload)
+            throws IOException {
+        synchronized (output) {
+            Wire.send(output, kind, generation, sequence, payload);
+        }
+    }
+
+    private static void send(DataOutputStream output, Wire.Kind kind, long generation, long sequence) throws IOException {
+        send(output, kind, generation, sequence, new byte[0]);
     }
 
     private CompanionWorld.Capture captureWorld(Session session, CompanionWorld.Request request) throws IOException {
@@ -618,7 +664,7 @@ final class CompanionListener implements AutoCloseable {
     private static void reject(DataOutputStream output, Wire.Rejection reason) throws IOException {
         var bytes = new ByteArrayOutputStream(1);
         reason.write(new DataOutputStream(bytes));
-        Wire.send(output, REJECT, 0, 1, bytes.toByteArray());
+        send(output, REJECT, 0, 1, bytes.toByteArray());
         System.out.println("NPC_COMPANION_REFUSED " + reason);
     }
 

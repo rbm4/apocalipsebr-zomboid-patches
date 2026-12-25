@@ -398,13 +398,22 @@ public final class ServerHumanFactory {
         return hasCompanion(key, onlineId) ? humans.get(key).player : null;
     }
 
+    public synchronized void companionVehicleSeat(String key, short onlineId, zombie.vehicles.BaseVehicle car,
+                                                   int seat, boolean entering) {
+        requireOwner();
+        if (!hasCompanion(key, onlineId)) return;
+        var human = humans.get(key);
+        for (var viewer : human.viewers) ServerHumanTransport.vehicleSeat(human, viewer, car, seat, entering);
+        ServerHumanTransport.movement(human);
+    }
+
     public synchronized boolean companionActionStationary(String key, short onlineId, int actorInstance) {
         if (!hasCompanion(key, onlineId)) return false;
         var human = humans.get(key);
         var player = human.player;
         return player.getID() == actorInstance && !player.isDead() && !player.isAsleep()
                 && !player.isOnFloor() && player.getCurrentSquare() != null
-                && !human.state.snapshot().dead() && human.movement.stationary();
+                && player.getVehicle() == null && !human.state.snapshot().dead() && human.movement.stationary();
     }
 
     public synchronized boolean equipCompanionWeapon(String key, short onlineId, int actorInstance, int weaponId) {
@@ -431,26 +440,37 @@ public final class ServerHumanFactory {
         var human = humans.get(key);
         var actor = human.player;
         if (actor.getID() != request.actorInstance() || actor.isDead() || actor.isAsleep() || actor.isOnFloor()
-                || human.state.snapshot().dead() || human.movement.traversing() || actor.getCurrentSquare() == null) return false;
-        if (!(actor.getPrimaryHandItem() instanceof zombie.inventory.types.HandWeapon weapon)
-                || weapon.getID() != request.weaponId() || weapon.getCondition() <= 0 || weapon.isRanged()
-                || actor.getInventory().getItemWithID(request.weaponId()) != weapon) return false;
+                || human.state.snapshot().dead() || actor.isStaggerBack() || actor.hasHitReaction() || !human.motionAllowed()
+                || !human.movement.stationary() || actor.getCurrentSquare() == null) return false;
+        var weapon = request.shove() ? actor.bareHands
+                : actor.getPrimaryHandItem() instanceof zombie.inventory.types.HandWeapon held ? held : null;
+        if (weapon == null || !request.shove() && (weapon.getID() != request.weaponId()
+                || weapon.getCondition() <= 0 || weapon.isRanged()
+                || actor.getInventory().getItemWithID(request.weaponId()) != weapon)) return false;
         var map = zombie.network.ServerMap.instance;
         var target = map == null ? null : map.zombieMap.get(request.zombieId());
         if (target == null || target.getOnlineID() != request.zombieId() || target.getID() != request.zombieInstance()
                 || target.isDead() || !(target.getHealth() > 0) || target.getCurrentSquare() == null
                 || actor.getZi() != target.getZi()
-                || !cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies.canStrikeServerOwned(target)) return false;
+                || (request.shove()
+                    ? !cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies.canShoveServerOwned(target, actor)
+                    : !cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies.canStrikeServerOwned(target))) return false;
         double distance = Math.hypot(actor.getX() - target.getX(), actor.getY() - target.getY());
-        float range = weapon.getMaxRange(actor);
+        float range = request.shove() ? .85f : weapon.getMaxRange(actor);
+        if (request.shove() && target.isOnFloor()) return false;
         if (!Float.isFinite(range) || !(distance <= Math.min(range, 3.F))
                 || !ServerHumanAttackLine.clear(human, target, actor.getX(), actor.getY(), false)) return false;
         var los = zombie.iso.LosUtil.lineClear(actor.getCell(), actor.getXi(), actor.getYi(), actor.getZi(),
                 target.getXi(), target.getYi(), target.getZi(), false);
         if (los == zombie.iso.LosUtil.TestResults.Blocked || los == zombie.iso.LosUtil.TestResults.ClearThroughClosedDoor) return false;
-        actor.setUseHandWeapon(weapon);
-        ServerHumanCombatNetwork.resolveOwnedAttack(human, weapon, target, target.isOnFloor(), request.operation(), 1,
-                now, ignored -> false);
+        if (request.shove()) {
+            ServerHumanCombatNetwork.resolveOwnedShove(human, target, request.operation(), now);
+            cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieController.getInstance().hit(target);
+        } else {
+            actor.setUseHandWeapon(weapon);
+            ServerHumanCombatNetwork.resolveOwnedAttack(human, weapon, target, target.isOnFloor(), request.operation(), 1,
+                    now, ignored -> false);
+        }
         return true;
     }
 

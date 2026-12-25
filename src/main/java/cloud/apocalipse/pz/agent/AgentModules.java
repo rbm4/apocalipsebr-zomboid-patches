@@ -61,7 +61,7 @@ public final class AgentModules {
     private static final List<AgentModule> MODULES = List.of(
         new OptionalAnimationFoldersModule(),
         new AssetLogModule(),
-        new XmlCaseModule(), new WorkshopModule(), new TelemetryModule(), new PostgresModule(), new cloud.apocalipse.pz.agent.features.postgres.dictionary.DictionaryModule(), new cloud.apocalipse.pz.agent.features.postgres.dictionary.DictionaryDecodeModule(), new NpcModule(), new cloud.apocalipse.pz.agent.features.lua.LuaModule(), new cloud.apocalipse.pz.agent.features.postgres.player.PlayerModule(), new cloud.apocalipse.pz.agent.features.lua.login.AsyncAccountsModule(),
+        new XmlCaseModule(), new cloud.apocalipse.pz.agent.features.hotfixes.ZombieSoundModule(), new WorkshopModule(), new TelemetryModule(), new PostgresModule(), new cloud.apocalipse.pz.agent.features.postgres.dictionary.DictionaryModule(), new cloud.apocalipse.pz.agent.features.postgres.dictionary.DictionaryDecodeModule(), new NpcModule(), new cloud.apocalipse.pz.agent.features.lua.LuaModule(), new cloud.apocalipse.pz.agent.features.postgres.player.PlayerModule(), new cloud.apocalipse.pz.agent.features.lua.login.AsyncAccountsModule(),
         new ServerShutdownModule(), new AsyncWorkshopModule(), new ClientMenuModule(), new ProxySessionModule(), new SteamPeerModule(),
         new CompanionModule(),
         new ClientStartupModule(), new JavaEventsModule(), new LuaCallbackTelemetryModule(), new ClientFrameTelemetryModule(),

@@ -80,7 +80,7 @@ final class CompanionObservations {
         int limit = Math.min(contacts.size(), ObservationWire.CONTACT_LIMIT);
         return new ObservationWire.Snapshot(actor.getX(), actor.getY(), actor.getZ(), Math.clamp(health, 0, 1),
                 Math.clamp(endurance, 0, 1), alive, actor.isAsleep(), actor.isOnFloor(), gait,
-                complete && contacts.size() <= limit, wounded, bleeding, actor.getDirectionAngleRadians(), contacts.subList(0, limit));
+                complete && contacts.size() <= limit, wounded, bleeding, actor.getDirectionAngleRadians(), contacts.subList(0, limit), actor.isStaggerBack() || actor.hasHitReaction(), actor.getID());
     }
 
     private static void addVisible(IsoPlayer actor, IsoGameCharacter body, Set<Wire.ChunkPosition> streamed,
@@ -105,7 +105,7 @@ final class CompanionObservations {
         else if (!CompanionZombies.owns(zombie)) kind = ObservationWire.Kind.SERVER_ZOMBIE;
         else if (grants.grants().stream().anyMatch(grant -> grant.id() == zombie.onlineId)) kind = ObservationWire.Kind.LEASE_ZOMBIE;
         else kind = ObservationWire.Kind.OTHER_LEASE_ZOMBIE;
-        return new ObservationWire.Contact(kind, zombie.onlineId, zombie.getID(), zombie.getX(), zombie.getY(), zombie.getZ(), null, zombie.getDirectionAngleRadians(), zombie.getTarget() == actor);
+        return new ObservationWire.Contact(kind, zombie.onlineId, zombie.getID(), zombie.getX(), zombie.getY(), zombie.getZ(), null, zombie.getDirectionAngleRadians(), zombie.getTarget() == actor, zombie.isStaggerBack() || zombie.isKnockedDown() || zombie.isOnFloor());
     }
 
     private static double distance(IsoPlayer actor, float x, float y) {

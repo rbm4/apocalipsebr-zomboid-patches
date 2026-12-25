@@ -77,6 +77,7 @@ final class CompanionActors {
         final CompanionMeleeHistory melee = new CompanionMeleeHistory();
         final CompanionFirearmHistory firearm = new CompanionFirearmHistory();
         final CompanionContainerActions containerActions = new CompanionContainerActions();
+        final CompanionVehicle vehicle = new CompanionVehicle();
         final CompanionOutdoorWork outdoor = new CompanionOutdoorWork();
         long lastFortificationSurvey;
         CompanionFortification.Survey fortification;
@@ -91,6 +92,7 @@ final class CompanionActors {
         boolean persistent;
         boolean needsLoaded;
         long nextNearbyWorldAt;
+        int nearbyFloor = Integer.MIN_VALUE;
         long nextDialogueAt;
         NearbyWorldWire.View lastNearbyWorld;
 
@@ -101,7 +103,11 @@ final class CompanionActors {
         }
 
         void recenter(Wire.MovementResult result) {
-            var next = Wire.ChunkPosition.at(result.x(), result.y());
+            recenter(result.x(), result.y());
+        }
+
+        void recenter(float x, float y) {
+            var next = Wire.ChunkPosition.at(x, y);
             if (center.equals(next)) return;
             center = next;
             streamed.removeIf(chunk -> !next.contains(chunk));
@@ -126,6 +132,8 @@ final class CompanionActors {
     private final CompanionNearbyWorld nearbyWorld = new CompanionNearbyWorld();
     private final CompanionWorldSounds worldSounds = new CompanionWorldSounds();
     private long lastWorldGeneration;
+    private long lastChunkGeneration;
+    private int ownerTicks;
     private long nextAdmission = System.nanoTime();
     private long lastAdmissionGeneration;
     private CompanionNeedsLua needsLua;
@@ -142,6 +150,7 @@ final class CompanionActors {
         long now = System.nanoTime();
         if (!ServerHumanFactory.ready()) {
             leases.values().forEach(lease -> {
+                lease.vehicle.close();
                 lease.zombies.close();
                 lease.needs.update(null, 0, now, false);
                 lease.firearmTiming.clear();
@@ -155,7 +164,10 @@ final class CompanionActors {
             nearbyWorld.clear();
             worldSounds.clear();
             leases.keySet().forEach(session -> session.actor = Wire.ActorState.WAITING);
-            leases.values().forEach(lease -> lease.zombies.close());
+            leases.values().forEach(lease -> {
+                lease.vehicle.close();
+                lease.zombies.close();
+            });
             leases.values().forEach(lease -> {
                 lease.firearmTiming.clear();
                 lease.presentedReload = null;
@@ -186,6 +198,7 @@ final class CompanionActors {
                 lease.firearmTiming.clear();
                 settleNeedsBeforeRelease(entry.getKey(), lease, factory, now);
                 iterator.remove();
+                lease.vehicle.close();
                 lease.zombies.close();
                 PlayerRuntime.forgetCompanionCreation(lease.creation);
                 factory.removeCompanion(lease.key, lease.baseline.onlineId());
@@ -199,16 +212,26 @@ final class CompanionActors {
                     lease.creation = null;
                     activate(entry.getKey(), lease);
                 }
-                lease.zombies.prune(factory.companionPlayer(lease.key, lease.baseline.onlineId()), lease.streamed, now);
+                var body = factory.companionPlayer(lease.key, lease.baseline.onlineId());
+                lease.vehicle.tick(body, lease.streamed, now);
+                if (body != null && body.getVehicle() != null) {
+                    CompanionVehicle.refreshSquare(body);
+                    lease.recenter(body.getX(), body.getY());
+                }
+                lease.zombies.prune(body, lease.streamed, now);
                 ServerMap.instance.characterIn(lease.center.x(), lease.center.y(), entry.getKey().worldRequested ? 15 : 1);
                 updateNeeds(entry.getKey(), lease, factory, now);
             }
         }
 
-        // One owner request per tick, rotating by session generation.
+        // Keep one owner request per tick. Reserve every fourth opportunity for a
+        // pending chunk so sustained movement cannot starve the streaming window.
+        boolean chunkTurn = (++ownerTicks & 3) == 0;
+        int bestPriority = 0;
         Map.Entry<CompanionListener.Session, Lease> first = null;
         Map.Entry<CompanionListener.Session, Lease> next = null;
         for (var entry : leases.entrySet()) {
+            var chunk = entry.getKey().chunkRequest;
             var pending = entry.getKey().worldRequest;
             var movement = entry.getKey().movementRequest;
             var zombies = entry.getKey().zombieRequest;
@@ -217,21 +240,32 @@ final class CompanionActors {
             var melee = entry.getKey().meleeRequest;
             var firearm = entry.getKey().firearmRequest;
             var container = entry.getKey().containerRequest;
-            boolean firearmEligible = firearm != null && !firearm.result().isDone();
-            if ((pending == null || pending.result().isDone()) && (movement == null || movement.result().isDone())
-                    && (zombies == null || zombies.result().isDone()) && (mod == null || mod.result().isDone())
-                    && (selfCare == null || selfCare.result().isDone())
-                    && (melee == null || melee.result().isDone())
-                    && (container == null || container.result().isDone())
-                    && !firearmEligible
-                    || !listener.owns(entry.getKey())) continue;
+            if (!listener.owns(entry.getKey())) continue;
+            boolean hasChunk = chunk != null && !chunk.result().isDone();
+            boolean urgent = movement != null && !movement.result().isDone()
+                    || melee != null && !melee.result().isDone()
+                    || firearm != null && !firearm.result().isDone();
+            boolean foreground = urgent || pending != null && !pending.result().isDone()
+                    || zombies != null && !zombies.result().isDone() || mod != null && !mod.result().isDone()
+                    || selfCare != null && !selfCare.result().isDone()
+                    || container != null && !container.result().isDone();
+            int priority = hasChunk && chunkTurn ? 4 : urgent ? 3 : foreground ? 2 : hasChunk ? 1 : 0;
+            if (priority == 0 || priority < bestPriority) continue;
+            if (priority > bestPriority) {
+                bestPriority = priority;
+                first = null;
+                next = null;
+            }
             long generation = entry.getKey().generation();
+            long previous = priority == 4 || priority == 1 ? lastChunkGeneration : lastWorldGeneration;
             if (first == null || generation < first.getKey().generation()) first = entry;
-            if (generation > lastWorldGeneration && (next == null || generation < next.getKey().generation())) next = entry;
+            if (generation > previous && (next == null || generation < next.getKey().generation())) next = entry;
         }
         var selected = next != null ? next : first;
         if (selected != null) {
-            lastWorldGeneration = selected.getKey().generation();
+            boolean chunkSelected = bestPriority == 4 || bestPriority == 1;
+            if (chunkSelected) lastChunkGeneration = selected.getKey().generation();
+            else lastWorldGeneration = selected.getKey().generation();
             var pending = selected.getKey().worldRequest;
             var lease = selected.getValue();
             var movement = selected.getKey().movementRequest;
@@ -241,7 +275,22 @@ final class CompanionActors {
             var melee = selected.getKey().meleeRequest;
             var firearm = selected.getKey().firearmRequest;
             var container = selected.getKey().containerRequest;
-            if (container != null && !container.result().isDone()) {
+            if (chunkSelected) {
+                var chunk = selected.getKey().chunkRequest;
+                if (chunk != null && !chunk.result().isDone()) {
+                    var position = new Wire.ChunkPosition(chunk.chunk().x(), chunk.chunk().y());
+                    if (!lease.center.contains(position)) {
+                        // The preceding movement may have retired this query's tile.
+                        chunk.result().complete(new CompanionWorld.Capture(Wire.ChunkStatus.WAITING, null, null));
+                    } else {
+                        world.capture(chunk, lease.baseline, lease.center, lease.key, factory);
+                        if (chunk.result().isDone() && !chunk.result().isCompletedExceptionally()) {
+                            if (chunk.result().getNow(null).status() == Wire.ChunkStatus.SNAPSHOT) lease.streamed.add(position);
+                            else lease.streamed.remove(position);
+                        }
+                    }
+                }
+            } else if (container != null && !container.result().isDone()) {
                 lease.outdoor.interrupt();
                 var session = selected.getKey();
                 var request = container.request();
@@ -287,6 +336,43 @@ final class CompanionActors {
                     var player = factory.companionPlayer(lease.key, mod.request().actorId());
                     if (!listener.owns(session) || !lease.streamed.contains(lease.center)) {
                         mod.result().complete(ModWire.Result.REJECTED);
+                    } else if ("ALifeRoutine".equals(mod.request().module())
+                            && "melee_equip".equals(mod.request().command())) {
+                        var weapon = player == null ? null : preferredMelee(player);
+                        boolean equipped = weapon != null && lease.presentedReload == null && session.actorControl.isALife()
+                                && session.actor.status() == Wire.ActorStatus.ACTIVE && firearmAvailable(session, lease)
+                                && factory.equipCompanionWeapon(lease.key, mod.request().actorId(), player.getID(), weapon.getID());
+                        if (equipped) lease.aimTarget = null;
+                        if (!equipped && player != null && session.actorControl.isALife()) {
+                            System.out.printf("NPC_COMPANION_MELEE_EQUIP_REJECTED actor=%d reason=%s %s%n",
+                                    mod.request().actorId(), weapon == null ? "no_usable_melee" : "equip_validation",
+                                    meleeLoadout(player));
+                        }
+                        mod.result().complete(new ModWire.Result(true, equipped ? "equipped" : "failed"));
+                    } else if ("ALifeRoutine".equals(mod.request().module())
+                            && mod.request().command().startsWith("vehicle_")) {
+                        var request = mod.request();
+                        boolean boarding = "vehicle_enter".equals(request.command()) || "vehicle_passenger".equals(request.command());
+                        boolean active = session.actorControl.isALife() && session.actor.status() == Wire.ActorStatus.ACTIVE;
+                        if (!active || player == null || boarding && player.getVehicle() == null
+                                && !factory.companionActionStationary(lease.key, request.actorId(), player.getID())) {
+                            mod.result().complete(ModWire.Result.REJECTED);
+                        } else {
+                            lease.outdoor.interrupt();
+                            var previous = player.getVehicle();
+                            int seat = previous == null ? -1 : previous.getSeat(player);
+                            String outcome = lease.vehicle.request(player, request.command(), request.payload(), lease.streamed, now);
+                            var vehicle = player.getVehicle();
+                            if (vehicle != previous) {
+                                if (vehicle == null) {
+                                    factory.companionVehicleSeat(lease.key, request.actorId(), previous, seat, false);
+                                } else {
+                                    factory.companionVehicleSeat(lease.key, request.actorId(), vehicle, vehicle.getSeat(player), true);
+                                }
+                                lease.recenter(player.getX(), player.getY());
+                            }
+                            mod.result().complete(new ModWire.Result(true, outcome));
+                        }
                     } else if ("ALifeRoutine".equals(mod.request().module())) {
                         mod.result().complete(session.actorControl.isALife()
                                 ? outdoor(factory, player, lease, mod.request(), now) : ModWire.Result.REJECTED);
@@ -342,16 +428,27 @@ final class CompanionActors {
                     }
                     var firearmEquipment = snapshot != null && snapshot.alive() && player != null
                             ? firearmEquipment(player) : null;
+                    if (snapshot != null && snapshot.alive() && !snapshot.asleep() && !snapshot.onFloor()
+                            && !snapshot.staggered() && selected.getKey().actorControl.isALife()
+                            && selected.getKey().actor.status() == Wire.ActorStatus.ACTIVE
+                            && listener.owns(selected.getKey()) && player.getVehicle() == null
+                            && preferredMelee(player) == null) {
+                        CompanionGroundMelee.pickUpCrowbar(player, lease.streamed);
+                    }
                     var equipCandidate = snapshot != null && snapshot.alive() && snapshot.complete() && player != null
                             ? equipCandidate(player) : null;
                     NearbyWorldWire.View nearby = null;
-                    if (snapshot != null && snapshot.alive() && player != null
-                            && (lease.nextNearbyWorldAt == 0 || now - lease.nextNearbyWorldAt >= 0)) {
+                    if (!CompanionNearbyWorld.supports(snapshot) || player == null) {
+                        // Stair movement carries fractional height. Nearby geometry belongs to one tile floor.
+                        lease.lastNearbyWorld = null;
+                        lease.nextNearbyWorldAt = 0;
+                        lease.nearbyFloor = Integer.MIN_VALUE;
+                    } else if (lease.nearbyFloor != (int) snapshot.z()
+                            || lease.nextNearbyWorldAt == 0 || now - lease.nextNearbyWorldAt >= 0) {
                         nearby = nearbyWorld.capture(player, lease.streamed, worldSounds.nearby(player, now));
                         lease.lastNearbyWorld = nearby;
+                        lease.nearbyFloor = (int) snapshot.z();
                         lease.nextNearbyWorldAt = now + TimeUnit.SECONDS.toNanos(1);
-                    } else if (snapshot == null || !snapshot.alive()) {
-                        lease.lastNearbyWorld = null;
                     }
                     zombies.result().complete(new ObservationWire.Exchange(
                             grants, snapshot, needs, selfCareView, meleeEquipment, firearmEquipment, equipCandidate, nearby));
@@ -371,17 +468,12 @@ final class CompanionActors {
                 } catch (Exception | LinkageError error) {
                     movement.result().completeExceptionally(error);
                 }
-            } else if (pending != null) {
+            } else if (pending != null && !pending.result().isDone()) {
                 var door = pending.door();
                 if (door != null && !lease.streamed.contains(Wire.ChunkPosition.at(door.x(), door.y()))) {
                     pending.result().complete(new CompanionWorld.Capture(Wire.ChunkStatus.MISSING, new byte[0], new byte[0]));
                 } else {
                     world.capture(pending, lease.baseline, lease.center, lease.key, factory);
-                }
-                if (pending.chunk() != null && pending.result().isDone() && !pending.result().isCompletedExceptionally()) {
-                    var chunk = new Wire.ChunkPosition(pending.chunk().x(), pending.chunk().y());
-                    if (pending.result().getNow(null).status() == Wire.ChunkStatus.SNAPSHOT) lease.streamed.add(chunk);
-                    else lease.streamed.remove(chunk);
                 }
             }
         }
@@ -457,7 +549,11 @@ final class CompanionActors {
             var lease = new Lease(key, baseline);
             if (session.actorControl.isALife() || profile != null) {
                 var player = factory.companionPlayer(key, id);
-                CompanionStarterLoadout.seed(player, session.actorControl.isALife(), restore);
+                boolean seeded = CompanionStarterLoadout.seed(player, session.actorControl.isALife(), restore);
+                if (session.actorControl.isALife()) {
+                    System.out.printf("NPC_COMPANION_MELEE_LOADOUT actor=%d name=%s restored=%s seeded=%s %s%n",
+                            id, name, restore, seeded, meleeLoadout(player));
+                }
                 if (profile != null) {
                     lease.creation = PlayerRuntime.trackCompanion(player, worldName, profile);
                     factory.companionTracked(key, id);
@@ -1140,7 +1236,10 @@ final class CompanionActors {
             leases.forEach((session, lease) -> settleNeedsBeforeRelease(session, lease, owner, now));
         }
         leases.values().forEach(lease -> PlayerRuntime.forgetCompanionCreation(lease.creation));
-        leases.values().forEach(lease -> lease.zombies.close());
+        leases.values().forEach(lease -> {
+            lease.vehicle.close();
+            lease.zombies.close();
+        });
         if (owner != null && ServerHumanFactory.ready() && owner == ServerHumanFactory.getInstance()) {
             leases.forEach((session, lease) -> {
                 try {
@@ -1176,6 +1275,32 @@ final class CompanionActors {
     private static void keepLoaded(int x, int y, int width) {
         // One native server cell ahead of postupdate; no client-specified area or world reference crosses the wire.
         ServerMap.instance.characterIn(x / 8, y / 8, width);
+    }
+
+    private static String meleeLoadout(IsoPlayer player) {
+        var inventory = player.getInventory();
+        var crowbar = inventory.getFirstTypeRecurse(CompanionStarterLoadout.CROWBAR);
+        var selected = preferredMelee(player);
+        String crowbarStatus = crowbar == null ? "missing" : crowbar.getContainer() != inventory ? "stowed"
+                : crowbar instanceof HandWeapon weapon && !weapon.isRanged() && weapon.getCondition() > 0
+                        && weapon.getMaxDamage() > 0 && weapon.getID() != 0 ? "usable" : "unusable";
+        return "crowbar=" + crowbarStatus + " condition=" + (crowbar == null ? "-" : crowbar.getCondition())
+                + " candidate=" + (selected == null ? "none" : selected.getFullType());
+    }
+
+    private static HandWeapon preferredMelee(IsoPlayer player) {
+        // Match A-Life Weapons.bestMelee: choose the usable melee weapon with the highest max damage.
+        var inventory = player.getInventory();
+        var items = inventory.getItems();
+        HandWeapon best = null;
+        for (int index = 0; index < Math.min(items.size(), EQUIP_SCAN_LIMIT); index++) {
+            if (items.get(index) instanceof HandWeapon weapon && weapon != player.bareHands && !weapon.isRanged()
+                    && weapon.getContainer() == inventory && weapon.getCondition() > 0 && weapon.getID() != 0
+                    && weapon.getMaxDamage() > 0 && (best == null || weapon.getMaxDamage() > best.getMaxDamage())) {
+                best = weapon;
+            }
+        }
+        return best;
     }
 
     private static ObservationWire.EquipCandidate equipCandidate(IsoPlayer player) {

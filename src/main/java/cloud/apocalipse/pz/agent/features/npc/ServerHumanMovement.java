@@ -288,9 +288,11 @@ final class ServerHumanMovement implements MovementGrid {
         companionMovement = true;
         moving = accepted && request.speed() > 0 && distance > 0;
         companionGait = moving ? proposed : Wire.Gait.IDLE;
-        stepSpeed = moving ? request.speed() : 0;
+        stepSpeed = moving ? acceptedCompanionSpeed(distance, elapsed, request.speed()) : 0;
         companionTravelDirection = (float)Math.IEEEremainder(request.moveDirection(), 2 * Math.PI);
-        companionPredictionUnits = moving ? validateCompanionPrediction(request) : 0;
+        // At a corner, the request can point down the next leg before the accepted step has turned.
+        double projected = (nx - x) * Math.cos(companionTravelDirection) + (ny - y) * Math.sin(companionTravelDirection);
+        companionPredictionUnits = moving && projected >= distance * .95 ? validateCompanionPrediction(request) : 0;
         applyPresentation();
         return accepted;
     }
@@ -349,7 +351,7 @@ final class ServerHumanMovement implements MovementGrid {
         companionMovement = true;
         moving = distance > 0 && request.speed() > 0;
         companionGait = moving ? Wire.Gait.WALK : Wire.Gait.IDLE;
-        stepSpeed = moving ? request.speed() : 0;
+        stepSpeed = moving ? acceptedCompanionSpeed(distance, elapsed, request.speed()) : 0;
         companionTravelDirection = request.moveDirection();
         companionPredictionUnits = 0;
         human.rememberPost();
@@ -364,11 +366,22 @@ final class ServerHumanMovement implements MovementGrid {
         return endurance >= (gait == Wire.Gait.SPRINT ? defaults.sprintMinimum() : defaults.jogMinimum());
     }
 
+    static float acceptedCompanionSpeed(double distance, double elapsedSeconds, float requestedSpeed) {
+        if (!Double.isFinite(distance) || !Double.isFinite(elapsedSeconds) || !Float.isFinite(requestedSpeed)
+                || distance <= 0 || elapsedSeconds <= 0 || requestedSpeed <= 0) return 0;
+        return (float) Math.min(requestedSpeed, distance / Math.max(.05, elapsedSeconds));
+    }
+
+    static int companionUnits(int requestedUnits, float acceptedSpeed) {
+        if (requestedUnits <= 0 || !Float.isFinite(acceptedSpeed) || acceptedSpeed <= 0) return 0;
+        int acceptedUnits = (int) Math.floor(acceptedSpeed * .2 * 8);
+        return Math.min(Math.min(requestedUnits, MovementPrediction.COMPANION_MAX_UNITS), acceptedUnits);
+    }
+
     /** Prediction affects only observer presentation; the submitted position remains authoritative. */
     private int validateCompanionPrediction(Wire.MovementRequest request) {
         if (request.type() != 1) return 0;
-        int units = Math.min(request.distance(), MovementPrediction.units(request.distance() / 8.0 + 0.15,
-                request.speed(), MovementPrediction.COMPANION_MAX_UNITS));
+        int units = companionUnits(request.distance(), stepSpeed);
         float x = human.player.getX(), y = human.player.getY();
         Tile previous = new Tile(human.player.getXi(), human.player.getYi());
         double dx = Math.cos(companionTravelDirection), dy = Math.sin(companionTravelDirection);

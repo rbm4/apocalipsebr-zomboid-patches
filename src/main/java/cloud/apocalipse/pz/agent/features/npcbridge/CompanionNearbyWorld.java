@@ -38,6 +38,10 @@ final class CompanionNearbyWorld {
         knowledge.clear();
     }
 
+    static boolean supports(ObservationWire.Snapshot body) {
+        return body != null && body.alive() && body.z() == Math.floor(body.z());
+    }
+
     NearbyWorldWire.View capture(IsoPlayer player, Set<Wire.ChunkPosition> streamed,
             List<WorldKnowledgeWire.Clue> sounds) {
         var roomViews = new ArrayList<NearbyWorldWire.Room>();

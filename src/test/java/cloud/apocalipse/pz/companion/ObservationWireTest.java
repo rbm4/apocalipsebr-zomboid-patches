@@ -22,11 +22,11 @@ class ObservationWireTest {
     private static final ZombieWire.Result NO_GRANTS = new ZombieWire.Result((short) 768, List.of());
     private static final int SNAPSHOT_FLAGS_OFFSET = 2 + 6 * Float.BYTES;
 
-    @Test void checksV12GoldenReplyAndLeaseFraming() throws IOException {
+    @Test void checksV13GoldenReplyAndLeaseFraming() throws IOException {
         var contact = new ObservationWire.Contact(ObservationWire.Kind.CLIENT_ZOMBIE, (short) 42, 9, 104, 100, 0);
         var result = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of(contact)));
         byte[] payload = encode(result);
-        assertEquals("0c0142c8000042c80000000000003f4000003f0000003f0000005102010102002a0000000942d0000042c80000000000000000000000000000000000030000",
+        assertEquals("0d0142c8000042c80000000000003f4000003f0000003f0000005102010102002a0000000942d0000042c8000000000000000000000000000000000000000000030000",
                 HexFormat.of().formatHex(payload));
         var bytes = new ByteArrayOutputStream();
         Wire.send(new DataOutputStream(bytes), Wire.Kind.OBSERVE_RESULT, 7, 42, payload);
@@ -147,6 +147,25 @@ class ObservationWireTest {
                 new NearbyWorldWire.View(true, List.of(), List.of(), invalid))));
     }
 
+    @Test void soundRadiusUsesFractionalPositionAndIncludesTheBoundary() throws IOException {
+        var inside = soundObservation(100.5f, 100.5f, 120, 102);
+        assertEquals(inside, ObservationWire.Exchange.read(input(encode(inside))));
+        var boundary = soundObservation(100, 100, 120, 100);
+        assertEquals(boundary, ObservationWire.Exchange.read(input(encode(boundary))));
+        var outside = soundObservation(100.5f, 100, 80, 100);
+        assertThrows(IOException.class, () -> encode(outside));
+    }
+
+    private static ObservationWire.Exchange soundObservation(float x, float y, int soundX, int soundY) {
+        var body = new ObservationWire.Snapshot(x, y, 0, 0.75f, 0.5f, true, false, false,
+                Wire.Gait.RUN, true, 2, 1, 0.5f, List.of());
+        var clue = new WorldKnowledgeWire.Clue(9, -1, WorldKnowledgeWire.Kind.SOUND,
+                soundX, soundY, 0, 20, 200, true);
+        var knowledge = new WorldKnowledgeWire.View(List.of(), List.of(), List.of(clue));
+        var world = new NearbyWorldWire.View(true, List.of(), List.of(), knowledge);
+        return new ObservationWire.Exchange(NO_GRANTS, body, null, null, null, null, null, world);
+    }
+
     @Test void verifiesFacingAndTargetingAndRejectsLegacyVersions() throws IOException {
         var contact = new ObservationWire.Contact(ObservationWire.Kind.SERVER_ZOMBIE, (short) 42, 9,
                 104, 100, 0, null, -1.5f, true);
@@ -158,7 +177,7 @@ class ObservationWireTest {
         byte[] invalid = encode(result);
         java.nio.ByteBuffer.wrap(invalid).putFloat(22, Float.NaN);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(invalid)));
-        for (int version = 0; version < 12; version++) {
+        for (int version = 0; version < 13; version++) {
             byte[] old = encode(result);
             old[0] = (byte) version;
             assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(old)));
@@ -180,7 +199,7 @@ class ObservationWireTest {
         ObservationWire.Needs needs = new ObservationWire.Needs(0, 100, 0, 100);
         ObservationWire.Exchange exchange = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), needs);
         byte[] payload = encode(exchange);
-        assertEquals(12, Byte.toUnsignedInt(payload[0]));
+        assertEquals(13, Byte.toUnsignedInt(payload[0]));
         assertEquals(exchange, ObservationWire.Exchange.read(input(payload)));
     }
 
@@ -220,6 +239,16 @@ class ObservationWireTest {
                 (byte) (Byte.toUnsignedInt(deadPayload[SNAPSHOT_FLAGS_OFFSET]) & ~1));
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(deadPayload)));
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(selfCareWithoutSnapshot(view))));
+    }
+
+    @DisplayName("Preserves native reaction flags and body identity for melee")
+    @Test void carriesMeleeReaction() throws IOException {
+        var target = new ObservationWire.Contact(ObservationWire.Kind.SERVER_ZOMBIE, (short) 9,
+                71, 101, 100, 0, null, 0, true, true);
+        var body = new ObservationWire.Snapshot(100, 100, 0, 1, 1, true, false, false,
+                Wire.Gait.IDLE, true, 0, 0, 0, List.of(target), true, 528);
+        var exchange = new ObservationWire.Exchange(NO_GRANTS, body, null, null, null, null, null, null);
+        assertEquals(body, ObservationWire.Exchange.read(input(encode(exchange))).snapshot());
     }
 
     @Test

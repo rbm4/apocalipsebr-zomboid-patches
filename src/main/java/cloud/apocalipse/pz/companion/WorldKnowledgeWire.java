@@ -24,6 +24,13 @@ public final class WorldKnowledgeWire {
 
     private WorldKnowledgeWire() { }
 
+    /** Sound distance is measured from the listener's continuous position. */
+    public static boolean soundInRange(float listenerX, float listenerY, int soundX, int soundY, int radius) {
+        double dx = soundX - (double) listenerX;
+        double dy = soundY - (double) listenerY;
+        return dx * dx + dy * dy <= (double) radius * radius;
+    }
+
     /** A same-floor navigation point for a native room. */
     public record Goal(long roomId, int x, int y, int z) { }
     /** Building metadata and the goals currently available to the observer. */

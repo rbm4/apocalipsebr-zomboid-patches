@@ -15,11 +15,11 @@ public final class ObservationWire {
     public static final int MAX_AGE_MS = 1250;
     public static final int MAX_PLAYER_NAME = 68;
     private static final int MAX_EQUIPMENT_ITEM_BYTES = 4096;
-    public static final int RESULT_BYTES = 3 + 28 + CONTACT_LIMIT * (26 + 3 * MAX_PLAYER_NAME)
+    public static final int RESULT_BYTES = 3 + 32 + CONTACT_LIMIT * (26 + 3 * MAX_PLAYER_NAME)
             + ZombieWire.RESULT_BYTES + 4 * Float.BYTES + 2 * Byte.BYTES + SelfCareWire.VIEW_BYTES + 2 * Integer.BYTES
             + Byte.BYTES + Integer.BYTES + 2 * Short.BYTES + 2 * MAX_EQUIPMENT_ITEM_BYTES
             + 2 * Byte.BYTES + 2 * Integer.BYTES + NearbyWorldWire.MAX_BYTES;
-    private static final int VERSION = 12;
+    private static final int VERSION = 13;
 
     private ObservationWire() { }
 
@@ -27,7 +27,11 @@ public final class ObservationWire {
         PLAYER, SERVER_ZOMBIE, CLIENT_ZOMBIE, LEASE_ZOMBIE, OTHER_LEASE_ZOMBIE
     }
 
-    public record Contact(Kind kind, short id, int instance, float x, float y, float z, String playerName, float direction, boolean targetingActor) {
+    public record Contact(Kind kind, short id, int instance, float x, float y, float z, String playerName, float direction, boolean targetingActor, boolean staggered) {
+        public Contact(Kind kind, short id, int instance, float x, float y, float z, String playerName,
+                       float direction, boolean targetingActor) {
+            this(kind, id, instance, x, y, z, playerName, direction, targetingActor, false);
+        }
         public Contact(Kind kind, short id, int instance, float x, float y, float z) {
             this(kind, id, instance, x, y, z, null, 0, false);
         }
@@ -45,7 +49,13 @@ public final class ObservationWire {
 
     public record Snapshot(float x, float y, float z, float health, float endurance,
                            boolean alive, boolean asleep, boolean onFloor, Wire.Gait gait, boolean complete,
-                           int woundedParts, int bleedingParts, float direction, List<Contact> contacts) {
+                           int woundedParts, int bleedingParts, float direction, List<Contact> contacts, boolean staggered, int actorInstance) {
+        public Snapshot(float x, float y, float z, float health, float endurance, boolean alive, boolean asleep,
+                        boolean onFloor, Wire.Gait gait, boolean complete, int woundedParts, int bleedingParts,
+                        float direction, List<Contact> contacts) {
+            this(x, y, z, health, endurance, alive, asleep, onFloor, gait, complete, woundedParts, bleedingParts,
+                    direction, contacts, false, 0);
+        }
         public Snapshot { contacts = List.copyOf(contacts); }
 
         private void write(DataOutputStream out) throws IOException {
@@ -56,7 +66,7 @@ public final class ObservationWire {
             out.writeFloat(endurance);
             out.writeFloat(direction);
             int flags = (alive ? 1 : 0) | (asleep ? 2 : 0) | (onFloor ? 4 : 0)
-                    | (complete ? 16 : 0) | (gait.ordinal() << 5);
+                    | (staggered ? 8 : 0) | (complete ? 16 : 0) | (gait.ordinal() << 5);
             out.writeByte(flags);
             out.writeByte(woundedParts);
             out.writeByte(bleedingParts);
@@ -69,9 +79,10 @@ public final class ObservationWire {
                 out.writeFloat(contact.y());
                 out.writeFloat(contact.z());
                 out.writeFloat(contact.direction());
-                out.writeBoolean(contact.targetingActor());
+                out.writeByte((contact.targetingActor() ? 1 : 0) | (contact.staggered() ? 2 : 0));
                 if (!contact.zombie()) out.writeUTF(contact.playerName());
             }
+            out.writeInt(actorInstance);
         }
 
         private static Snapshot read(DataInputStream in) throws IOException {
@@ -84,7 +95,7 @@ public final class ObservationWire {
             var gaits = Wire.Gait.values();
             if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)
                     || !validDirection(direction) || !ratio(health) || !ratio(endurance) || gait >= gaits.length
-                    || (flags & 8) != 0 || count > CONTACT_LIMIT
+                    || count > CONTACT_LIMIT
                     || wounded > 32 || bleeding > wounded || (flags & 1) == 0 && count != 0) {
                 throw new IOException("Invalid companion observation");
             }
@@ -98,22 +109,24 @@ public final class ObservationWire {
                 int instance = in.readInt();
                 float cx = in.readFloat(), cy = in.readFloat(), cz = in.readFloat();
                 float contactDirection = in.readFloat();
-                int targeting = in.readUnsignedByte();
-                if (targeting > 1 || targeting == 1 && kinds[kind] == Kind.PLAYER) throw new IOException("Invalid companion contact targeting");
-                boolean targetingActor = targeting == 1;
+                int reaction = in.readUnsignedByte();
+                if (reaction > 3 || (reaction & 1) != 0 && kinds[kind] == Kind.PLAYER) {
+                    throw new IOException("Invalid companion contact reaction");
+                }
+                boolean targetingActor = (reaction & 1) != 0;
                 if (!validDirection(contactDirection)) throw new IOException("Invalid companion contact direction");
                 String playerName = kinds[kind] == Kind.PLAYER ? in.readUTF() : null;
                 if (kinds[kind] == Kind.PLAYER && !validPlayerName(playerName)) {
                     throw new IOException("Invalid companion player contact name");
                 }
-                var contact = new Contact(kinds[kind], id, instance, cx, cy, cz, playerName, contactDirection, targetingActor);
+                var contact = new Contact(kinds[kind], id, instance, cx, cy, cz, playerName, contactDirection, targetingActor, (reaction & 2) != 0);
                 if (contact.id() < 0 || contact.z() != z
                         || !(Math.hypot(contact.x() - x, contact.y() - y) <= RADIUS)
                         || !identities.add(contact.identity())) throw new IOException("Invalid companion contact");
                 contacts.add(contact);
             }
             return new Snapshot(x, y, z, health, endurance, (flags & 1) != 0, (flags & 2) != 0,
-                    (flags & 4) != 0, gaits[gait], (flags & 16) != 0, wounded, bleeding, direction, contacts);
+                    (flags & 4) != 0, gaits[gait], (flags & 16) != 0, wounded, bleeding, direction, contacts, (flags & 8) != 0, in.readInt());
         }
 
         private static boolean validDirection(float value) { return Float.isFinite(value) && Math.abs(value) <= 2 * Math.PI; }
@@ -321,8 +334,10 @@ public final class ObservationWire {
                 }
             }
             for (WorldKnowledgeWire.Clue clue : world.knowledge().clues()) {
-                int radius = clue.kind() == WorldKnowledgeWire.Kind.SOUND ? clue.radius() : RADIUS;
-                if (clue.z() != snapshot.z() || !within(x, y, clue.x(), clue.y(), radius)) {
+                boolean inRange = clue.kind() == WorldKnowledgeWire.Kind.SOUND
+                        ? WorldKnowledgeWire.soundInRange(snapshot.x(), snapshot.y(), clue.x(), clue.y(), clue.radius())
+                        : within(x, y, clue.x(), clue.y(), RADIUS);
+                if (clue.z() != snapshot.z() || !inRange) {
                     throw new IOException("Clue outside observation range");
                 }
             }

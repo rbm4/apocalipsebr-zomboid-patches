@@ -12,6 +12,8 @@ public final class MeleeWire {
 
     public record Request(long operation, short actorId, int actorInstance, int weaponId,
                           short zombieId, int zombieInstance) {
+        public boolean shove() { return weaponId == 0; }
+
         public void write(DataOutputStream output) throws IOException {
             validate();
             output.writeLong(operation);
@@ -31,7 +33,7 @@ public final class MeleeWire {
         }
 
         private void validate() throws IOException {
-            if (operation <= 0 || actorId < 0 || zombieId < 0 || weaponId == 0) {
+            if (operation <= 0 || actorId < 0 || zombieId < 0) {
                 throw new IOException("Invalid companion melee request identity");
             }
         }

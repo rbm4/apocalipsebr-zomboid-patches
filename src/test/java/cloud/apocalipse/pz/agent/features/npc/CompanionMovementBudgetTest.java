@@ -34,5 +34,15 @@ class CompanionMovementBudgetTest {
         }
     }
 
+    @Test void observerPredictionUsesAcceptedPaceAndLimitsLookahead() {
+        float accepted = ServerHumanMovement.acceptedCompanionSpeed(.328, .2, 6.35f);
+        assertEquals(1.64f, accepted, .001f);
+        assertEquals(2, ServerHumanMovement.companionUnits(10, accepted));
+        assertEquals(1, ServerHumanMovement.companionUnits(1, accepted));
+        assertEquals(0, ServerHumanMovement.companionUnits(10, 0));
+        assertEquals(0, ServerHumanMovement.acceptedCompanionSpeed(.3, 0, 4.5f));
+        assertEquals(4.5f, ServerHumanMovement.acceptedCompanionSpeed(.6, .1, 4.5f));
+    }
+
     private static short flag(Flags flag) { return (short) (1 << flag.ordinal()); }
 }

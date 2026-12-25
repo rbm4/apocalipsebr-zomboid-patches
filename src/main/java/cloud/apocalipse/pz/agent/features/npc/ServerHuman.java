@@ -49,7 +49,7 @@ final class ServerHuman {
         seatingPort();
         seating.restorePosition();
     }
-    boolean motionAllowed(){requireAuthority();return seating==null||seating.readyForMotion();}
+    boolean motionAllowed(){requireAuthority();return player.getVehicle()==null && (seating==null||seating.readyForMotion());}
     void attachFurniture(ServerHumanFurniture service){
         requireAuthority();if(furnitureOwner!=null)throw new IllegalStateException("Furniture already bound");
         furniture=service.register(this);furnitureOwner=service;
@@ -207,6 +207,8 @@ final class ServerHuman {
         requireAuthority();
         if(activitiesStopped)return;activitiesStopped=true;
         try {
+        var vehicle = player.getVehicle();
+        if (vehicle != null) vehicle.exitRSync(player);
         if(seating!=null)seating.close();
         speech.cancel();
         if(healing!=null)healing.close();
