@@ -451,10 +451,7 @@ public final class ServerHumanFactory {
         var target = map == null ? null : map.zombieMap.get(request.zombieId());
         if (target == null || target.getOnlineID() != request.zombieId() || target.getID() != request.zombieInstance()
                 || target.isDead() || !(target.getHealth() > 0) || target.getCurrentSquare() == null
-                || actor.getZi() != target.getZi()
-                || (request.shove()
-                    ? !cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies.canShoveServerOwned(target, actor)
-                    : !cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies.canStrikeServerOwned(target))) return false;
+                || actor.getZi() != target.getZi()) return false;
         double distance = Math.hypot(actor.getX() - target.getX(), actor.getY() - target.getY());
         float range = request.shove() ? .85f : weapon.getMaxRange(actor);
         if (request.shove() && target.isOnFloor()) return false;
@@ -463,6 +460,8 @@ public final class ServerHumanFactory {
         var los = zombie.iso.LosUtil.lineClear(actor.getCell(), actor.getXi(), actor.getYi(), actor.getZi(),
                 target.getXi(), target.getYi(), target.getZi(), false);
         if (los == zombie.iso.LosUtil.TestResults.Blocked || los == zombie.iso.LosUtil.TestResults.ClearThroughClosedDoor) return false;
+        if (!cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies
+                .prepareCompanionMelee(target, actor, request.shove())) return false;
         if (request.shove()) {
             ServerHumanCombatNetwork.resolveOwnedShove(human, target, request.operation(), now);
             cloud.apocalipse.pz.agent.features.npc.zombies.ServerZombieController.getInstance().hit(target);

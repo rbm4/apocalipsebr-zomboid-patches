@@ -24,7 +24,7 @@ import zombie.network.packets.character.ZombiePacket;
 import zombie.pathfind.PolygonalMap2;
 import zombie.popman.NetworkZombieManager;
 
-/** Owner-thread leases. Native connections retain priority for all of their relevant zombies. */
+/** Owner-thread leases for roaming zombies and zombies pursuing a companion. */
 public final class CompanionZombies {
     private static final long TTL = TimeUnit.MILLISECONDS.toNanos(1250);
     private static final float RADIUS = 18;
@@ -98,6 +98,16 @@ public final class CompanionZombies {
         return !controller.relayingHandoff(zombie) && controller.acceptsCompanionShove(zombie, actor);
     }
 
+    /** Commit a validated companion hit only after vanilla revokes the remote owner. */
+    public static boolean prepareCompanionMelee(IsoZombie zombie, IsoPlayer actor, boolean shove) {
+        if (zombie.getOwner() != null) {
+            if (!GameServer.server || Thread.currentThread() != GameServer.mainThread
+                    || OWNERS.containsKey(zombie) || nativeAuthority(zombie)) return false;
+            NetworkZombieManager.getInstance().moveZombie(zombie, null, null);
+        }
+        return shove ? canShoveServerOwned(zombie, actor) : canStrikeServerOwned(zombie);
+    }
+
     /**
      * Revoke both indexes on the simulation owner before another controller claims the body.
      * No vanilla owner reassessment here: the caller is committing the next authority.
@@ -125,7 +135,7 @@ public final class CompanionZombies {
             var grant = it.next();
             if (OWNERS.get(grant.zombie) == grant && now - grant.deadline < 0 && grant.matches()
                     && grant.health == grant.zombie.getHealth()
-                    && eligible(grant.zombie, player, streamed)) continue;
+                    && owns(grant.zombie) && eligible(grant.zombie, player, streamed)) continue;
             it.remove();
             release(grant, targetedContact(grant.zombie, player) ? "targeted_contact" : "expired_or_ineligible");
         }
@@ -172,6 +182,10 @@ public final class CompanionZombies {
             if (cursor >= size) cursor = 0;
             var zombie = zombies.get(cursor++);
             if (OWNERS.containsKey(zombie) || grants.containsKey(zombie.onlineId) || !eligible(zombie, player, streamed)) continue;
+            if (zombie.getOwner() != null) {
+                NetworkZombieManager.getInstance().moveZombie(zombie, null, null);
+                if (zombie.getOwner() != null || !eligible(zombie, player, streamed)) continue;
+            }
             var grant = new Grant(this, request.actorId(), zombie, now);
             var baseline = snapshot(grant);
             if (OWNERS.containsKey(zombie) || !eligible(zombie, player, streamed)) continue;
@@ -194,14 +208,14 @@ public final class CompanionZombies {
     }
 
     private static boolean eligible(IsoZombie z, IsoPlayer player, Set<Wire.ChunkPosition> streamed) {
-        if (player == null || player.isDead() || z.onlineId < 0 || z.getOwner() != null || z.isDead() || z.isOnFloor()
+        if (player == null || player.isDead() || z.onlineId < 0 || z.isDead() || z.isOnFloor()
                 || z.isFakeDead() || z.isReanimatedPlayer() || z.isBeingGrappled() || z.getThumpTarget() != null
                 || z.getCurrentSquare() == null || z.getCurrentSquare().HasStairs()
                 || z.getZ() != player.getZ() || ServerMap.instance.zombieMap.get(z.onlineId) != z
                 || !nearPlayer(z.getX(), z.getY(), player)
                 || !streamed.contains(Wire.ChunkPosition.at(z.getX(), z.getY()))
                 || nativeAuthority(z) || targetedContact(z, player)) return false;
-        return !ordinaryPlayerRelevant(z.getX(), z.getY());
+        return z.getTarget() == player || z.getOwner() == null && !ordinaryPlayerRelevant(z.getX(), z.getY());
     }
 
     private static boolean targetedContact(IsoZombie zombie, IsoPlayer player) {
@@ -237,7 +251,8 @@ public final class CompanionZombies {
         double distance = Math.hypot(move.x() - x, move.y() - y);
         double budget = Math.min(0.75, Math.max(0, now - grant.lastUpdate) * 2.5e-9);
         if (distance > budget || move.z() != z.getZ() || Math.abs(move.angle()) > 2 * Math.PI
-                || Math.hypot(move.x() - player.getX(), move.y() - player.getY()) > RADIUS || ordinaryPlayerRelevant(move.x(), move.y())
+                || Math.hypot(move.x() - player.getX(), move.y() - player.getY()) > RADIUS
+                || z.getTarget() != player && ordinaryPlayerRelevant(move.x(), move.y())
                 || !streamed.contains(Wire.ChunkPosition.at(move.x(), move.y()))) return false;
         var square = ServerMap.instance.getGridSquare((int) Math.floor(move.x()), (int) Math.floor(move.y()), z.getZi());
         if (square == null || !square.TreatAsSolidFloor() || square.HasStairs()
