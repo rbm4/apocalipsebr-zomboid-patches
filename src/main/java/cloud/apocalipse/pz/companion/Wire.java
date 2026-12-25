@@ -9,7 +9,8 @@ import java.util.UUID;
 
 /** Companion wire codec. The mirrored source can build in either repository. */
 public final class Wire {
-    public static final int VERSION = 23;
+    public static final int VERSION = 24;
+    public static final int ACTOR_SLOTS = 4;
     public static final int DOOR_REQUEST_BYTES = 20;
     public static final int DOOR_STATE_BYTES = 28;
     public static final int HEARTBEAT_MS = 5_000;
@@ -409,12 +410,14 @@ public final class Wire {
     }
 
     public enum ActorControl {
-        DEFAULT, ALIFE;
+        DEFAULT, ALIFE, ALIFE_ROSTER;
+
+        public boolean isALife() { return this != DEFAULT; }
 
         public static final int MAX_PAYLOAD_BYTES = 1;
 
         public void acquire(DataOutputStream output, long generation, long request) throws IOException {
-            if (this == ALIFE) send(output, Kind.ACTOR_ACQUIRE, generation, request, new byte[]{1});
+            if (isALife()) send(output, Kind.ACTOR_ACQUIRE, generation, request, new byte[]{(byte) ordinal()});
             else send(output, Kind.ACTOR_ACQUIRE, generation, request);
         }
 
@@ -424,6 +427,7 @@ public final class Wire {
             return switch (mode) {
                 case -1 -> DEFAULT;
                 case 1 -> ALIFE;
+                case 2 -> ALIFE_ROSTER;
                 default -> throw new IOException("Unsupported companion actor control");
             };
         }

@@ -5,6 +5,7 @@ import cloud.apocalipse.pz.agent.features.npc.ServerHumanDefinition;
 import cloud.apocalipse.pz.agent.features.npc.ServerHumanFactory;
 import cloud.apocalipse.pz.agent.features.npc.HumanLog;
 import cloud.apocalipse.pz.companion.Wire;
+import cloud.apocalipse.pz.companion.ZombieWire;
 import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.NearbyWorldWire;
 import cloud.apocalipse.pz.companion.ContainerActionWire;
@@ -28,11 +29,15 @@ import java.util.concurrent.CompletionException;
 import zombie.characters.Capability;
 import zombie.characters.BodyDamage.BodyPart;
 import zombie.characters.IsoPlayer;
+import zombie.characters.IsoZombie;
+import zombie.characters.animals.IsoAnimal;
+import zombie.scripting.objects.ItemTag;
 import zombie.characters.Roles;
 import zombie.core.Core;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import zombie.iso.IsoDirections;
 import zombie.iso.IsoGridSquare;
@@ -72,6 +77,9 @@ final class CompanionActors {
         final CompanionMeleeHistory melee = new CompanionMeleeHistory();
         final CompanionFirearmHistory firearm = new CompanionFirearmHistory();
         final CompanionContainerActions containerActions = new CompanionContainerActions();
+        final CompanionOutdoorWork outdoor = new CompanionOutdoorWork();
+        long lastFortificationSurvey;
+        CompanionFortification.Survey fortification;
         final CompanionFirearmTiming firearmTiming = new CompanionFirearmTiming();
         FirearmWire.Request presentedReload;
         FirearmWire.Request aimTarget;
@@ -83,6 +91,7 @@ final class CompanionActors {
         boolean persistent;
         boolean needsLoaded;
         long nextNearbyWorldAt;
+        long nextDialogueAt;
         NearbyWorldWire.View lastNearbyWorld;
 
         Lease(String key, Wire.ActorBaseline baseline) {
@@ -109,6 +118,7 @@ final class CompanionActors {
 
     private final NpcCompanionSpawn configuredSpawn;
     private final Map<CompanionListener.Session, Lease> leases = new HashMap<>();
+    private CompanionFishingLua fishing;
     private final Map<CompanionListener.Session, CompletableFuture<CompanionProfile>> profiles = new HashMap<>();
     private final CompanionAccounts accounts;
     private ServerHumanFactory owner;
@@ -232,10 +242,11 @@ final class CompanionActors {
             var firearm = selected.getKey().firearmRequest;
             var container = selected.getKey().containerRequest;
             if (container != null && !container.result().isDone()) {
+                lease.outdoor.interrupt();
                 var session = selected.getKey();
                 var request = container.request();
                 var actor = session.actor;
-                if (!listener.owns(session) || session.actorControl != Wire.ActorControl.ALIFE
+                if (!listener.owns(session) || !session.actorControl.isALife()
                         || actor.status() != Wire.ActorStatus.ACTIVE || !lease.baseline.equals(actor.baseline())
                         || request.actorId() != lease.baseline.onlineId()) {
                     container.result().complete(CompanionContainerActions.result(request,
@@ -253,14 +264,16 @@ final class CompanionActors {
                     container.result().complete(result);
                 }
             } else if (firearm != null && !firearm.result().isDone()) {
+                lease.outdoor.interrupt();
                 firearm.result().complete(handleFirearm(listener, selected.getKey(), lease, factory,
                         firearm.request(), now));
             } else if (melee != null && !melee.result().isDone()) {
+                lease.outdoor.interrupt();
                 var session = selected.getKey();
                 var request = melee.request();
                 try {
                     melee.result().complete(listener.owns(session)
-                            && session.actorControl == Wire.ActorControl.ALIFE
+                            && session.actorControl.isALife()
                             && session.actor.status() == Wire.ActorStatus.ACTIVE
                             && lease.baseline.onlineId() == request.actorId()
                             && lease.melee.execute(request, now, () -> lease.streamed.contains(lease.center)
@@ -270,12 +283,21 @@ final class CompanionActors {
                 }
             } else if (mod != null && !mod.result().isDone()) {
                 try {
+                    var session = selected.getKey();
                     var player = factory.companionPlayer(lease.key, mod.request().actorId());
-                    mod.result().complete(lease.streamed.contains(lease.center) ? dispatchMod(player, mod.request()) : ModWire.Result.REJECTED);
+                    if (!listener.owns(session) || !lease.streamed.contains(lease.center)) {
+                        mod.result().complete(ModWire.Result.REJECTED);
+                    } else if ("ALifeRoutine".equals(mod.request().module())) {
+                        mod.result().complete(session.actorControl.isALife()
+                                ? outdoor(factory, player, lease, mod.request(), now) : ModWire.Result.REJECTED);
+                    } else {
+                        mod.result().complete(dispatchMod(player, mod.request(), lease, session.actorControl.isALife()));
+                    }
                 } catch (RuntimeException | LinkageError failure) {
                     mod.result().completeExceptionally(failure);
                 }
             } else if (selfCare != null && !selfCare.result().isDone()) {
+                lease.outdoor.interrupt();
                 SelfCareWire.Request request = selfCare.request();
                 if (!listener.owns(selected.getKey())
                         || selected.getKey().actor.status() != Wire.ActorStatus.ACTIVE
@@ -297,7 +319,9 @@ final class CompanionActors {
                     var request = zombies.request();
                     if (request.actorId() != lease.baseline.onlineId()) throw new java.io.IOException("Zombie actor lease changed");
                     var player = factory.companionPlayer(lease.key, request.actorId());
-                    var grants = lease.zombies.exchange(request, player, lease.streamed, System.nanoTime());
+                    var grants = selected.getKey().slot() == 0
+                            ? lease.zombies.exchange(request, player, lease.streamed, System.nanoTime())
+                            : new ZombieWire.Result(request.actorId(), List.of());
                     var snapshot = zombies.observe() ? CompanionObservations.capture(player,
                             factory.companionGait(lease.key, request.actorId()), lease.streamed, grants) : null;
                     if (lease.aimTarget != null && zombies.observe() && (snapshot == null || !snapshot.alive()
@@ -338,9 +362,10 @@ final class CompanionActors {
                 try {
                     var request = movement.request();
                     if (request.actorId() != lease.baseline.onlineId()) throw new java.io.IOException("Movement actor lease changed");
+                    if (request.speed() > 0) lease.outdoor.interrupt();
                     var destination = Wire.ChunkPosition.at(request.x(), request.y());
                     var result = factory.moveCompanion(lease.key, request, lease.streamed.contains(destination),
-                            selected.getKey().actorControl == Wire.ActorControl.ALIFE, System.nanoTime());
+                            selected.getKey().actorControl.isALife(), System.nanoTime());
                     lease.recenter(result);
                     movement.result().complete(result);
                 } catch (Exception | LinkageError error) {
@@ -390,13 +415,13 @@ final class CompanionActors {
     }
 
     private void admit(ServerHumanFactory factory, CompanionListener listener, CompanionListener.Session session) {
-        String key = "companion." + session.keyId();
+        String key = session.slot() == 0 ? "companion." + session.keyId() : "companion-slot:" + session.keyId() + ":" + session.slot();
         short id = -1;
         IsoPlayer restored = null;
         try {
             String worldName = Core.gameSaveWorld();
             CompanionProfile profile = null;
-            if (accounts.enabled()) {
+            if (accounts.enabled() && session.slot() == 0) {
                 String username = accounts.username(session.keyId());
                 if (username == null) throw new IllegalStateException("The host key has no companion account");
                 if (!PlayerRuntime.companionReady()) throw new IllegalStateException("Player mutations are unavailable");
@@ -418,18 +443,21 @@ final class CompanionActors {
             float x = exact ? profile.coordinate("x") : square.getX() + 0.5f;
             float y = exact ? profile.coordinate("y") : square.getY() + 0.5f;
             int z = square.getZ();
-            String name = profile == null ? "NPC-" + session.keyId() : profile.username();
+            boolean randomized = profile == null && session.actorControl == Wire.ActorControl.ALIFE_ROSTER;
+            var identity = randomized ? CompanionNames.draw(candidate -> nativeUsernameInUse(candidate)
+                    || leases.values().stream().anyMatch(lease -> candidate.equalsIgnoreCase(lease.baseline.name()))) : null;
+            String name = profile != null ? profile.username() : identity != null ? identity.name() : "NPC-" + session.keyId();
             var definition = new ServerHumanDefinition(key, name, name, x, y, z,
-                    IsoDirections.S, false, "Generic01", session.actorControl == Wire.ActorControl.ALIFE ? "companion-alife" : "stationary");
+                    IsoDirections.S, identity != null && identity.female(), "Generic01", session.actorControl.isALife() ? "companion-alife" : "stationary");
             if (!listener.owns(session)) return;
             if (restore) restored = PlayerRuntime.reconstructCompanion(profile);
             id = factory.spawnCompanion(definition, square, restored, profile != null,
-                    session.actorControl == Wire.ActorControl.ALIFE);
+                    session.actorControl.isALife());
             var baseline = new Wire.ActorBaseline(id, session.keyId(), name, x, y, z);
             var lease = new Lease(key, baseline);
-            if (session.actorControl == Wire.ActorControl.ALIFE || profile != null) {
+            if (session.actorControl.isALife() || profile != null) {
                 var player = factory.companionPlayer(key, id);
-                CompanionStarterLoadout.seed(player, session.actorControl == Wire.ActorControl.ALIFE, restore);
+                CompanionStarterLoadout.seed(player, session.actorControl.isALife(), restore);
                 if (profile != null) {
                     lease.creation = PlayerRuntime.trackCompanion(player, worldName, profile);
                     factory.companionTracked(key, id);
@@ -450,7 +478,165 @@ final class CompanionActors {
         }
     }
 
-    private static ModWire.Result dispatchMod(IsoPlayer player, ModWire.Command request) {
+    private ModWire.Result outdoor(ServerHumanFactory factory, IsoPlayer actor, Lease lease,
+                                   ModWire.Command command, long now) {
+        CompanionOutdoorWork.Request request;
+        try {
+            request = CompanionOutdoorWork.Request.parse(command.command(), command.payload());
+        } catch (IllegalArgumentException invalid) {
+            return ModWire.Result.REJECTED;
+        }
+        if ("survey".equals(request.kind())) {
+            if (request.operation() > lease.lastFortificationSurvey) {
+                lease.outdoor.interrupt();
+                lease.lastFortificationSurvey = request.operation();
+                lease.fortification = CompanionFortification.survey(actor, request, lease.streamed);
+            }
+            var survey = lease.fortification;
+            if (survey == null || !survey.matches(request) || !survey.valid(lease.streamed)) {
+                return new ModWire.Result(true, "failed");
+            }
+            return new ModWire.Result(true, "window " + survey.post().getX() + " " + survey.post().getY());
+        }
+        if ("fortify".equals(request.kind())) {
+            var survey = lease.fortification;
+            boolean surveyed = survey != null && survey.matches(request) && survey.valid(lease.streamed);
+            var post = surveyed ? new CompanionOutdoorWork.Request(request.kind(), request.operation(),
+                    survey.post().getX(), survey.post().getY(), survey.post().getZ()) : null;
+            String result = lease.outdoor.execute(request, now,
+                    post != null && outdoorReady(factory, actor, lease, post), ignored -> {
+                        var build = CompanionFortification.prepare(actor, survey, lease.streamed);
+                        if (build == null) return null;
+                        return () -> {
+                            if (!outdoorReady(factory, actor, lease, post)) return "failed";
+                            String built = build.get();
+                            if ("built".equals(built)) lease.nextNearbyWorldAt = 0;
+                            return built;
+                        };
+                    });
+            return new ModWire.Result(true, result);
+        }
+        boolean allowed = outdoorReady(factory, actor, lease, request);
+        String result = lease.outdoor.execute(request, now, allowed, job -> "fish".equals(job.kind())
+                ? prepareFish(factory, actor, lease, job) : prepareHunt(factory, actor, lease, job));
+        return new ModWire.Result(true, result);
+    }
+
+    private static boolean outdoorReady(ServerHumanFactory factory, IsoPlayer actor, Lease lease,
+                                        CompanionOutdoorWork.Request job) {
+        if (actor == null || actor.isDead() || actor.isAsleep() || actor.isOnFloor() || actor.getZi() != job.z()
+                || actor.getXi() != job.x() || actor.getYi() != job.y()
+                || actor.getCurrentSquare() == null || lease.selfCare.running() || lease.firearmTiming.request() != null
+                || !factory.companionActionStationary(lease.key, lease.baseline.onlineId(), actor.getID())
+                || Math.hypot(actor.getX() - job.x() - .5, actor.getY() - job.y() - .5) > .8
+                || !lease.streamed.contains(Wire.ChunkPosition.at(job.x(), job.y()))) return false;
+        for (int y = job.y() - 3; y <= job.y() + 3; y++) {
+            for (int x = job.x() - 3; x <= job.x() + 3; x++) {
+                var square = ServerMap.instance.getGridSquare(x, y, job.z());
+                if (square == null) continue;
+                for (var body : square.getMovingObjects()) {
+                    if (body instanceof IsoZombie zombie && !zombie.isDead()) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private java.util.function.Supplier<String> prepareFish(ServerHumanFactory factory, IsoPlayer actor, Lease lease,
+                                                            CompanionOutdoorWork.Request job) {
+        var spear = actor.getPrimaryHandItem();
+        var shore = actor.getCurrentSquare();
+        var water = fishingWater(lease, job);
+        if (!fishingSpear(actor, spear) || shore.isWaterSquare() || water == null) return null;
+        return () -> {
+            if (!outdoorReady(factory, actor, lease, job) || actor.getCurrentSquare() != shore
+                    || shore.isWaterSquare() || !fishingSpear(actor, spear) || fishingWater(lease, job) != water) {
+                return "failed";
+            }
+            if (zombie.core.random.Rand.Next(100) >= 18) return "empty";
+            try {
+                if (fishing == null) fishing = new CompanionFishingLua();
+                String species = fishing.species(zombie.core.random.Rand.Next(1_000_000) / 1_000_000.0);
+                return shore.AddWorldInventoryItem(species, .5f, .5f, 0, false, false) != null ? "caught" : "failed";
+            } catch (java.io.IOException failure) {
+                return "failed";
+            }
+        };
+    }
+
+    private static boolean fishingSpear(IsoPlayer actor, InventoryItem spear) {
+        return spear != null && actor.getPrimaryHandItem() == spear && spear.getCondition() > 0
+                && spear.hasTag(ItemTag.FISHING_SPEAR) && actor.getInventory().getItemWithID(spear.getID()) == spear;
+    }
+
+    private static IsoGridSquare fishingWater(Lease lease, CompanionOutdoorWork.Request job) {
+        for (var offset : new int[][]{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) {
+            int x = job.x() + offset[0], y = job.y() + offset[1];
+            if (!lease.streamed.contains(Wire.ChunkPosition.at(x, y))) continue;
+            var square = ServerMap.instance.getGridSquare(x, y, job.z());
+            if (square != null && square.isWaterSquare()) return square;
+        }
+        return null;
+    }
+
+    private static java.util.function.Supplier<String> prepareHunt(ServerHumanFactory factory, IsoPlayer actor,
+                                                                     Lease lease, CompanionOutdoorWork.Request job) {
+        if (!(actor.getPrimaryHandItem() instanceof HandWeapon weapon) || !weapon.isRanged()
+                || !weapon.isRoundChambered() || weapon.isJammed() || weapon.getCondition() <= 0
+                || actor.getInventory().getItemWithID(weapon.getID()) != weapon) return null;
+        IsoAnimal nearest = null;
+        double best = Double.POSITIVE_INFINITY;
+        int scanned = 0;
+        for (int y = job.y() - 12; y <= job.y() + 12; y++) {
+            for (int x = job.x() - 12; x <= job.x() + 12; x++) {
+                if (!lease.streamed.contains(Wire.ChunkPosition.at(x, y))) continue;
+                var square = ServerMap.instance.getGridSquare(x, y, job.z());
+                if (square == null) continue;
+                for (var body : square.getMovingObjects()) {
+                    if (++scanned > 256) return null;
+                    if (!(body instanceof IsoAnimal animal)) continue;
+                    double distance = Math.hypot(actor.getX() - animal.getX(), actor.getY() - animal.getY());
+                    if (distance < best && safePrey(actor, lease, weapon, animal)) {
+                        nearest = animal;
+                        best = distance;
+                    }
+                }
+            }
+        }
+        if (nearest == null) return () -> "empty";
+        var prey = nearest;
+        int instance = prey.getID();
+        short id = prey.getOnlineID();
+        return () -> prey.getID() == instance && prey.getOnlineID() == id
+                && outdoorReady(factory, actor, lease, job) && safePrey(actor, lease, weapon, prey)
+                ? factory.huntCompanion(lease.key, lease.baseline.onlineId(), prey, weapon) : "failed";
+    }
+
+    private static boolean safePrey(IsoPlayer actor, Lease lease, HandWeapon weapon, IsoAnimal animal) {
+        if (animal.isDead() || !animal.isWild() || animal.isBaby() || animal.getHutch() != null
+                || animal.getDZone() != null || animal.getVehicle() != null || animal.getOnlineID() < 0
+                || animal.getCurrentSquare() == null || animal.getZi() != actor.getZi()
+                || !animal.getCurrentSquare().getMovingObjects().contains(animal)) return false;
+        if (!switch (animal.getAnimalType()) {
+            case "doe", "buck", "rabdoe", "rabbuck", "raccoonsow", "raccoonboar" -> true;
+            default -> false;
+        }) return false;
+        double distance = Math.hypot(actor.getX() - animal.getX(), actor.getY() - animal.getY());
+        float range = weapon.getMaxRange(actor);
+        if (!Double.isFinite(distance) || !Float.isFinite(range) || distance > Math.min(12, range)
+                || GameServer.Players.size() > 256
+                || !CompanionObservations.visibleSquare(actor, animal.getXi(), animal.getYi(), lease.streamed)) return false;
+        for (var observer : GameServer.Players) {
+            if (observer != actor && !observer.isDead()
+                    && Math.hypot(observer.getX() - animal.getX(), observer.getY() - animal.getY()) <= 20) return false;
+        }
+        return true;
+    }
+
+    private static ModWire.Result dispatchMod(IsoPlayer player, ModWire.Command request, Lease lease, boolean alife) {
+        if ("ALife".equals(request.module()) && "dialogue".equals(request.command())) {
+            return alife ? deliverDialogue(player, request.payload(), lease) : ModWire.Result.REJECTED;
+        }
         if (player == null || player.isDead()
                 || !(LuaManager.env.rawget("ApocBRCompanionCommands") instanceof KahluaTable routes)
                 || !(routes.rawget(request.module()) instanceof KahluaTable module)
@@ -459,6 +645,38 @@ final class CompanionActors {
         if (!result.isSuccess() || result.isEmpty() || !(result.getFirst() instanceof String payload)
                 || payload.length() > ModWire.MAX_VALUE) return ModWire.Result.REJECTED;
         return new ModWire.Result(true, payload);
+    }
+
+    private static ModWire.Result deliverDialogue(IsoPlayer speaker, String payload, Lease lease) {
+        long now = System.nanoTime();
+        if (speaker == null || speaker.isDead() || speaker.isAsleep() || speaker.isOnFloor()
+                || (lease.nextDialogueAt != 0 && now - lease.nextDialogueAt < 0)) return ModWire.Result.REJECTED;
+        String[] words = payload.split(" ", 2);
+        if (words.length != 2 || words[1].isBlank() || words[1].codePoints().anyMatch(Character::isISOControl)) {
+            return ModWire.Result.REJECTED;
+        }
+        String[] target = words[0].split(":", -1);
+        if (target.length != 3 || !"p".equals(target[0])) return ModWire.Result.REJECTED;
+        try {
+            short id = Short.parseShort(target[1]);
+            var listener = GameServer.IDToPlayerMap.get(id);
+            if (listener == null || listener == speaker || listener.getID() != Integer.parseInt(target[2])
+                    || listener.isDead() || listener.isInvisible() || listener.getZi() != speaker.getZi()
+                    || GameServer.isDelayedDisconnect(listener)
+                    || Math.hypot(speaker.getX() - listener.getX(), speaker.getY() - listener.getY()) > 6
+                    || !CompanionObservations.visibleSquare(speaker, listener.getXi(), listener.getYi(), lease.streamed)) {
+                return ModWire.Result.REJECTED;
+            }
+            var connection = GameServer.getConnectionFromPlayer(listener);
+            if (connection == null || !connection.isFullyConnected()) return ModWire.Result.REJECTED;
+            if (cloud.apocalipse.pz.agent.features.npc.NpcChat.send(id, speaker.getUsername(), words[1], false)) {
+                lease.nextDialogueAt = now + TimeUnit.SECONDS.toNanos(2);
+                return new ModWire.Result(true, "");
+            }
+        } catch (NumberFormatException malformed) {
+            return ModWire.Result.REJECTED;
+        }
+        return ModWire.Result.REJECTED;
     }
 
     private static boolean nativeUsernameInUse(String username) {
@@ -506,7 +724,7 @@ final class CompanionActors {
         try {
             Wire.ActorBaseline activeBaseline = session.actor.baseline();
             if (!listener.owns(session) || leases.get(session) != lease
-                    || session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+                    || !session.actorControl.isALife() || !session.contentValidated
                     || !session.worldBootstrapped || session.actor.status() != Wire.ActorStatus.ACTIVE
                     || activeBaseline == null || !activeBaseline.equals(lease.baseline)
                     || activeBaseline.onlineId() != request.actorId()
@@ -613,7 +831,7 @@ final class CompanionActors {
     }
 
     private void updateNeeds(CompanionListener.Session session, Lease lease, ServerHumanFactory factory, long now) {
-        if (session.actorControl != Wire.ActorControl.ALIFE || session.actor.status() != Wire.ActorStatus.ACTIVE) {
+        if (!session.actorControl.isALife() || session.actor.status() != Wire.ActorStatus.ACTIVE) {
             lease.needs.update(null, 0, now, false);
             return;
         }
@@ -694,7 +912,7 @@ final class CompanionActors {
         ServerHumanFactory currentOwner = owner;
         if (player == null || request == null || request.actorId() != lease.baseline.onlineId()
                 || currentOwner == null || leases.get(session) != lease
-                || session.actorControl != Wire.ActorControl.ALIFE
+                || !session.actorControl.isALife()
                 || session.actor.status() != Wire.ActorStatus.ACTIVE) {
             return false;
         }
@@ -784,7 +1002,7 @@ final class CompanionActors {
     private void settleNeedsBeforeRelease(CompanionListener.Session session, Lease lease,
                                          ServerHumanFactory factory, long now) {
         if (Thread.currentThread() != GameServer.mainThread
-                || session.actorControl != Wire.ActorControl.ALIFE
+                || !session.actorControl.isALife()
                 || session.actor.status() != Wire.ActorStatus.ACTIVE) return;
         try {
             IsoPlayer player = factory.companionPlayer(lease.key, lease.baseline.onlineId());
@@ -945,7 +1163,8 @@ final class CompanionActors {
                 for (int dy = -distance; dy <= distance; dy++) {
                     if (Math.max(Math.abs(dx), Math.abs(dy)) != distance || x + dx < 0 || y + dy < 0) continue;
                     var square = ServerMap.instance.getGridSquare(x + dx, y + dy, z);
-                    if (square != null && square.TreatAsSolidFloor() && square.isFree(true) && !square.HasStairs()) {
+                    if (square != null && square.TreatAsSolidFloor() && square.isFree(true) && !square.HasStairs()
+                            && square.getMovingObjects().stream().noneMatch(IsoPlayer.class::isInstance)) {
                         return square;
                     }
                 }

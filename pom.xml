@@ -97,6 +97,9 @@
                 <targetPath>lua</targetPath>
                 <includes>
                     <include>ProjectALife/Companions/ALifeCompanionNeeds.lua</include>
+                    <include>ProjectALife/Records/ALifeNames.lua</include>
+                    <include>ProjectALife/Activities/ALifeActivityCatalog.lua</include>
+                    <include>ProjectALife/Activities/ALifeFishing.lua</include>
                 </includes>
             </resource>
         </resources>

@@ -9,7 +9,7 @@ import zombie.network.chat.ChatServer;
 import zombie.network.chat.ChatType;
 
 /** Native chat construction and recipient eligibility, with no fake account/chat membership. */
-final class NpcChat {
+public final class NpcChat {
     private static final Field CHATS=field("defaultChats"), PLAYERS=field("players");
     private static Field field(String name) {
         try {var f=ChatServer.class.getDeclaredField(name);f.setAccessible(true);return f;}
@@ -21,7 +21,7 @@ final class NpcChat {
         catch(IllegalAccessException failure){throw new IllegalStateException(failure);}
     }
     static float range(){var chat=chat(ChatType.shout);return chat==null?0:chat.getRange();}
-    static boolean send(short recipient,String author,String text,boolean shout){
+    public static boolean send(short recipient,String author,String text,boolean shout){
         var chat=chat(shout?ChatType.shout:ChatType.say);if(chat==null)return false;
         try {if(!((Set<?>)PLAYERS.get(null)).contains(recipient))return false;}
         catch(IllegalAccessException failure){throw new IllegalStateException(failure);}

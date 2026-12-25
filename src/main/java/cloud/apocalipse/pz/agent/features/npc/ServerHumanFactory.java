@@ -521,6 +521,32 @@ public final class ServerHumanFactory {
                 ? FirearmWire.Status.HIT : FirearmWire.Status.MISS;
     }
 
+    public synchronized String huntCompanion(String key, short actorId, zombie.characters.animals.IsoAnimal target,
+                                               zombie.inventory.types.HandWeapon weapon) {
+        requireOwner();
+        if (!hasCompanion(key, actorId)) return "failed";
+        var human = humans.get(key);
+        var actor = human.player;
+        if (!companionActionStationary(key, actorId, actor.getID()) || target.isDead()
+                || target.getCurrentSquare() == null || target.getZi() != actor.getZi()
+                || actor.getPrimaryHandItem() != weapon || weapon.isJammed() || weapon.getCondition() <= 0
+                || !weapon.isRanged() || !weapon.isRoundChambered()
+                || actor.getInventory().getItemWithID(weapon.getID()) != weapon) return "failed";
+        double dx = target.getX() - actor.getX(), dy = target.getY() - actor.getY();
+        double distance = Math.hypot(dx, dy);
+        float reach = weapon.getMaxRange(actor);
+        if (!Double.isFinite(distance) || !Float.isFinite(reach) || distance > Math.min(reach, 12)
+                || !ServerHumanAttackLine.clear(human, target, actor.getX(), actor.getY(), true)
+                || !human.inventory.spendRound(weapon.getID())) return "failed";
+        actor.setDirectionAngle((float) Math.toDegrees(Math.atan2(dy, dx)));
+        ServerHumanTransport.movement(human);
+        zombie.WorldSoundManager.instance.addSound(actor, actor.getXi(), actor.getYi(), actor.getZi(),
+                weapon.getSoundRadius(), weapon.getSoundVolume());
+        if (zombie.core.random.Rand.Next(100) >= Math.clamp(weapon.getHitChance(), 0, 100)) return "miss";
+        target.hitConsequences(weapon, actor, false, weapon.getMaxDamage(), false);
+        return "hit";
+    }
+
     public synchronized void companionTracked(String key, short onlineId) {
         if (!hasCompanion(key, onlineId)) throw new IllegalStateException("Companion lease changed");
         humans.get(key).trackedPlayerAccount = true;

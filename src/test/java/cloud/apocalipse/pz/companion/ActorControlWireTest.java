@@ -13,6 +13,7 @@ class ActorControlWireTest {
     @Test void legacyAndALifeRequestsUseTheSameFrameWithDistinctPayloads() throws IOException {
         assertAcquire(Wire.ActorControl.DEFAULT, new byte[0]);
         assertAcquire(Wire.ActorControl.ALIFE, new byte[]{1});
+        assertAcquire(Wire.ActorControl.ALIFE_ROSTER, new byte[]{2});
     }
 
     @Test void rejectsUnknownModesAndTrailingBytes() {

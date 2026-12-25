@@ -6,6 +6,7 @@ import zombie.iso.IsoGridSquare;
 import zombie.iso.SpriteDetails.IsoFlagType;
 import zombie.iso.SpriteDetails.IsoObjectType;
 import zombie.pathfind.Path;
+import cloud.apocalipse.pz.locomotion.HumanStairGeometry;
 
 /** One vanilla north- or west-facing flight and its two landings. */
 record HumanStairFlight(Point lower, int dx, int dy) {
@@ -14,22 +15,10 @@ record HumanStairFlight(Point lower, int dx, int dy) {
     }
 
     IsoGridSquare square(IsoCell cell, int index) {
-        var p=point(index);
-        var square=cell.getGridSquare(p.x(),p.y(),p.z());
-        if (square==null || !square.isFree(false) || square.has(IsoFlagType.water)) return null;
-        if (index==0 || index==4) return !square.HasStairs() && square.TreatAsSolidFloor() ? square : null;
-        var type=square.getStairs();
-        var expected=dx==0 ? switch(index) {
-            case 1 -> IsoObjectType.stairsBN;
-            case 2 -> IsoObjectType.stairsMN;
-            default -> IsoObjectType.stairsTN;
-        } : switch(index) {
-            case 1 -> IsoObjectType.stairsBW;
-            case 2 -> IsoObjectType.stairsMW;
-            default -> IsoObjectType.stairsTW;
-        };
-        return type==expected ? square : null;
+        return geometry().square(cell, index);
     }
+
+    HumanStairGeometry geometry() { return new HumanStairGeometry(lower.x(), lower.y(), lower.z(), dx, dy); }
 
     static HumanStairFlight first(IsoCell cell, Path path, int startFloor) {
         for (int i=1;i<path.size();i++) {

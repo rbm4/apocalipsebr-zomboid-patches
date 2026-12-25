@@ -19,6 +19,39 @@ class CompanionNeedsLuaTest {
     private static final String RUNTIME_CLASS = "cloud.apocalipse.pz.agent.features.npcbridge.CompanionNeedsLua";
 
     @Test
+    void packagedFishingPolicyUsesTheAuthoredSpeciesTable() throws Exception {
+        try (var loader = RuntimeFixture.isolatedClassLoader()) {
+            var policy = loader.loadClass("cloud.apocalipse.pz.agent.features.npcbridge.CompanionFishingLua");
+            var constructor = policy.getDeclaredConstructor();
+            constructor.setAccessible(true);
+            var species = policy.getDeclaredMethod("species", double.class);
+            species.setAccessible(true);
+            var fishing = constructor.newInstance();
+            Assertions.assertEquals("Base.LargemouthBass", species.invoke(fishing, 0.0));
+            Assertions.assertEquals("Base.StripedBass", species.invoke(fishing, 0.99));
+        }
+    }
+
+    @Test
+    void drawsDistinctRosterNamesWithTheOriginalGameLuaInterpreter() throws Exception {
+        try (var loader = RuntimeFixture.isolatedClassLoader()) {
+            var names = loader.loadClass("cloud.apocalipse.pz.agent.features.npcbridge.CompanionNames");
+            var draw = names.getDeclaredMethod("draw", java.util.function.Predicate.class);
+            draw.setAccessible(true);
+            var used = new java.util.HashSet<String>();
+            java.util.function.Predicate<String> inUse = used::contains;
+            for (int slot = 0; slot < 4; slot++) {
+                var identity = draw.invoke(null, inUse);
+                var name = identity.getClass().getDeclaredMethod("name");
+                name.setAccessible(true);
+                String value = (String) name.invoke(identity);
+                Assertions.assertTrue(value.matches("[A-Za-z0-9_.-]{1,68}"));
+                Assertions.assertTrue(used.add(value));
+            }
+        }
+    }
+
+    @Test
     @DisplayName("Advances shared needs and reanchors world time")
     void testAdvancesAndReanchorsNeeds() throws Exception {
         try (RuntimeFixture runtime = RuntimeFixture.open()) {

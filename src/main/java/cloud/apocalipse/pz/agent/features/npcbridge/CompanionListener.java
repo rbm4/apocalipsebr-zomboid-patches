@@ -84,6 +84,9 @@ final class CompanionListener implements AutoCloseable {
         private final UUID id = UUID.randomUUID();
         private final long generation;
         private final String keyId;
+        private final Session host;
+        private final int slot;
+        private final ConcurrentHashMap<Integer, Session> slots = new ConcurrentHashMap<>();
         volatile Wire.ActorControl actorControl;
         boolean contentValidated;
         volatile Wire.ActorState actor = Wire.ActorState.WAITING;
@@ -99,7 +102,9 @@ final class CompanionListener implements AutoCloseable {
         volatile ContainerWork containerRequest;
         final CompanionActionHistory actions = new CompanionActionHistory();
 
-        Session(long generation, String keyId) {
+        Session(long generation, String keyId, Session host, int slot) {
+            this.host = host == null ? this : host;
+            this.slot = slot;
             this.generation = generation;
             this.keyId = keyId;
         }
@@ -107,6 +112,7 @@ final class CompanionListener implements AutoCloseable {
         UUID id() { return id; }
         long generation() { return generation; }
         String keyId() { return keyId; }
+        int slot() { return slot; }
     }
 
     record MovementWork(Wire.MovementRequest request, CompletableFuture<Wire.MovementResult> result) {
@@ -139,9 +145,11 @@ final class CompanionListener implements AutoCloseable {
         ContainerWork(ContainerActionWire.Request request) { this(request, new CompletableFuture<>()); }
     }
 
-    java.util.Collection<Session> sessions() { return active.values(); }
+    java.util.Collection<Session> sessions() { return active.values().stream().flatMap(host ->
+            java.util.stream.Stream.concat(java.util.stream.Stream.of(host), host.slots.values().stream())).toList(); }
 
-    boolean owns(Session session) { return active.get(session.keyId()) == session; }
+    boolean owns(Session session) { return active.get(session.keyId()) == session.host
+            && (session.slot == 0 || session.host.slots.get(session.slot) == session); }
 
     private void accept() {
         try {
@@ -205,7 +213,7 @@ final class CompanionListener implements AutoCloseable {
                 reject(output, Wire.Rejection.BUILD);
                 return;
             }
-            var candidate = new Session(generations.incrementAndGet(), hello.key().id());
+            var candidate = new Session(generations.getAndAdd(Wire.ACTOR_SLOTS), hello.key().id(), null, 0);
             if (!admit(candidate)) {
                 reject(output, Wire.Rejection.BUSY);
                 return;
@@ -219,6 +227,27 @@ final class CompanionListener implements AutoCloseable {
             peer.deadline = deadlineAfter(Wire.IDLE_MS);
             for (long request = 2; request > 0; request++) {
                 frame = Wire.readHeader(input);
+                session = candidate;
+                long slot = frame.generation() - candidate.generation();
+                if (slot != 0) {
+                    if (slot < 0 || slot >= Wire.ACTOR_SLOTS
+                            || candidate.actorControl != Wire.ActorControl.ALIFE_ROSTER
+                            || !candidate.contentValidated) throw new IOException("Invalid companion actor slot");
+                    if (frame.kind() == ACTOR_ACQUIRE) {
+                        session = candidate.slots.computeIfAbsent((int) slot, index -> {
+                            var member = new Session(candidate.generation() + index, candidate.keyId(), candidate, index);
+                            member.contentValidated = true;
+                            return member;
+                        });
+                    } else {
+                        var member = candidate.slots.get((int) slot);
+                        if (member == null || frame.kind() == CLOSE || frame.kind() == CONTENT_READY
+                                || frame.kind() == CONTENT_FETCH || frame.kind() == CONTENT_MANIFEST) {
+                            throw new IOException("Unexpected companion slot request");
+                        }
+                        session = member;
+                    }
+                }
                 currentRequest = frame;
                 requestStarted = System.nanoTime();
                 int maximum = switch (frame.kind()) {
@@ -328,7 +357,7 @@ final class CompanionListener implements AutoCloseable {
                 } else if (frame.matches(ZOMBIE_EXCHANGE, session.generation(), request)
                         || frame.matches(OBSERVE_EXCHANGE, session.generation(), request)) {
                     boolean observe = frame.kind() != ZOMBIE_EXCHANGE;
-                    if (observe && session.actorControl != Wire.ActorControl.ALIFE) {
+                    if (observe && (session.actorControl == null || !session.actorControl.isALife())) {
                         throw new IOException("Observations require A-Life actor control");
                     }
                     var exchange = ZombieWire.Request.read(Wire.payload(input, frame));
@@ -347,7 +376,8 @@ final class CompanionListener implements AutoCloseable {
                 } else if (frame.matches(ACTOR_ACQUIRE, session.generation(), request)) {
                     if (!session.contentValidated) throw new IOException("Companion content has not been validated");
                     var control = Wire.ActorControl.read(Wire.payload(input, frame));
-                    if (session.actorControl != null && session.actorControl != control) {
+                    if ((session.slot() != 0 && control != Wire.ActorControl.ALIFE_ROSTER)
+                            || (session.actorControl != null && session.actorControl != control)) {
                         throw new IOException("Companion actor control is fixed for the session");
                     }
                     if (actorAdmission) session.actorControl = control;
@@ -386,7 +416,7 @@ final class CompanionListener implements AutoCloseable {
     private ContainerActionWire.Result container(Session session, ContainerWork work) throws IOException {
         var baseline = session.actor.baseline();
         var request = work.request();
-        if (session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+        if ((session.actorControl == null || !session.actorControl.isALife()) || !session.contentValidated
                 || !session.worldBootstrapped || session.actor.status() != Wire.ActorStatus.ACTIVE
                 || baseline == null || baseline.onlineId() != request.actorId() || !owns(session)) {
             return CompanionContainerActions.result(request, ContainerActionWire.Status.REJECTED, 0);
@@ -427,7 +457,7 @@ final class CompanionListener implements AutoCloseable {
 
     private ActionWire.Result executeAction(Session session, ActionWire.Request action) throws IOException {
         var baseline = session.actor.baseline();
-        if (session.actorControl != Wire.ActorControl.ALIFE
+        if ((session.actorControl == null || !session.actorControl.isALife())
                 || session.actor.status() != Wire.ActorStatus.ACTIVE || !session.contentValidated
                 || !session.worldBootstrapped || baseline == null
                 || baseline.onlineId() != action.door().actorId() || !owns(session)) {
@@ -459,7 +489,7 @@ final class CompanionListener implements AutoCloseable {
     private FirearmWire.Result firearm(Session session, FirearmWork work) throws IOException {
         FirearmWire.Request request = work.request();
         var baseline = session.actor.baseline();
-        if (session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+        if ((session.actorControl == null || !session.actorControl.isALife()) || !session.contentValidated
                 || !session.worldBootstrapped || session.actor.status() != Wire.ActorStatus.ACTIVE
                 || baseline == null || baseline.onlineId() != request.actorId() || !owns(session)) {
             return new FirearmWire.Result(request.operation(), FirearmWire.Status.REJECTED);
@@ -480,7 +510,7 @@ final class CompanionListener implements AutoCloseable {
 
     private boolean melee(Session session, MeleeWork work) throws IOException {
         var baseline = session.actor.baseline();
-        if (session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+        if ((session.actorControl == null || !session.actorControl.isALife()) || !session.contentValidated
                 || !session.worldBootstrapped || baseline == null
                 || baseline.onlineId() != work.request().actorId() || !owns(session)) {
             throw new IOException("Melee requires a bootstrapped A-Life actor lease");
@@ -501,7 +531,7 @@ final class CompanionListener implements AutoCloseable {
 
     private SelfCareWire.Result selfCare(Session session, SelfCareWork work) throws IOException {
         var baseline = session.actor.baseline();
-        if (session.actorControl != Wire.ActorControl.ALIFE || !session.contentValidated
+        if ((session.actorControl == null || !session.actorControl.isALife()) || !session.contentValidated
                 || !session.worldBootstrapped || baseline == null
                 || baseline.onlineId() != work.request().actorId() || !owns(session)) {
             throw new IOException("Self-care requires a bootstrapped A-Life actor lease");
@@ -579,7 +609,7 @@ final class CompanionListener implements AutoCloseable {
     }
 
     private void release(Session session, String reason) {
-        if (active.remove(session.keyId(), session)) {
+        if (active.remove(session.keyId(), session.host)) {
             System.out.printf("NPC_COMPANION_RELEASED session=%s generation=%d reason=%s%n",
                     session.id(), session.generation(), reason);
         }
