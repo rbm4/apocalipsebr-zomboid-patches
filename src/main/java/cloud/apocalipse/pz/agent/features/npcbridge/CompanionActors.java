@@ -114,6 +114,7 @@ final class CompanionActors {
     private ServerHumanFactory owner;
     private final CompanionWorld world = new CompanionWorld();
     private final CompanionNearbyWorld nearbyWorld = new CompanionNearbyWorld();
+    private final CompanionWorldSounds worldSounds = new CompanionWorldSounds();
     private long lastWorldGeneration;
     private long nextAdmission = System.nanoTime();
     private long lastAdmissionGeneration;
@@ -142,6 +143,7 @@ final class CompanionActors {
             // The native actor runtime disposes its bodies before switching worlds.
             clearNeedsSubsystem();
             nearbyWorld.clear();
+            worldSounds.clear();
             leases.keySet().forEach(session -> session.actor = Wire.ActorState.WAITING);
             leases.values().forEach(lease -> lease.zombies.close());
             leases.values().forEach(lease -> {
@@ -152,6 +154,9 @@ final class CompanionActors {
             leases.clear();
             discardProfiles();
             owner = factory;
+        }
+        if (!leases.isEmpty()) {
+            worldSounds.sample(now);
         }
         profiles.entrySet().removeIf(entry -> {
             if (listener.owns(entry.getKey())) return false;
@@ -318,7 +323,7 @@ final class CompanionActors {
                     NearbyWorldWire.View nearby = null;
                     if (snapshot != null && snapshot.alive() && player != null
                             && (lease.nextNearbyWorldAt == 0 || now - lease.nextNearbyWorldAt >= 0)) {
-                        nearby = nearbyWorld.capture(player, lease.streamed);
+                        nearby = nearbyWorld.capture(player, lease.streamed, worldSounds.nearby(player, now));
                         lease.lastNearbyWorld = nearby;
                         lease.nextNearbyWorldAt = now + TimeUnit.SECONDS.toNanos(1);
                     } else if (snapshot == null || !snapshot.alive()) {

@@ -9,7 +9,7 @@ import java.util.UUID;
 
 /** Companion wire codec. The mirrored source can build in either repository. */
 public final class Wire {
-    public static final int VERSION = 22;
+    public static final int VERSION = 23;
     public static final int DOOR_REQUEST_BYTES = 20;
     public static final int DOOR_STATE_BYTES = 28;
     public static final int HEARTBEAT_MS = 5_000;

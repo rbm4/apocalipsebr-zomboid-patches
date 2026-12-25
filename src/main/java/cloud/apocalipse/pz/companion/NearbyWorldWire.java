@@ -19,7 +19,8 @@ public final class NearbyWorldWire {
     private static final int ROOM_BYTES = 2 * Long.BYTES + 5 * Integer.BYTES + LABEL_BYTES;
     private static final int CONTAINER_BYTES = 3 * Long.BYTES + 4 * Integer.BYTES + 2 + LABEL_BYTES
             + ITEM_LIMIT * ITEM_BYTES;
-    public static final int MAX_BYTES = 3 + ROOM_LIMIT * ROOM_BYTES + CONTAINER_LIMIT * CONTAINER_BYTES;
+    public static final int MAX_BYTES = 3 + ROOM_LIMIT * ROOM_BYTES + CONTAINER_LIMIT * CONTAINER_BYTES
+            + WorldKnowledgeWire.MAX_BYTES;
 
     private NearbyWorldWire() { }
 
@@ -36,7 +37,10 @@ public final class NearbyWorldWire {
         public boolean contentsComplete() { return explored && items.size() == itemCount; }
     }
 
-    public record View(boolean complete, List<Room> rooms, List<Container> containers) {
+    public record View(boolean complete, List<Room> rooms, List<Container> containers, WorldKnowledgeWire.View knowledge) {
+        public View(boolean complete, List<Room> rooms, List<Container> containers) {
+            this(complete, rooms, containers, new WorldKnowledgeWire.View(List.of(), List.of(), List.of()));
+        }
         public View {
             rooms = List.copyOf(rooms);
             containers = List.copyOf(containers);
@@ -76,6 +80,7 @@ public final class NearbyWorldWire {
                     out.writeByte(item.use().ordinal());
                 }
             }
+            knowledge.write(out);
         }
 
         public static View read(DataInputStream in) throws IOException {
@@ -108,7 +113,7 @@ public final class NearbyWorldWire {
                 }
                 containers.add(new Container(id, revision, roomId, x, y, z, type, explored, itemCount, items));
             }
-            var view = new View(complete, rooms, containers);
+            var view = new View(complete, rooms, containers, WorldKnowledgeWire.View.read(in));
             view.validate();
             return view;
         }

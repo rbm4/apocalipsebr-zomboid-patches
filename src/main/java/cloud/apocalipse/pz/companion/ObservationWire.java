@@ -19,7 +19,7 @@ public final class ObservationWire {
             + ZombieWire.RESULT_BYTES + 4 * Float.BYTES + 2 * Byte.BYTES + SelfCareWire.VIEW_BYTES + 2 * Integer.BYTES
             + Byte.BYTES + Integer.BYTES + 2 * Short.BYTES + 2 * MAX_EQUIPMENT_ITEM_BYTES
             + 2 * Byte.BYTES + 2 * Integer.BYTES + NearbyWorldWire.MAX_BYTES;
-    private static final int VERSION = 11;
+    private static final int VERSION = 12;
 
     private ObservationWire() { }
 
@@ -307,6 +307,25 @@ public final class ObservationWire {
                 if (container.z() != snapshot.z() || Math.abs(dx) > RADIUS || Math.abs(dy) > RADIUS
                         || dx * dx + dy * dy > RADIUS * RADIUS) throw new IOException("Container outside nearby world");
             }
+            for (WorldKnowledgeWire.Square square : world.knowledge().squares()) {
+                if (square.z() != snapshot.z() || !within(x, y, square.x(), square.y(), RADIUS)) {
+                    throw new IOException("Square outside nearby world");
+                }
+            }
+            for (WorldKnowledgeWire.Building building : world.knowledge().buildings()) {
+                for (WorldKnowledgeWire.Goal goal : building.goals()) {
+                    long distance = Math.abs((long) goal.x() - x) + Math.abs((long) goal.y() - y);
+                    if (goal.z() != snapshot.z() || distance > 20) {
+                        throw new IOException("Building goal outside navigation range");
+                    }
+                }
+            }
+            for (WorldKnowledgeWire.Clue clue : world.knowledge().clues()) {
+                int radius = clue.kind() == WorldKnowledgeWire.Kind.SOUND ? clue.radius() : RADIUS;
+                if (clue.z() != snapshot.z() || !within(x, y, clue.x(), clue.y(), radius)) {
+                    throw new IOException("Clue outside observation range");
+                }
+            }
         }
 
         private static void validateEquipCandidate(Snapshot snapshot, EquipCandidate equip) throws IOException {
@@ -329,5 +348,11 @@ public final class ObservationWire {
                 throw new IOException("Invalid companion firearm equipment");
             }
         }
+
     }
+
+        private static boolean within(int x, int y, int targetX, int targetY, int radius) {
+            long dx = (long) targetX - x, dy = (long) targetY - y;
+            return Math.abs(dx) <= radius && Math.abs(dy) <= radius && dx * dx + dy * dy <= radius * radius;
+        }
 }

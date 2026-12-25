@@ -22,11 +22,11 @@ class ObservationWireTest {
     private static final ZombieWire.Result NO_GRANTS = new ZombieWire.Result((short) 768, List.of());
     private static final int SNAPSHOT_FLAGS_OFFSET = 2 + 6 * Float.BYTES;
 
-    @Test void checksV11GoldenReplyAndLeaseFraming() throws IOException {
+    @Test void checksV12GoldenReplyAndLeaseFraming() throws IOException {
         var contact = new ObservationWire.Contact(ObservationWire.Kind.CLIENT_ZOMBIE, (short) 42, 9, 104, 100, 0);
         var result = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of(contact)));
         byte[] payload = encode(result);
-        assertEquals("0b0142c8000042c80000000000003f4000003f0000003f0000005102010102002a0000000942d0000042c80000000000000000000000000000000000030000",
+        assertEquals("0c0142c8000042c80000000000003f4000003f0000003f0000005102010102002a0000000942d0000042c80000000000000000000000000000000000030000",
                 HexFormat.of().formatHex(payload));
         var bytes = new ByteArrayOutputStream();
         Wire.send(new DataOutputStream(bytes), Wire.Kind.OBSERVE_RESULT, 7, 42, payload);
@@ -129,6 +129,24 @@ class ObservationWireTest {
                 NO_GRANTS, null, null, null, null, null, null, world)));
     }
 
+    @Test void validatesWorldKnowledgeAgainstTheObservedBody() throws IOException {
+        WorldKnowledgeWire.View knowledge = new WorldKnowledgeWire.View(
+                List.of(new WorldKnowledgeWire.Building(42, 1, 99, 99, 110, 110,
+                        List.of(new WorldKnowledgeWire.Goal(7, 108, 100, 0)))),
+                List.of(new WorldKnowledgeWire.Square(2, 7, 42, 102, 100, 0, true)),
+                List.of(new WorldKnowledgeWire.Clue(9, -1, WorldKnowledgeWire.Kind.SOUND,
+                        110, 100, 0, 12, 200, true)));
+        NearbyWorldWire.View world = new NearbyWorldWire.View(true, List.of(), List.of(), knowledge);
+        ObservationWire.Exchange exchange = new ObservationWire.Exchange(
+                NO_GRANTS, snapshot(List.of()), null, null, null, null, null, world);
+        assertEquals(knowledge, ObservationWire.Exchange.read(input(encode(exchange))).nearbyWorld().knowledge());
+        WorldKnowledgeWire.View invalid = new WorldKnowledgeWire.View(List.of(),
+                List.of(new WorldKnowledgeWire.Square(1, -1, -1, 150, 100, 0, true)), List.of());
+        assertThrows(IOException.class, () -> encode(new ObservationWire.Exchange(
+                NO_GRANTS, snapshot(List.of()), null, null, null, null, null,
+                new NearbyWorldWire.View(true, List.of(), List.of(), invalid))));
+    }
+
     @Test void verifiesFacingAndTargetingAndRejectsLegacyVersions() throws IOException {
         var contact = new ObservationWire.Contact(ObservationWire.Kind.SERVER_ZOMBIE, (short) 42, 9,
                 104, 100, 0, null, -1.5f, true);
@@ -140,7 +158,7 @@ class ObservationWireTest {
         byte[] invalid = encode(result);
         java.nio.ByteBuffer.wrap(invalid).putFloat(22, Float.NaN);
         assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(invalid)));
-        for (int version = 0; version < 11; version++) {
+        for (int version = 0; version < 12; version++) {
             byte[] old = encode(result);
             old[0] = (byte) version;
             assertThrows(IOException.class, () -> ObservationWire.Exchange.read(input(old)));
@@ -162,7 +180,7 @@ class ObservationWireTest {
         ObservationWire.Needs needs = new ObservationWire.Needs(0, 100, 0, 100);
         ObservationWire.Exchange exchange = new ObservationWire.Exchange(NO_GRANTS, snapshot(List.of()), needs);
         byte[] payload = encode(exchange);
-        assertEquals(11, Byte.toUnsignedInt(payload[0]));
+        assertEquals(12, Byte.toUnsignedInt(payload[0]));
         assertEquals(exchange, ObservationWire.Exchange.read(input(payload)));
     }
 

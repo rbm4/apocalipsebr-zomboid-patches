@@ -3,6 +3,7 @@ package cloud.apocalipse.pz.agent.features.npcbridge;
 import cloud.apocalipse.pz.companion.NearbyWorldWire;
 import cloud.apocalipse.pz.companion.ObservationWire;
 import cloud.apocalipse.pz.companion.Wire;
+import cloud.apocalipse.pz.companion.WorldKnowledgeWire;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -27,17 +28,21 @@ final class CompanionNearbyWorld {
     // Neither map value retains native objects. Reconstructed containers get new identities.
     private final WeakHashMap<RoomDef, NearbyWorldWire.Room> rooms = new WeakHashMap<>();
     private final WeakHashMap<ItemContainer, NearbyWorldWire.Container> containers = new WeakHashMap<>();
+    private final CompanionWorldKnowledge knowledge = new CompanionWorldKnowledge();
     private long nextContainerId;
     private long nextRevision;
 
     void clear() {
         rooms.clear();
         containers.clear();
+        knowledge.clear();
     }
 
-    NearbyWorldWire.View capture(IsoPlayer player, Set<Wire.ChunkPosition> streamed) {
+    NearbyWorldWire.View capture(IsoPlayer player, Set<Wire.ChunkPosition> streamed,
+            List<WorldKnowledgeWire.Clue> sounds) {
         var roomViews = new ArrayList<NearbyWorldWire.Room>();
         var containerViews = new ArrayList<NearbyWorldWire.Container>();
+        List<IsoGridSquare> visible = new ArrayList<>();
         var seenRooms = new HashSet<Long>();
         var seenContainers = new HashSet<Long>();
         boolean complete = true;
@@ -54,6 +59,7 @@ final class CompanionNearbyWorld {
                 continue;
             }
             if (!CompanionObservations.visibleSquare(player, x, y, streamed)) continue;
+            visible.add(square);
             var room = square.getRoomDef();
             long roomId = room == null ? NearbyWorldWire.NO_ROOM : room.getID();
             if (roomId != NearbyWorldWire.NO_ROOM && seenRooms.add(roomId)) {
@@ -91,7 +97,8 @@ final class CompanionNearbyWorld {
                 }
             }
         }
-        return new NearbyWorldWire.View(complete, roomViews, containerViews);
+        return new NearbyWorldWire.View(complete, roomViews, containerViews,
+                knowledge.capture(player, streamed, visible, sounds));
     }
 
     private NearbyWorldWire.Room observeRoom(RoomDef room) {
