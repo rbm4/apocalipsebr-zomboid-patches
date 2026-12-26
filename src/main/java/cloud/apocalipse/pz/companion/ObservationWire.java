@@ -18,8 +18,8 @@ public final class ObservationWire {
     public static final int RESULT_BYTES = 3 + 32 + CONTACT_LIMIT * (26 + 3 * MAX_PLAYER_NAME)
             + ZombieWire.RESULT_BYTES + 4 * Float.BYTES + 2 * Byte.BYTES + SelfCareWire.VIEW_BYTES + 2 * Integer.BYTES
             + Byte.BYTES + Integer.BYTES + 2 * Short.BYTES + 2 * MAX_EQUIPMENT_ITEM_BYTES
-            + 2 * Byte.BYTES + 2 * Integer.BYTES + NearbyWorldWire.MAX_BYTES;
-    private static final int VERSION = 13;
+            + 3 * Byte.BYTES + 2 * Integer.BYTES + NearbyWorldWire.MAX_BYTES + StairWire.MAX_BYTES;
+    private static final int VERSION = 14;
 
     private ObservationWire() { }
 
@@ -161,7 +161,12 @@ public final class ObservationWire {
 
     public record Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare,
                            MeleeEquipment meleeEquipment, FirearmEquipment firearmEquipment,
-                           EquipCandidate equipCandidate, NearbyWorldWire.View nearbyWorld) {
+                           EquipCandidate equipCandidate, NearbyWorldWire.View nearbyWorld, StairWire.View stairs) {
+        public Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare,
+                        MeleeEquipment meleeEquipment, FirearmEquipment firearmEquipment,
+                        EquipCandidate equipCandidate, NearbyWorldWire.View nearbyWorld) {
+            this(zombies, snapshot, needs, selfCare, meleeEquipment, firearmEquipment, equipCandidate, nearbyWorld, null);
+        }
         public Exchange(ZombieWire.Result zombies, Snapshot snapshot, Needs needs, SelfCareWire.View selfCare,
                         MeleeEquipment meleeEquipment, FirearmEquipment firearmEquipment, EquipCandidate equipCandidate) {
             this(zombies, snapshot, needs, selfCare, meleeEquipment, firearmEquipment, equipCandidate, null);
@@ -194,6 +199,7 @@ public final class ObservationWire {
             validateFirearm(snapshot, firearmEquipment);
             validateEquipCandidate(snapshot, equipCandidate);
             validateNearbyWorld(snapshot, nearbyWorld);
+            validateStairs(snapshot, stairs);
             if (selfCare != null && (snapshot == null || !snapshot.alive())) {
                 throw new IOException("Self-care requires a live companion observation snapshot");
             }
@@ -239,6 +245,8 @@ public final class ObservationWire {
             }
             out.writeByte(nearbyWorld == null ? 0 : 1);
             if (nearbyWorld != null) nearbyWorld.write(out);
+            out.writeBoolean(stairs != null);
+            if (stairs != null) stairs.write(out);
             zombies.write(out);
         }
 
@@ -301,8 +309,27 @@ public final class ObservationWire {
             if (worldPresent > 1) throw new IOException("Invalid nearby world status");
             var nearbyWorld = worldPresent == 1 ? NearbyWorldWire.View.read(in) : null;
             validateNearbyWorld(snapshot, nearbyWorld);
+            int stairPresent = in.readUnsignedByte();
+            if (stairPresent > 1) throw new IOException("Invalid stair observation status");
+            var stairs = stairPresent == 1 ? StairWire.View.read(in) : null;
+            validateStairs(snapshot, stairs);
             ZombieWire.Result zombies = ZombieWire.Result.read(in);
-            return new Exchange(zombies, snapshot, needs, selfCare, melee, firearm, equip, nearbyWorld);
+            return new Exchange(zombies, snapshot, needs, selfCare, melee, firearm, equip, nearbyWorld, stairs);
+        }
+
+        private static void validateStairs(Snapshot snapshot, StairWire.View stairs) throws IOException {
+            if (stairs == null) return;
+            var source = stairs.source();
+            var destination = stairs.destination();
+            if (snapshot == null || !snapshot.alive()
+                    || snapshot.x() < Math.min(source.x(), destination.x())
+                    || snapshot.x() >= Math.max(source.x(), destination.x()) + 1.0
+                    || snapshot.y() < Math.min(source.y(), destination.y())
+                    || snapshot.y() >= Math.max(source.y(), destination.y()) + 1.0
+                    || snapshot.z() < Math.min(source.z(), destination.z())
+                    || snapshot.z() > Math.max(source.z(), destination.z())) {
+                throw new IOException("Stair preview does not match the observed body");
+            }
         }
 
         private static void validateNearbyWorld(Snapshot snapshot, NearbyWorldWire.View world) throws IOException {
@@ -328,7 +355,7 @@ public final class ObservationWire {
             for (WorldKnowledgeWire.Building building : world.knowledge().buildings()) {
                 for (WorldKnowledgeWire.Goal goal : building.goals()) {
                     long distance = Math.abs((long) goal.x() - x) + Math.abs((long) goal.y() - y);
-                    if (goal.z() != snapshot.z() || distance > 20) {
+                    if (Math.abs((long) goal.z() - snapshot.z()) > 8 || distance > 20) {
                         throw new IOException("Building goal outside navigation range");
                     }
                 }

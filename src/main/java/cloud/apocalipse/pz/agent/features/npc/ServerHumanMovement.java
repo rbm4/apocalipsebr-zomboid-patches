@@ -4,7 +4,6 @@ import java.util.List;
 import java.util.Objects;
 import cloud.apocalipse.pz.companion.Wire;
 import cloud.apocalipse.pz.locomotion.NativeHumanStride;
-import cloud.apocalipse.pz.locomotion.HumanStairGeometry;
 import cloud.apocalipse.pz.agent.config.AgentConfiguration;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementPrediction;
 import cloud.apocalipse.pz.agent.features.npc.brain.HumanActuator;
@@ -13,6 +12,7 @@ import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementGrid.Tile;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers;
 import cloud.apocalipse.pz.agent.features.npc.movement.MovementModifiers.*;
+import zombie.characters.IsoPlayer;
 import zombie.iso.IsoGridSquare;
 import zombie.pathfind.PolygonalMap2;
 import cloud.apocalipse.pz.agent.features.npc.traversal.*;
@@ -53,8 +53,9 @@ final class ServerHumanMovement implements MovementGrid {
     private final CompanionMovementBudget companionBudget = new CompanionMovementBudget();
     private long companionClock;
     private boolean companionMovement;
+    private boolean companionStairTraversal;
+    private int companionStairEntry, companionStairExit;
     private Wire.Gait companionGait = Wire.Gait.IDLE;
-    private HumanStairGeometry companionStairs;
     private int companionPredictionUnits;
     private float companionTravelDirection;
     private static final long COMPANION_MOTION_TIMEOUT = 750_000_000L;
@@ -245,13 +246,10 @@ final class ServerHumanMovement implements MovementGrid {
 
     /** Commits a bounded same-floor step proposed by the leased controller. */
     boolean companionStep(Wire.MovementRequest request, boolean inView, boolean alife, long now) {
+        if (companionStairTraversal) return false;
         double elapsed = companionClock == 0 ? 0 : Math.max(0, now - companionClock) / 1_000_000_000.0;
         companionClock = now;
         var actor = human.player;
-        if (alife) {
-            Boolean stairResult = companionStairStep(request, inView, elapsed);
-            if (stairResult != null) return stairResult;
-        }
         var proposed = alife ? Wire.Gait.fromMovement(request.speed(), request.booleanVariables())
                 : request.speed() == 0 ? Wire.Gait.IDLE : Wire.Gait.WALK;
         var previousGait = companionGait();
@@ -270,8 +268,8 @@ final class ServerHumanMovement implements MovementGrid {
                 && (!alife || proposed != Wire.Gait.IDLE || previousGait != Wire.Gait.IDLE || distance <= 0.18)
                 && companionBudget.allows(distance, budgetGait) && destination != null && walkable(from) && walkable(to)
                 && (from.equals(to) || Math.abs((long) from.x() - to.x()) + Math.abs((long) from.y() - to.y()) == 1
-                        && traversal.walkingEdge(from, to))
-                && (distance == 0 || occupancyAllows(x, y, nx, ny, false) && !blocked(x, y, nx, ny));
+                        && (traversal.walkingEdge(from, to) || alife && traversal.companionOpenDoorEdge(from, to)))
+                && (distance == 0 || occupancyAllows(x, y, nx, ny, false, true) && !blocked(x, y, nx, ny));
         if (accepted) {
             companionBudget.consume(distance, budgetGait);
             var previous = actor.getCurrentSquare();
@@ -295,68 +293,6 @@ final class ServerHumanMovement implements MovementGrid {
         companionPredictionUnits = moving && projected >= distance * .95 ? validateCompanionPrediction(request) : 0;
         applyPresentation();
         return accepted;
-    }
-
-    /** Validate each stair sample against the same flight geometry used by native stair movement. */
-    private Boolean companionStairStep(Wire.MovementRequest request, boolean inView, double elapsed) {
-        var actor = human.player;
-        var cell = actor.getCell();
-        float x = actor.getX(), y = actor.getY();
-        var flight = companionStairs;
-        if (flight == null) {
-            for (boolean up : new boolean[]{true, false}) {
-                var candidate = HumanStairGeometry.fromLanding(cell, (int)Math.floor(x), (int)Math.floor(y), actor.getZi(), up);
-                if (candidate == null) continue;
-                float start = up ? 0 : 4;
-                float entryX = candidate.squareX(up ? 0 : 4) + .5F;
-                float entryY = candidate.squareY(up ? 0 : 4) + .5F;
-                if (Math.hypot(x - entryX, y - entryY) > .02F) continue;
-                float progress = candidate.progress(request.x(), request.y());
-                if (up ? progress <= start || progress > .9F : progress >= start || progress < 3.1F) continue;
-                if (Math.abs(request.x() - candidate.squareX(up ? 0 : 4) - .5F
-                        - candidate.dx() * (progress - start)) > .01F
-                        || Math.abs(request.y() - candidate.squareY(up ? 0 : 4) - .5F
-                        - candidate.dy() * (progress - start)) > .01F) continue;
-                flight = candidate;
-                break;
-            }
-            if (flight == null) return null;
-        }
-        companionBudget.accrue(elapsed, Wire.Gait.WALK);
-        float before = flight.progress(x, y);
-        float after = flight.progress(request.x(), request.y());
-        var position = flight.position(cell, after);
-        var previousSquare = actor.getCurrentSquare();
-        double distance = Math.hypot(request.x() - x, request.y() - y);
-        boolean accepted = inView && human.motionAllowed() && !actor.isDead() && !actor.isAsleep()
-                && position != null && Math.abs(position.x() - request.x()) < .01F
-                && Math.abs(position.y() - request.y()) < .01F && Math.abs(position.z() - request.z()) < .03F
-                && request.speed() <= Wire.Gait.WALK.speedLimit() && distance <= .3
-                && companionBudget.allows(distance, Wire.Gait.WALK)
-                && traversal.clearForTravel(position.square())
-                && previousSquare != null
-                && (previousSquare == position.square() || !previousSquare.testCollideAdjacentAdvanced(
-                        position.square().x - previousSquare.x, position.square().y - previousSquare.y,
-                        position.square().z - previousSquare.z, false));
-        if (!accepted) return false;
-        companionBudget.consume(distance, Wire.Gait.WALK);
-        var previous = actor.getCurrentSquare();
-        if (previous != position.square() && previous != null) previous.getMovingObjects().remove(actor);
-        actor.setX(position.x()); actor.setY(position.y()); actor.setZ(position.z());
-        actor.setCurrentSquare(position.square());
-        if (!position.square().getMovingObjects().contains(actor)) position.square().getMovingObjects().add(actor);
-        actor.realx = position.x(); actor.realy = position.y(); actor.realz = position.z();
-        actor.setDirectionAngle((float)Math.toDegrees(request.direction()));
-        companionStairs = after <= .001F || after >= 3.999F ? null : flight;
-        companionMovement = true;
-        moving = distance > 0 && request.speed() > 0;
-        companionGait = moving ? Wire.Gait.WALK : Wire.Gait.IDLE;
-        stepSpeed = moving ? acceptedCompanionSpeed(distance, elapsed, request.speed()) : 0;
-        companionTravelDirection = request.moveDirection();
-        companionPredictionUnits = 0;
-        human.rememberPost();
-        applyPresentation();
-        return true;
     }
 
     private boolean enduranceAllows(Wire.Gait gait) {
@@ -583,19 +519,25 @@ final class ServerHumanMovement implements MovementGrid {
             : traversal.clearForTravel(square);
     }
     private boolean occupancyAllows(float x,float y,float nx,float ny,boolean passNpcBodies) {
-        var destination=square((int)Math.floor(nx),(int)Math.floor(ny));
-        if(destination==null)return false;
-        if(occupiedGaps||guarded())return (destination.isFree(true)||!destination.getMovingObjects().isEmpty())&&bodyClear(x,y,nx,ny,passNpcBodies);
-        if(traversal.clearForTravel(destination))return true;
-        // Permit separation from bodies that still block travel.
-        if((int)Math.floor(x)!=destination.x||(int)Math.floor(y)!=destination.y)return false;
-        return separatesFromBodies(destination,x,y,nx,ny);
+        return occupancyAllows(x, y, nx, ny, passNpcBodies, false);
     }
 
-    private boolean separatesFromBodies(IsoGridSquare square,float x,float y,float nx,float ny) {
+    private boolean occupancyAllows(float x,float y,float nx,float ny,boolean passNpcBodies,boolean passPlayers) {
+        var destination=square((int)Math.floor(nx),(int)Math.floor(ny));
+        if(destination==null)return false;
+        if(occupiedGaps||guarded())return (destination.isFree(true)||!destination.getMovingObjects().isEmpty())
+            &&bodyClear(x,y,nx,ny,passNpcBodies,passPlayers);
+        if(passPlayers ? traversal.clearForCompanionTravel(destination) : traversal.clearForTravel(destination))return true;
+        // Permit separation from bodies that still block travel.
+        if((int)Math.floor(x)!=destination.x||(int)Math.floor(y)!=destination.y)return false;
+        return separatesFromBodies(destination,x,y,nx,ny,passPlayers);
+    }
+
+    private boolean separatesFromBodies(IsoGridSquare square,float x,float y,float nx,float ny,boolean passPlayers) {
         var bodies=square.getMovingObjects();
         if(bodies.isEmpty()||bodies.size()>64)return false;
         for(var body:bodies){
+            if (passPlayers && body instanceof IsoPlayer) continue;
             if(!traversal.blocksTravel(body))continue;
             if(!(body instanceof zombie.characters.IsoGameCharacter character))return false;
             double before=Math.hypot(x-character.getX(),y-character.getY());
@@ -616,6 +558,9 @@ final class ServerHumanMovement implements MovementGrid {
         return bodyClear(x,y,nx,ny,false);
     }
     private boolean bodyClear(float x,float y,float nx,float ny,boolean passNpcBodies){
+        return bodyClear(x, y, nx, ny, passNpcBodies, false);
+    }
+    private boolean bodyClear(float x,float y,float nx,float ny,boolean passNpcBodies,boolean passPlayers){
         int inspected=0;
         var seen=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<zombie.iso.IsoMovingObject,Boolean>());
         int left=(int)Math.floor(Math.min(x,nx))-1,right=(int)Math.floor(Math.max(x,nx))+1;
@@ -624,6 +569,7 @@ final class ServerHumanMovement implements MovementGrid {
         for(int tx=left;tx<=right;tx++)for(int ty=top;ty<=bottom;ty++){
             var square=square(tx,ty);if(square==null)continue;
             for(var body:square.getMovingObjects()){
+                if(passPlayers && body instanceof IsoPlayer)continue;
                 if(!seen.add(body)||body==human.player)continue;
                 if(passNpcBodies&&!traversal.blocksTravel(body))continue;
                 if(++inspected>64)return false;
@@ -733,6 +679,37 @@ final class ServerHumanMovement implements MovementGrid {
     }
 
     HumanStairFlight heldStairs() { return stairs; }
+
+    boolean beginCompanionStairs(HumanStairFlight flight, boolean ascending, Predicate<Point> scope, long now) {
+        if (companionStairTraversal) return false;
+        companionStairTraversal = true;
+        if (!startStairs(flight, ascending, scope, false, now)) {
+            companionStairTraversal = false;
+            return false;
+        }
+        companionMovement = false;
+        companionGait = Wire.Gait.WALK;
+        companionStairEntry = ascending ? 0 : 4;
+        companionStairExit = ascending ? 4 : 0;
+        return true;
+    }
+
+    boolean updateCompanionStairs(long now) {
+        if (!companionStairTraversal) return false;
+        if (stairs != null && stairDirection != 0 && human.motionAllowed()) update(now);
+        human.rememberPost();
+        if (stairs == null) companionStairTraversal = false;
+        return true;
+    }
+
+    void cancelCompanionStairs(long now) {
+        if (companionStairTraversal) retreatFromStairs(now);
+    }
+
+    Point[] companionStairLandings() {
+        return !companionStairTraversal || stairs == null ? null
+                : new Point[] {stairs.point(companionStairEntry), stairs.point(companionStairExit)};
+    }
     int stairDestinationFloor() {
         int direction = stairRecovery.direction() != 0 ? stairRecovery.direction() : stairDirection;
         return direction == 0 ? human.player.getZi() : stairs.lower().z() + (direction > 0 ? 1 : 0);
@@ -744,7 +721,8 @@ final class ServerHumanMovement implements MovementGrid {
         int occupied = stairRecovery.occupiedStep(flight, ascending);
         if (occupied < 0) return false;
         var square = flight.square(human.player.getCell(), occupied);
-        return square == null || !traversal.clearForTravel(square);
+        return square == null || !(companionStairTraversal
+            ? traversal.clearForCompanionTravel(square) : traversal.clearForTravel(square));
     }
 
     boolean startStairs(HumanStairFlight flight, boolean ascending, Predicate<Point> scope, boolean passNpcBodies, long now) {
@@ -812,8 +790,8 @@ final class ServerHumanMovement implements MovementGrid {
         String failure = null;
         if (a == null || b == null) failure = "stairs_invalid_square";
         else if (!recovering && !stairScope.test(stairs.point(to))) failure = "stairs_out_of_scope";
-        else if (!traversal.clearForTravel(b)
-            && !(recovering && a == b && separatesFromBodies(b,body.getX(),body.getY(),x,y)))
+        else if (!(companionStairTraversal ? traversal.clearForCompanionTravel(b) : traversal.clearForTravel(b))
+            && !(recovering && a == b && separatesFromBodies(b,body.getX(),body.getY(),x,y,companionStairTraversal)))
             failure = "stairs_destination_blocked";
         else if (from != to && a.testCollideAdjacentAdvanced(b.x-a.x,b.y-a.y,b.z-a.z,false))
             failure = "stairs_edge_blocked";
@@ -832,6 +810,11 @@ final class ServerHumanMovement implements MovementGrid {
         body.setX(x);
         body.setY(y);
         body.setZ(z);
+        if (companionStairTraversal && body.getCurrentSquare() != b) {
+            var previous = body.getCurrentSquare();
+            if (previous != null) previous.getMovingObjects().remove(body);
+            if (!b.getMovingObjects().contains(body)) b.getMovingObjects().add(body);
+        }
         body.setCurrentSquare(b);
         body.realx=x;
         body.realy=y;

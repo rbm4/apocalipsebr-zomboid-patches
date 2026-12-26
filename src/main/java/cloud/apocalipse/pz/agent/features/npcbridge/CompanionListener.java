@@ -93,6 +93,7 @@ final class CompanionListener implements AutoCloseable {
         volatile Wire.ActorControl actorControl;
         boolean contentValidated;
         volatile Wire.ActorState actor = Wire.ActorState.WAITING;
+        private volatile Wire.ActorBaseline retiredActor;
         volatile boolean worldRequested;
         volatile CompanionWorld.Request worldRequest;
         volatile CompanionWorld.Request chunkRequest;
@@ -117,6 +118,37 @@ final class CompanionListener implements AutoCloseable {
         long generation() { return generation; }
         String keyId() { return keyId; }
         int slot() { return slot; }
+
+        void retireActor(Wire.ActorBaseline baseline) {
+            retiredActor = baseline;
+            actor = Wire.ActorState.UNAVAILABLE;
+            settleRetiredMovement(movementRequest);
+            settleRetiredObservation(zombieRequest);
+            settleRetiredChunk(chunkRequest);
+        }
+
+        boolean retired(short actorId) {
+            var baseline = retiredActor;
+            return baseline != null && baseline.onlineId() == actorId;
+        }
+
+        void settleRetiredMovement(MovementWork work) {
+            var baseline = retiredActor;
+            if (work != null && baseline != null && work.request().actorId() == baseline.onlineId()) {
+                work.result().complete(new Wire.MovementResult(baseline.onlineId(), Wire.MovementStatus.CORRECTED,
+                        baseline.x(), baseline.y(), baseline.z()));
+            }
+        }
+
+        void settleRetiredObservation(ZombieWork work) {
+            if (work != null && retired(work.request().actorId())) work.result().complete(emptyObservation(work));
+        }
+
+        void settleRetiredChunk(CompanionWorld.Request work) {
+            if (work != null && retired(work.actorId())) {
+                work.result().complete(new CompanionWorld.Capture(Wire.ChunkStatus.WAITING, null, null));
+            }
+        }
     }
 
     record MovementWork(Wire.MovementRequest request, CompletableFuture<Wire.MovementResult> result) {
@@ -443,13 +475,14 @@ final class CompanionListener implements AutoCloseable {
                             Wire.ChunkQuery query) throws IOException {
         var baseline = session.actor.baseline();
         if (!owns(session) || !session.contentValidated || !session.worldBootstrapped
-                || baseline == null || baseline.onlineId() != query.actorId()) {
+                || ((baseline == null || baseline.onlineId() != query.actorId()) && !session.retired(query.actorId()))) {
             throw new IOException("World streaming requires an admitted actor");
         }
         if (!peer.chunkInFlight.compareAndSet(false, true)) throw new IOException("Companion chunk window exceeded");
         var work = new CompanionWorld.Request(query.actorId(), query);
         session.worldRequested = true;
         session.chunkRequest = work;
+        session.settleRetiredChunk(work);
         peer.chunkWorker = Thread.ofVirtual().name("npc-companion-chunk").start(() -> {
             try {
                 var capture = work.result().get(10, TimeUnit.SECONDS);
@@ -514,12 +547,14 @@ final class CompanionListener implements AutoCloseable {
 
     private Wire.MovementResult moveActor(Session session, MovementWork work) throws IOException {
         var baseline = session.actor.baseline();
-        if (!session.contentValidated || !session.worldBootstrapped || baseline == null
-                || baseline.onlineId() != work.request().actorId() || !owns(session)) {
+        short actorId = work.request().actorId();
+        if (!session.contentValidated || !session.worldBootstrapped || !owns(session)
+                || ((baseline == null || baseline.onlineId() != actorId) && !session.retired(actorId))) {
             throw new IOException("Movement requires an admitted actor and world baseline");
         }
         session.movementRequest = work;
         try {
+            session.settleRetiredMovement(work);
             return work.result().get(10, TimeUnit.SECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -598,12 +633,14 @@ final class CompanionListener implements AutoCloseable {
 
     private ObservationWire.Exchange exchangeZombies(Session session, ZombieWork work, long sequence) throws IOException {
         var baseline = session.actor.baseline();
-        if (!session.contentValidated || !session.worldBootstrapped || baseline == null
-                || baseline.onlineId() != work.request().actorId() || !owns(session)) {
+        short actorId = work.request().actorId();
+        if (!session.contentValidated || !session.worldBootstrapped || !owns(session)
+                || ((baseline == null || baseline.onlineId() != actorId) && !session.retired(actorId))) {
             throw new IOException("Zombie exchange requires an admitted actor and world baseline");
         }
         session.zombieRequest = work;
         try {
+            session.settleRetiredObservation(work);
             return awaitZombieExchange(work, session.id(), sequence, Wire.IDLE_MS / 2);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -626,8 +663,12 @@ final class CompanionListener implements AutoCloseable {
             work.result().cancel(false);
             System.err.printf("NPC_COMPANION_ZOMBIE_TIMEOUT session=%s sequence=%d waitMs=%d%n",
                     session, sequence, waitMs);
-            return new ObservationWire.Exchange(new ZombieWire.Result(work.request().actorId(), List.of()), null);
+            return emptyObservation(work);
         }
+    }
+
+    private static ObservationWire.Exchange emptyObservation(ZombieWork work) {
+        return new ObservationWire.Exchange(new ZombieWire.Result(work.request().actorId(), List.of()), null);
     }
 
     private ModWire.Result modCommand(Session session, ModWork work) throws IOException {

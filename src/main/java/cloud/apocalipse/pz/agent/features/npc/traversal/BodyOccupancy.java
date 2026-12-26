@@ -28,11 +28,18 @@ public final class BodyOccupancy {
     }
 
     static boolean free(IsoGridSquare square, IsoMovingObject self, TraversalWorld peers) {
+        return free(square, self, peers, false);
+    }
+
+    static boolean free(IsoGridSquare square, IsoMovingObject self, TraversalWorld peers, boolean passPlayers) {
         if(!square.isFree(false))return false;
         if(square.isFree(true))return true;
         var bodies=square.getMovingObjects();
         if(bodies.isEmpty()||bodies.size()>64)return false;
-        for(var body:bodies)if(blocks(body,self,peers))return false;
+        for (var body : bodies) {
+            if (passPlayers && body instanceof IsoPlayer) continue;
+            if (blocks(body, self, peers)) return false;
+        }
         return true;
     }
 }

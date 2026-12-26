@@ -27,7 +27,7 @@ class MovementWireTest {
         Wire.send(output, Wire.Kind.ACTOR_MOVEMENT, 7, 42, requestBytes(MOVEMENT));
         Wire.send(output, Wire.Kind.ACTOR_MOVEMENT_RESULT, 7, 42, resultBytes(CORRECTION));
         byte[] golden;
-        try (var resource = getClass().getResourceAsStream("/companion/movement-v25.hex")) {
+        try (var resource = getClass().getResourceAsStream("/companion/movement-v26.hex")) {
             assertNotNull(resource);
             golden = HexFormat.of().parseHex(new String(resource.readAllBytes(), StandardCharsets.US_ASCII)
                     .replaceAll("\\s", ""));

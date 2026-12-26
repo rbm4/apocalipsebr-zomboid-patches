@@ -209,6 +209,7 @@ public class NpcAdaptersTest {
         var peerGrip = new zombie.core.skinnedmodel.BaseGrappleable(peer);
         var corpseGrip = new zombie.core.skinnedmodel.BaseGrappleable(corpse);
         setField(zombie.characters.IsoGameCharacter.class, peer, "grappleable", peerGrip);
+        setField(zombie.characters.IsoGameCharacter.class, peer, "health", 1f);
         setField(zombie.characters.IsoGameCharacter.class, corpse, "grappleable", corpseGrip);
         setField(zombie.characters.IsoGameCharacter.class, corpse, "health", 1f);
         setField(zombie.core.skinnedmodel.BaseGrappleable.class, corpseGrip, "beingGrappled", true);
@@ -231,8 +232,11 @@ public class NpcAdaptersTest {
 
             corpse.setReanimatedForGrappleOnly(false);
             assertFalse(traversal.clearForTravel(square), "A live zombie still blocks travel");
+            assertFalse(traversal.clearForCompanionTravel(square), "A live zombie still blocks companions");
             corpse.setReanimatedForGrappleOnly(true);
             world.remove(peer);
+            assertFalse(traversal.clearForTravel(square), "Ordinary travel respects player occupancy");
+            assertTrue(traversal.clearForCompanionTravel(square), "Companions can pass through a player");
             square.getMovingObjects().remove(peer);
             assertTrue(traversal.clearForTravel(square), "A player-hauled corpse is also nonblocking");
             world.add(peer);

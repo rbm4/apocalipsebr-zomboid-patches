@@ -43,10 +43,11 @@ public final class CompanionZombies {
         final IsoZombie zombie;
         final short id;
         final int instanceId;
-        final float health;
+        float health;
         long generation;
         long lastUpdate;
         long deadline;
+        long combatUntil;
         boolean movementLogged;
 
         Grant(CompanionZombies lease, short actorId, IsoZombie zombie, long now) {
@@ -87,7 +88,8 @@ public final class CompanionZombies {
     /** Do not strike from the companion path while any other authority may publish this zombie. */
     public static boolean canStrikeServerOwned(IsoZombie zombie) {
         return GameServer.server && GameServer.mainThread == Thread.currentThread()
-                && zombie.getOwner() == null && !OWNERS.containsKey(zombie) && !nativeAuthority(zombie);
+                && zombie.getOwner() == null && !nativeAuthority(zombie)
+                && (!OWNERS.containsKey(zombie) || owns(zombie));
     }
 
     public static boolean canShoveServerOwned(IsoZombie zombie, IsoPlayer actor) {
@@ -105,7 +107,23 @@ public final class CompanionZombies {
                     || OWNERS.containsKey(zombie) || nativeAuthority(zombie)) return false;
             NetworkZombieManager.getInstance().moveZombie(zombie, null, null);
         }
-        return shove ? canShoveServerOwned(zombie, actor) : canStrikeServerOwned(zombie);
+        boolean accepted = shove ? canShoveServerOwned(zombie, actor) : canStrikeServerOwned(zombie);
+        if (accepted) {
+            var grant = OWNERS.get(zombie);
+            if (grant != null && grant.actorId == actor.getOnlineID()) grant.combatUntil = System.nanoTime() + TTL;
+        }
+        return accepted;
+    }
+
+    /** Keep the existing lease valid after a server-resolved hit changes zombie health. */
+    public static void recordCompanionMelee(IsoZombie zombie, IsoPlayer actor, long now) {
+        if (!GameServer.server || GameServer.mainThread != Thread.currentThread()) return;
+        var grant = OWNERS.get(zombie);
+        if (grant == null || grant.actorId != actor.getOnlineID() || grant.lease.grants.get(grant.id) != grant
+                || !grant.matches() || zombie.getOwner() != null || nativeAuthority(zombie)) return;
+        grant.health = zombie.getHealth();
+        grant.deadline = now + TTL;
+        grant.combatUntil = now + TTL;
     }
 
     /**
@@ -136,6 +154,12 @@ public final class CompanionZombies {
             if (OWNERS.get(grant.zombie) == grant && now - grant.deadline < 0 && grant.matches()
                     && grant.health == grant.zombie.getHealth()
                     && owns(grant.zombie) && eligible(grant.zombie, player, streamed)) continue;
+            if (OWNERS.get(grant.zombie) == grant && grant.matches() && grant.health == grant.zombie.getHealth()
+                    && owns(grant.zombie) && now - grant.combatUntil < 0 && targetedContact(grant.zombie, player)
+                    && streamed.contains(Wire.ChunkPosition.at(grant.zombie.getX(), grant.zombie.getY()))) {
+                grant.deadline = now + TTL;
+                continue;
+            }
             it.remove();
             release(grant, targetedContact(grant.zombie, player) ? "targeted_contact" : "expired_or_ineligible");
         }
@@ -156,13 +180,6 @@ public final class CompanionZombies {
             }
             var move = reports.get(grant.id);
             if (move != null && move.grant() == grant.generation && apply(grant, move, player, streamed, now)) {
-                if (!nearPlayer(grant.zombie.getX(), grant.zombie.getY(), player)) {
-                    // Commit only the validated approach step, then retire the roaming lease.
-                    // Native NPC encounter authority owns the attack and damage at contact range.
-                    iterator.remove();
-                    release(grant, "contact_handoff");
-                    continue;
-                }
                 grant.lastUpdate = now;
                 grant.deadline = now + TTL;
                 result.add(new ZombieWire.Grant(grant.id, grant.generation, new byte[0]));
@@ -212,7 +229,7 @@ public final class CompanionZombies {
                 || z.isFakeDead() || z.isReanimatedPlayer() || z.isBeingGrappled() || z.getThumpTarget() != null
                 || z.getCurrentSquare() == null || z.getCurrentSquare().HasStairs()
                 || z.getZ() != player.getZ() || ServerMap.instance.zombieMap.get(z.onlineId) != z
-                || !nearPlayer(z.getX(), z.getY(), player)
+                || !withinPlayerRadius(z.getX(), z.getY(), player)
                 || !streamed.contains(Wire.ChunkPosition.at(z.getX(), z.getY()))
                 || nativeAuthority(z) || targetedContact(z, player)) return false;
         return z.getTarget() == player || z.getOwner() == null && !ordinaryPlayerRelevant(z.getX(), z.getY());
@@ -236,11 +253,10 @@ public final class CompanionZombies {
         return false;
     }
 
-    private static boolean nearPlayer(float x, float y, IsoPlayer player) {
+    private static boolean withinPlayerRadius(float x, float y, IsoPlayer player) {
         float dx = x - player.getX();
         float dy = y - player.getY();
-        float distanceSquared = dx * dx + dy * dy;
-        return distanceSquared > ZombieWire.CONTACT_DISTANCE * ZombieWire.CONTACT_DISTANCE && distanceSquared <= RADIUS * RADIUS;
+        return dx * dx + dy * dy <= RADIUS * RADIUS;
     }
 
     private static boolean apply(Grant grant, ZombieWire.Movement move, IsoPlayer player,

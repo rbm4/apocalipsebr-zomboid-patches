@@ -89,8 +89,33 @@ class CompanionZombieTimeoutTest {
                 assertEquals(Wire.ChunkStatus.WAITING.ordinal(), cell.readUnsignedByte());
                 Wire.requireEnd(cell);
 
+                // Retire a secondary body while the primary has an asynchronous chunk
+                // outstanding and the reader is waiting for an observation reply.
                 Wire.send(output, WORLD_CHUNK, primary.generation(), request++, payload.toByteArray());
                 var abandoned = awaitWork(() -> primary.chunkRequest);
+                var oldBody = fighter.actor.baseline();
+                var observation = new ByteArrayOutputStream();
+                new ZombieWire.Request(oldBody.onlineId(), List.of()).write(new DataOutputStream(observation));
+                Wire.send(output, OBSERVE_EXCHANGE, fighter.generation(), request, observation.toByteArray());
+                var pending = awaitWork(() -> fighter.zombieRequest);
+                fighter.retireActor(oldBody);
+                var retired = Wire.readHeader(input);
+                assertTrue(retired.matches(OBSERVE_RESULT, fighter.generation(), request++));
+                var empty = ObservationWire.Exchange.read(Wire.payload(input, retired));
+                assertEquals(oldBody.onlineId(), empty.zombies().actorId());
+                assertNull(empty.snapshot());
+                assertTrue(empty.zombies().grants().isEmpty());
+                assertFalse(pending.result().completeExceptionally(new IllegalStateException("late owner reply")));
+                assertFalse(abandoned.result().isDone());
+
+                Wire.send(output, OBSERVE_EXCHANGE, fighter.generation(), request, observation.toByteArray());
+                var after = Wire.readHeader(input);
+                assertTrue(after.matches(OBSERVE_RESULT, fighter.generation(), request++));
+                assertEquals(empty, ObservationWire.Exchange.read(Wire.payload(input, after)));
+                Wire.ActorControl.ALIFE_ROSTER.acquire(output, fighter.generation(), request);
+                var state = Wire.readHeader(input);
+                assertTrue(state.matches(ACTOR_STATE, fighter.generation(), request++));
+                assertEquals(Wire.ActorState.UNAVAILABLE, Wire.ActorState.read(Wire.payload(input, state)));
                 Wire.send(output, CLOSE, welcome.generation(), request);
                 assertTrue(Wire.readHeader(input).matches(CLOSED, welcome.generation(), request));
                 assertTrue(leases.stream().noneMatch(listener::owns));

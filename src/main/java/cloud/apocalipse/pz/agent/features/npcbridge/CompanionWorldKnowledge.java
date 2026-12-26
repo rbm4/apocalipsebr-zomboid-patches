@@ -18,7 +18,7 @@ import zombie.iso.objects.IsoGenerator;
 import zombie.iso.objects.IsoThumpable;
 import zombie.iso.objects.IsoWindow;
 
-/** Captures visible square metadata and bounded same-floor building navigation goals. */
+/** Captures visible evidence and bounded navigation goals in streamed buildings. */
 final class CompanionWorldKnowledge {
     private static final int BUILDING_ROOM_SCAN_LIMIT = 32;
     private static final int GOAL_PROBE_RADIUS = 3;
@@ -51,18 +51,37 @@ final class CompanionWorldKnowledge {
             if (squareViews.size() < WorldKnowledgeWire.SQUARE_LIMIT) {
                 squareViews.add(squareView(square, roomId, buildingId));
             }
-            if (building != null && buildingId != NearbyWorldWire.NO_ROOM && seenBuildings.add(buildingId)
-                    && buildingViews.size() < WorldKnowledgeWire.BUILDING_LIMIT) {
-                WorldKnowledgeWire.Building view = buildingView(building, player, streamed);
-                if (view != null) {
-                    buildingViews.add(view);
-                }
-            }
+            addBuilding(building, player, streamed, seenBuildings, buildingViews);
             if (clues.size() < sounds.size() + WORLD_CLUE_LIMIT) {
                 observeClues(square, buildingId, clues, sounds.size() + WORLD_CLUE_LIMIT);
             }
         }
+        // An exterior wall can occlude every interior tile. Discover nearby site
+        // geometry from streamed chunks without exposing hidden containers.
+        int cx = player.getXi(), cy = player.getYi(), z = player.getZi();
+        for (int distance = 0; distance <= NAVIGATION_RADIUS
+                && buildingViews.size() < WorldKnowledgeWire.BUILDING_LIMIT; distance++) {
+            for (int dx = -distance; dx <= distance
+                    && buildingViews.size() < WorldKnowledgeWire.BUILDING_LIMIT; dx++) {
+                int dy = distance - Math.abs(dx);
+                for (int y = cy - dy; y <= cy + dy; y += Math.max(1, 2 * dy)) {
+                    int x = cx + dx;
+                    if (!streamed.contains(Wire.ChunkPosition.at(x, y))) continue;
+                    var square = player.getCell().getGridSquare(x, y, z);
+                    var room = square == null ? null : square.getRoomDef();
+                    if (room != null) addBuilding(room.getBuilding(), player, streamed, seenBuildings, buildingViews);
+                }
+            }
+        }
         return new WorldKnowledgeWire.View(buildingViews, squareViews, clues);
+    }
+
+    private void addBuilding(BuildingDef building, IsoPlayer player, Set<Wire.ChunkPosition> streamed,
+            Set<Long> seen, List<WorldKnowledgeWire.Building> views) {
+        if (building == null || building.getID() == NearbyWorldWire.NO_ROOM
+                || views.size() >= WorldKnowledgeWire.BUILDING_LIMIT || !seen.add(building.getID())) return;
+        var view = buildingView(building, player, streamed);
+        if (view != null) views.add(view);
     }
 
     private WorldKnowledgeWire.Square squareView(IsoGridSquare square, long room, long building) {
@@ -92,7 +111,7 @@ final class CompanionWorldKnowledge {
                 continue;
             }
             shapes.add(new RoomShape(room.getID(), room.getX(), room.getY(), room.getX2(), room.getY2(), room.getZ()));
-            if (room.getZ() != player.getZi() || room.getID() == NearbyWorldWire.NO_ROOM
+            if (Math.abs(room.getZ() - player.getZi()) > 8 || room.getID() == NearbyWorldWire.NO_ROOM
                     || goals.size() == WorldKnowledgeWire.GOAL_LIMIT) {
                 continue;
             }
@@ -114,8 +133,18 @@ final class CompanionWorldKnowledge {
     }
 
     private WorldKnowledgeWire.Goal roomGoal(RoomDef room, IsoPlayer player, Set<Wire.ChunkPosition> streamed) {
+        if (room.getX() >= room.getX2() || room.getY() >= room.getY2()) return null;
+        int nearX = Math.clamp(player.getXi(), room.getX(), room.getX2() - 1);
+        int nearY = Math.clamp(player.getYi(), room.getY(), room.getY2() - 1);
+        var nearby = probeRoom(room, player, streamed, nearX, nearY);
+        if (nearby != null) return nearby;
         int centerX = room.getX() + (room.getX2() - room.getX()) / 2;
         int centerY = room.getY() + (room.getY2() - room.getY()) / 2;
+        return probeRoom(room, player, streamed, centerX, centerY);
+    }
+
+    private WorldKnowledgeWire.Goal probeRoom(RoomDef room, IsoPlayer player, Set<Wire.ChunkPosition> streamed,
+            int centerX, int centerY) {
         for (int radius = 0; radius <= GOAL_PROBE_RADIUS; radius++) {
             for (int dy = -radius; dy <= radius; dy++) {
                 for (int dx = -radius; dx <= radius; dx++) {
@@ -127,9 +156,9 @@ final class CompanionWorldKnowledge {
                             || !streamed.contains(Wire.ChunkPosition.at(x, y))) {
                         continue;
                     }
-                    IsoGridSquare square = player.getCell().getGridSquare(x, y, player.getZi());
+                    IsoGridSquare square = player.getCell().getGridSquare(x, y, room.getZ());
                     if (walkable(square) && square.getRoomDef() == room) {
-                        return new WorldKnowledgeWire.Goal(room.getID(), x, y, player.getZi());
+                        return new WorldKnowledgeWire.Goal(room.getID(), x, y, room.getZ());
                     }
                 }
             }

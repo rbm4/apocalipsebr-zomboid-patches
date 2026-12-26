@@ -314,6 +314,10 @@ public final class ServerHumanFactory {
             // expire before the idle heartbeat. Do not queue or replay missed updates.
             boolean turned = Float.compare(previousDirection, human.player.getDirectionAngleRadians()) != 0;
             if (companionKeys.contains(human.definition.key())) {
+                if (human.movement.updateCompanionStairs(now)) {
+                    ServerHumanTransport.movement(human);
+                    continue;
+                }
                 // Accepted companion steps publish immediately. Repeating the same predicted
                 // position on the brain tick resets observers' interpolation backwards.
                 if (human.movement.expireCompanionMovement(now) || heartbeat && !human.movement.moving()) {
@@ -398,6 +402,33 @@ public final class ServerHumanFactory {
         return hasCompanion(key, onlineId) ? humans.get(key).player : null;
     }
 
+    public synchronized boolean companionStairs(String key, short id, int x, int y, int z,
+            int dx, int dy, boolean up, java.util.Set<Wire.ChunkPosition> streamed, long now) {
+        if (!hasCompanion(key, id) || z < -32 || z >= 31 || !(dx == -1 && dy == 0 || dx == 0 && dy == -1)) return false;
+        var human = humans.get(key);
+        var actor = human.player;
+        if (actor.isDead() || actor.isAsleep() || actor.isOnFloor() || actor.getVehicle() != null
+                || Math.abs((long)x - actor.getXi()) > 4 || Math.abs((long)y - actor.getYi()) > 4) return false;
+        var flight = new HumanStairFlight(new cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point(x, y, z), dx, dy);
+        var scope = java.util.Set.copyOf(streamed);
+        for (int index = 0; index <= 4; index++) {
+            var point = flight.point(index);
+            if (!scope.contains(Wire.ChunkPosition.at(point.x(), point.y()))
+                    || flight.square(actor.getCell(), index) == null) return false;
+        }
+        return human.movement.beginCompanionStairs(flight, up,
+                point -> scope.contains(Wire.ChunkPosition.at(point.x(), point.y())), now);
+    }
+
+    public synchronized void cancelCompanionStairs(String key, short id, long now) {
+        if (hasCompanion(key, id)) humans.get(key).movement.cancelCompanionStairs(now);
+    }
+
+    public synchronized cloud.apocalipse.pz.agent.features.npc.walking.WalkingPatternSpec.Point[] companionStairLandings(
+            String key, short id) {
+        return hasCompanion(key, id) ? humans.get(key).movement.companionStairLandings() : null;
+    }
+
     public synchronized void companionVehicleSeat(String key, short onlineId, zombie.vehicles.BaseVehicle car,
                                                    int seat, boolean entering) {
         requireOwner();
@@ -470,6 +501,7 @@ public final class ServerHumanFactory {
             ServerHumanCombatNetwork.resolveOwnedAttack(human, weapon, target, target.isOnFloor(), request.operation(), 1,
                     now, ignored -> false);
         }
+        cloud.apocalipse.pz.agent.features.npcbridge.CompanionZombies.recordCompanionMelee(target, actor, now);
         return true;
     }
 

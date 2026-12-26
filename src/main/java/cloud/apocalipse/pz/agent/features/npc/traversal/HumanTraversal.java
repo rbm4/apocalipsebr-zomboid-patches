@@ -115,6 +115,19 @@ public final class HumanTraversal implements TraversalExecution.Port {
             && !a.testCollideAdjacentAdvanced(to.x() - from.x(), to.y() - from.y(), 0, false)
             && !PolygonalMap2.instance.lineClearCollide(from.x()+.5F, from.y()+.5F, to.x()+.5F, to.y()+.5F, player.getZi(), null, false, true);
     }
+
+    public boolean companionOpenDoorEdge(Tile from, Tile to) {
+        var a = square(from);
+        var b = square(to);
+        if (a == null || b == null || !(a.getDoorTo(b) instanceof IsoDoor door)
+                || !door.isOpen() || door.isBarricaded()) return false;
+        // A confirmed opening can leave the frame's tile collision flag in place.
+        // Keep the native polygon sweep and every actual special-object blocker.
+        return a.getSpecialObjects().stream().noneMatch(object -> object.TestCollide(null, a, b))
+                && b.getSpecialObjects().stream().noneMatch(object -> object.TestCollide(null, a, b))
+                && !PolygonalMap2.instance.lineClearCollide(from.x()+.5F, from.y()+.5F,
+                        to.x()+.5F, to.y()+.5F, player.getZi(), null, false, true);
+    }
     private boolean windowPassable(IsoWindow window) {
         if (window.isInvincible() || window.isBarricaded()) return false;
         if (window.canClimbThrough(null)) return !window.isSmashed() || window.isGlassRemoved();
@@ -147,6 +160,9 @@ public final class HumanTraversal implements TraversalExecution.Port {
     }
     public boolean clearForTravel(IsoGridSquare square) {
         return BodyOccupancy.free(square, player, world);
+    }
+    public boolean clearForCompanionTravel(IsoGridSquare square) {
+        return BodyOccupancy.free(square, player, world, true);
     }
     public boolean blocksTravel(IsoMovingObject body) {
         return BodyOccupancy.blocks(body, player, world);

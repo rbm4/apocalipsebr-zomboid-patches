@@ -70,6 +70,7 @@ final class CompanionActors {
     private static final class Lease {
         final String key;
         final Wire.ActorBaseline baseline;
+        Wire.ActorBaseline lastPosition;
         final HashSet<Wire.ChunkPosition> streamed = new HashSet<>();
         final CompanionZombies zombies = new CompanionZombies();
         final CompanionNeedsState needs = new CompanionNeedsState();
@@ -95,15 +96,23 @@ final class CompanionActors {
         int nearbyFloor = Integer.MIN_VALUE;
         long nextDialogueAt;
         NearbyWorldWire.View lastNearbyWorld;
+        cloud.apocalipse.pz.companion.StairWire.View stairPreview;
+        long nextStairPreviewAt;
 
         Lease(String key, Wire.ActorBaseline baseline) {
             this.key = key;
             this.baseline = baseline;
+            lastPosition = baseline;
             center = Wire.ChunkPosition.at(baseline.x(), baseline.y());
         }
 
         void recenter(Wire.MovementResult result) {
+            rememberPosition(result.x(), result.y(), result.z());
             recenter(result.x(), result.y());
+        }
+
+        void rememberPosition(float x, float y, float z) {
+            lastPosition = new Wire.ActorBaseline(baseline.onlineId(), baseline.keyId(), baseline.name(), x, y, z);
         }
 
         void recenter(float x, float y) {
@@ -163,7 +172,7 @@ final class CompanionActors {
             clearNeedsSubsystem();
             nearbyWorld.clear();
             worldSounds.clear();
-            leases.keySet().forEach(session -> session.actor = Wire.ActorState.WAITING);
+            leases.forEach((session, lease) -> session.retireActor(lease.lastPosition));
             leases.values().forEach(lease -> {
                 lease.vehicle.close();
                 lease.zombies.close();
@@ -202,7 +211,7 @@ final class CompanionActors {
                 lease.zombies.close();
                 PlayerRuntime.forgetCompanionCreation(lease.creation);
                 factory.removeCompanion(lease.key, lease.baseline.onlineId());
-                entry.getKey().actor = Wire.ActorState.WAITING;
+                entry.getKey().retireActor(lease.lastPosition);
                 log("RELEASED", entry.getKey(), lease.baseline);
             } else {
                 if (lease.aimTarget != null && now - lease.aimExpiresAt >= 0) clearAim(factory, lease);
@@ -214,8 +223,14 @@ final class CompanionActors {
                 }
                 var body = factory.companionPlayer(lease.key, lease.baseline.onlineId());
                 lease.vehicle.tick(body, lease.streamed, now);
+                if (body != null && (lease.stairPreview != null
+                        || factory.companionStairLandings(lease.key, lease.baseline.onlineId()) != null)) {
+                    lease.rememberPosition(body.getX(), body.getY(), body.getZ());
+                    lease.recenter(body.getX(), body.getY());
+                }
                 if (body != null && body.getVehicle() != null) {
                     CompanionVehicle.refreshSquare(body);
+                    lease.rememberPosition(body.getX(), body.getY(), body.getZ());
                     lease.recenter(body.getX(), body.getY());
                 }
                 lease.zombies.prune(body, lease.streamed, now);
@@ -336,6 +351,9 @@ final class CompanionActors {
                     var player = factory.companionPlayer(lease.key, mod.request().actorId());
                     if (!listener.owns(session) || !lease.streamed.contains(lease.center)) {
                         mod.result().complete(ModWire.Result.REJECTED);
+                    } else if ("ALifeStairs".equals(mod.request().module())) {
+                        mod.result().complete(session.actorControl.isALife() && listener.owns(session)
+                                ? stairs(factory, lease, mod.request(), now) : ModWire.Result.REJECTED);
                     } else if ("ALifeRoutine".equals(mod.request().module())
                             && "melee_equip".equals(mod.request().command())) {
                         var weapon = player == null ? null : preferredMelee(player);
@@ -450,8 +468,15 @@ final class CompanionActors {
                         lease.nearbyFloor = (int) snapshot.z();
                         lease.nextNearbyWorldAt = now + TimeUnit.SECONDS.toNanos(1);
                     }
-                    zombies.result().complete(new ObservationWire.Exchange(
-                            grants, snapshot, needs, selfCareView, meleeEquipment, firearmEquipment, equipCandidate, nearby));
+                    var landings = factory.companionStairLandings(lease.key, request.actorId());
+                    if (landings == null || player == null || snapshot == null || !snapshot.alive()) {
+                        lease.stairPreview = null;
+                    } else if (lease.stairPreview == null || now >= lease.nextStairPreviewAt) {
+                        lease.stairPreview = CompanionStairPreview.capture(player, landings, lease.streamed);
+                        lease.nextStairPreviewAt = now + TimeUnit.MILLISECONDS.toNanos(400);
+                    }
+                    zombies.result().complete(new ObservationWire.Exchange(grants, snapshot, needs, selfCareView,
+                            meleeEquipment, firearmEquipment, equipCandidate, nearby, lease.stairPreview));
                 } catch (Exception | LinkageError error) {
                     zombies.result().completeExceptionally(error);
                 }
@@ -503,6 +528,26 @@ final class CompanionActors {
             nextAdmission = now + ADMISSION_INTERVAL;
             lastAdmissionGeneration = admission.generation();
             admit(factory, listener, admission);
+        }
+    }
+
+    private static ModWire.Result stairs(ServerHumanFactory factory, Lease lease, ModWire.Command request, long now) {
+        if ("cancel".equals(request.command())) {
+            factory.cancelCompanionStairs(lease.key, request.actorId(), now);
+            return new ModWire.Result(true, "cancelled");
+        }
+        if (!"start".equals(request.command())) return ModWire.Result.REJECTED;
+        String[] parts = request.payload().split(",", -1);
+        if (parts.length != 6 || !(parts[5].equals("up") || parts[5].equals("down"))) return ModWire.Result.REJECTED;
+        try {
+            boolean started = factory.companionStairs(lease.key, request.actorId(), Integer.parseInt(parts[0]),
+                    Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]),
+                    Integer.parseInt(parts[4]), parts[5].equals("up"), lease.streamed, now);
+            if (!started) return ModWire.Result.REJECTED;
+            lease.stairPreview = null;
+            return new ModWire.Result(true, "started");
+        } catch (NumberFormatException invalid) {
+            return ModWire.Result.REJECTED;
         }
     }
 
