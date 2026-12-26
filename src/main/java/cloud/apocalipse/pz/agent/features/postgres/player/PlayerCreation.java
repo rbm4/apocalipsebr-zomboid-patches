@@ -89,7 +89,15 @@ public final class PlayerCreation {
         for(Entry[] slots:waiting.values())for(Entry entry:slots)if(entry!=null)entries.add(entry);
         for(Entry entry:entries) {
             if(!current(entry)){remove(entry);log(entry,"CANCELLED");continue;}
-            if(now>=entry.expires){fail(entry,"TIMEOUT");continue;}
+            if(now>=entry.expires){
+                if(entry.phase==Phase.RESPONSE_SENT){
+                    remove(entry);
+                    log(entry,"ATTACHMENT_EXPIRED");
+                }else{
+                    fail(entry,"TIMEOUT");
+                }
+                continue;
+            }
             try {
                 if(entry.phase==Phase.RESPONSE_SENT)continue;
                 if(!PlayerSync.readable(entry.world,entry.identity,entry.slot,entry.coop))continue;

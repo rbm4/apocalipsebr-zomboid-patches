@@ -70,6 +70,23 @@ final class CompanionActors {
     private static final class Lease {
         final String key;
         final Wire.ActorBaseline baseline;
+        IsoPlayer loginProtectedPlayer;
+        boolean previousGhostMode;
+        long loginProtectionDeadline;
+        long firstCompleteObservationAt;
+
+        void protectLogin(IsoPlayer player, long now) {
+            loginProtectedPlayer = player;
+            previousGhostMode = player.isGhostMode();
+            loginProtectionDeadline = now + TimeUnit.MINUTES.toNanos(2);
+            player.setGhostMode(true);
+        }
+
+        void endLoginProtection() {
+            if (loginProtectedPlayer == null) return;
+            loginProtectedPlayer.setGhostMode(previousGhostMode);
+            loginProtectedPlayer = null;
+        }
         Wire.ActorBaseline lastPosition;
         final HashSet<Wire.ChunkPosition> streamed = new HashSet<>();
         final CompanionZombies zombies = new CompanionZombies();
@@ -197,7 +214,10 @@ final class CompanionActors {
         for (var iterator = leases.entrySet().iterator(); iterator.hasNext();) {
             var entry = iterator.next();
             var lease = entry.getValue();
-            if (!listener.owns(entry.getKey()) || !factory.hasCompanion(lease.key, lease.baseline.onlineId())) {
+            boolean loginTimedOut = lease.loginProtectedPlayer != null && now - lease.loginProtectionDeadline >= 0;
+            if (loginTimedOut || !listener.owns(entry.getKey()) || !factory.hasCompanion(lease.key, lease.baseline.onlineId())) {
+                if (loginTimedOut) log("LOGIN_TIMEOUT", entry.getKey(), lease.baseline);
+                lease.endLoginProtection();
                 endReload(factory, lease);
                 var firearm = entry.getKey().firearmRequest;
                 if (firearm != null && !firearm.result().isDone()) {
@@ -475,6 +495,15 @@ final class CompanionActors {
                         lease.stairPreview = CompanionStairPreview.capture(player, landings, lease.streamed);
                         lease.nextStairPreviewAt = now + TimeUnit.MILLISECONDS.toNanos(400);
                     }
+                    if (lease.loginProtectedPlayer != null && snapshot != null && snapshot.alive() && snapshot.complete()) {
+                        // The normal client applies each reply before requesting another observation.
+                        if (lease.firstCompleteObservationAt == 0) {
+                            lease.firstCompleteObservationAt = now;
+                        } else if (now - lease.firstCompleteObservationAt >= TimeUnit.SECONDS.toNanos(2)) {
+                            lease.endLoginProtection();
+                            log("LOGIN_READY", selected.getKey(), lease.baseline);
+                        }
+                    }
                     zombies.result().complete(new ObservationWire.Exchange(grants, snapshot, needs, selfCareView,
                             meleeEquipment, firearmEquipment, equipCandidate, nearby, lease.stairPreview));
                 } catch (Exception | LinkageError error) {
@@ -594,6 +623,7 @@ final class CompanionActors {
             var lease = new Lease(key, baseline);
             if (session.actorControl.isALife() || profile != null) {
                 var player = factory.companionPlayer(key, id);
+                if (session.actorControl.isALife()) lease.protectLogin(player, System.nanoTime());
                 boolean seeded = CompanionStarterLoadout.seed(player, session.actorControl.isALife(), restore);
                 if (session.actorControl.isALife()) {
                     System.out.printf("NPC_COMPANION_MELEE_LOADOUT actor=%d name=%s restored=%s seeded=%s %s%n",
@@ -1282,6 +1312,7 @@ final class CompanionActors {
         }
         leases.values().forEach(lease -> PlayerRuntime.forgetCompanionCreation(lease.creation));
         leases.values().forEach(lease -> {
+            lease.endLoginProtection();
             lease.vehicle.close();
             lease.zombies.close();
         });

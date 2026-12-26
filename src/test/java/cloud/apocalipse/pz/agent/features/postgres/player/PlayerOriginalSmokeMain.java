@@ -478,6 +478,20 @@ public final class PlayerOriginalSmokeMain {
         PlayerCreation.update(System.nanoTime()+1_000_000_000L);connections.add(connection);
         var descriptors=(Map<?,?>)IsoWorld.class.getField("survivorDescriptors").get(IsoWorld.instance);
         check(!descriptors.containsKey(abandoned.getID()),"cancelled creation retained its parsed descriptor");
+
+        PlayerReconstruction.set(request, "survivorDescriptor", new zombie.characters.SurvivorDesc(true));
+        int sent = connection.sent, denied = connection.denied;
+        request.processServer(null, connection);
+        deadline = System.nanoTime() + 8_000_000_000L;
+        while (connection.sent == sent && connection.denied == denied && System.nanoTime() < deadline) {
+            PlayerRuntime.update();
+            Thread.sleep(10);
+        }
+        check(connection.sent == sent + 1 && connection.denied == denied, "creation never sent its committed response");
+        PlayerCreation.update(System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
+            cloud.apocalipse.pz.agent.config.AgentConfiguration.playerCreationTimeoutMillis()));
+        check(connection.denied == denied, "committed creation expiry disconnected the player");
+        check(PlayerCreation.take(connection, 0) == null, "expired creation retained its handoff");
     }
 
     // Resolve component and item signatures only after premain installs the dictionary hooks.
